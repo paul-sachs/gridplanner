@@ -1,9 +1,18 @@
 //! The 3D drawer scene: a camera, picking rays, a vertex builder, and a viewport that renders
 //! into its own colour + depth target and paints it at a Rune effect slot.
 
+mod edges;
+mod font;
 mod scene;
+mod style;
 mod viewport;
 
-pub use glam::{Mat4, Vec3, Vec4};
-pub use scene::{Camera, FOV_Y, FlatMesh, MAX_PITCH, MIN_PITCH, Preset, Scene, Vertex, ray_box, ray_plane_y};
-pub use viewport::Viewport3d;
+pub use edges::{Edge, feature_edges};
+pub use font::text_width;
+pub use glam::{Mat4, Vec2, Vec3, Vec4};
+pub use scene::{
+    Camera, FOV_Y, FlatMesh, Line, MAX_PITCH, MIN_PITCH, Mark, Preset, Scene, SceneData, Soft, Vertex, ray_box,
+    ray_plane_y,
+};
+pub use style::{MUSTARD, SceneStyle, Stroke, rgb};
+pub use viewport::{View, Viewport3d};

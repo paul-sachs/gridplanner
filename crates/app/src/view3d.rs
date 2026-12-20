@@ -1,4 +1,5 @@
-//! The compositor: the drawer, its baseplate preview and the bins, drawn in 3D at the viewport.
+//! The compositor: the drawer, its baseplate preview and the bins, drawn in 3D at the viewport as
+//! a technical drawing (see `theme`).
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -6,12 +7,14 @@ use std::hash::{Hash, Hasher};
 use gridplanner_core::{
     Axis, BASEPLATE_H, Bin, DIVIDER_MARGIN, Divider, Drawer, Edge, Inside, PITCH, Plan, PlateLayout,
 };
-use gridplanner_render3d::{Camera, FlatMesh, Scene, Vec3, Vertex, Viewport3d};
+use gridplanner_render3d::{
+    Camera, FlatMesh, Scene, SceneData, SceneStyle, Stroke, Vec2, Vec3, View, Viewport3d, feature_edges,
+};
 use rune::Spring;
 use rune::compose::{Compositor, Frame};
 
 use crate::{
-    COLORS, Gesture, Handle, SLOT, State, bin_box, bin_origin, cell_boxes, grid_lines, inside_plane, mesh_origin,
+    Gesture, Handle, SLOT, State, bin_box, bin_origin, cell_boxes, fmt_dim, grid_lines, inside_plane, mesh_origin,
     shown_dividers,
 };
 
@@ -77,6 +80,12 @@ impl BinAnim {
 /// room, label tab and scoop; dividers are drawn as boxes on top so drawing them stays live.
 type MeshKey = (i32, i32, u32, [i64; 4], Vec<[i32; 2]>, bool, bool);
 
+/// A bin's mesh and the edges its line work draws.
+struct BinMesh {
+    mesh: FlatMesh,
+    edges: Vec<gridplanner_render3d::Edge>,
+}
+
 fn drawer_key(d: &Drawer) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for v in [d.width, d.depth, d.height, d.clearance, d.printer.bed()[0], d.printer.bed()[1], d.wall_gap] {
@@ -89,7 +98,7 @@ fn drawer_key(d: &Drawer) -> u64 {
 #[derive(Default)]
 pub struct View3d {
     viewport: Viewport3d,
-    bins: HashMap<MeshKey, FlatMesh>,
+    bins: HashMap<MeshKey, BinMesh>,
     /// Where each bin is drawn, springing toward where the plan puts it.
     shown: HashMap<u32, BinAnim>,
     /// Whether the first frame has been drawn: bins there appear in place; later ones drop in.
@@ -144,69 +153,94 @@ impl Fly {
     }
 }
 
-/// The drawer, its walls and the baseplate preview: rebuilt only when the drawer changes.
-fn fixed(plan: &Plan) -> Vec<Vertex> {
+/// Unlit colour (alpha 0 in the scene's vertex colours).
+fn flat(c: [f32; 4]) -> [f32; 4] {
+    [c[0], c[1], c[2], 0.0]
+}
+
+/// Lit colour (alpha 1).
+fn lit(c: [f32; 4]) -> [f32; 4] {
+    [c[0], c[1], c[2], 1.0]
+}
+
+fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
+}
+
+/// The drawer, its walls and the baseplate preview: rebuilt only when the drawer changes. Drawn
+/// as line work over flat fills a shade off the sheet.
+fn fixed(plan: &Plan, st: &SceneStyle) -> SceneData {
     let mut sc = Scene::default();
     let d = plan.drawer;
     let (w, dd, h) = (d.width as f32, d.depth as f32, d.height as f32);
     sc.quad(
-        [
-            Vec3::new(-30.0, -1.0, -30.0),
-            Vec3::new(-30.0, -1.0, dd + 30.0),
-            Vec3::new(w + 30.0, -1.0, dd + 30.0),
-            Vec3::new(w + 30.0, -1.0, -30.0),
-        ],
-        Vec3::Y,
-        [0.05, 0.055, 0.065, 0.0],
-    );
-    sc.quad(
         [Vec3::new(0.0, -0.2, 0.0), Vec3::new(0.0, -0.2, dd), Vec3::new(w, -0.2, dd), Vec3::new(w, -0.2, 0.0)],
         Vec3::Y,
-        [0.10, 0.11, 0.13, 0.0],
+        flat(st.floor),
     );
-    // The drawer's walls: a rim at its full height, and a thinner red line at the usable height.
-    let rim = [0.85, 0.62, 0.20, 0.0];
-    let t = 0.9;
-    for (x, z) in [(0.0, 0.0), (w, 0.0), (0.0, dd), (w, dd)] {
-        sc.cuboid(Vec3::new(x - t, 0.0, z - t), Vec3::new(x + t, h, z + t), rim);
-    }
-    let ring = |sc: &mut Scene, y: f32, t: f32, col: [f32; 4]| {
-        for (a, b) in [((0.0, 0.0), (w, 0.0)), ((0.0, dd), (w, dd)), ((0.0, 0.0), (0.0, dd)), ((w, 0.0), (w, dd))] {
-            sc.cuboid(Vec3::new(a.0 - t, y - t, a.1 - t), Vec3::new(b.0 + t, y + t, b.1 + t), col);
+    // The drawer: a dashed wireframe of its walls, and a red dashed line at the usable height.
+    let ring = |sc: &mut Scene, y: f32, s: Stroke| {
+        for (a, b) in [((0.0, 0.0), (w, 0.0)), ((w, 0.0), (w, dd)), ((w, dd), (0.0, dd)), ((0.0, dd), (0.0, 0.0))] {
+            sc.line(Vec3::new(a.0, y, a.1), Vec3::new(b.0, y, b.1), s);
         }
     };
-    ring(&mut sc, h, t, rim);
-    ring(&mut sc, 0.0, t, rim);
+    for (x, z) in [(0.0, 0.0), (w, 0.0), (0.0, dd), (w, dd)] {
+        sc.line(Vec3::new(x, 0.0, z), Vec3::new(x, h, z), st.drawer);
+    }
+    ring(&mut sc, h, st.drawer);
+    ring(&mut sc, 0.0, st.drawer);
     if d.clearance > 0.3 {
-        ring(&mut sc, d.usable_height() as f32, 0.35, [0.75, 0.25, 0.22, 0.0]);
+        ring(&mut sc, d.usable_height() as f32, st.lid);
     }
 
     let layout = PlateLayout::new(&d);
     let g = layout.grid;
     let top = BASEPLATE_H as f32;
     for p in &layout.pieces {
-        let shade = if (p.index[0] + p.index[1]) % 2 == 0 { [0.60, 0.62, 0.66, 1.0] } else { [0.44, 0.50, 0.60, 1.0] };
         let preview = gridplanner_geom::piece_preview(&g, p, &layout.label(p));
-        sc.mesh(&FlatMesh::new(&preview.frame), Vec3::ZERO, shade);
+        let fill = |n: Vec3| flat(if n.y.abs() > 0.7 { st.plate_top } else { st.plate_side });
+        sc.mesh_by_normal(&FlatMesh::new(&preview.frame), Vec3::ZERO, fill);
+        let edges = feature_edges(&preview.frame);
+        sc.edges(&edges, Vec3::ZERO, Vec3::ONE, st.plate_edge);
         // The label plate a little lighter, so its cut-through digits read against the floor.
-        sc.mesh(&FlatMesh::new(&preview.label), Vec3::new(0.0, 0.02, 0.0), [0.86, 0.87, 0.90, 1.0]);
-        // Seams: dark lines along sides shared with another piece.
-        let seam = [0.10, 0.16, 0.30, 0.0];
+        let at = Vec3::new(0.0, 0.02, 0.0);
+        sc.mesh_by_normal(&FlatMesh::new(&preview.label), at, |_| flat(st.label_plate));
+        sc.edges(&feature_edges(&preview.label), at, Vec3::ONE, st.plate_edge);
+        // Seams: dashed lines along sides shared with another piece, a pin wherever a grid line
+        // crosses one.
         let [rx0, ry0, rx1, ry1] = p.rect.map(|v| v as f32);
+        let y = top + 0.05;
+        let pin = |sc: &mut Scene, x: f32, z: f32| {
+            let c = Vec3::new(x, y, z);
+            sc.line(c, c, Stroke::solid(st.pin, st.pin_size));
+        };
+        let lines = |from: f64, to: f64, origin: f64| {
+            let k0 = ((from - origin) / PITCH).floor() as i32 + 1;
+            let k1 = ((to - origin) / PITCH).ceil() as i32 - 1;
+            (k0..=k1).map(move |k| origin + k as f64 * PITCH).filter(move |v| *v > from + 1.0 && *v < to - 1.0)
+        };
         if p.edges[2] == Edge::Seam {
-            sc.cuboid(Vec3::new(rx1 - 0.7, top - 0.2, ry0), Vec3::new(rx1 + 0.7, top + 0.3, ry1), seam);
+            sc.line(Vec3::new(rx1, y, ry0), Vec3::new(rx1, y, ry1), st.seam);
+            for z in lines(p.rect[1], p.rect[3], g.grid[1]) {
+                pin(&mut sc, rx1, z as f32);
+            }
         }
         if p.edges[3] == Edge::Seam {
-            sc.cuboid(Vec3::new(rx0, top - 0.2, ry1 - 0.7), Vec3::new(rx1, top + 0.3, ry1 + 0.7), seam);
+            sc.line(Vec3::new(rx0, y, ry1), Vec3::new(rx1, y, ry1), st.seam);
+            for x in lines(p.rect[0], p.rect[2], g.grid[0]) {
+                pin(&mut sc, x as f32, ry1);
+            }
         }
     }
-    sc.ghostable(0, false);
+    let all = Scene::default().mark();
+    sc.ghostable(all, false);
     sc.into_world()
 }
 
-/// A bin's dividers as boxes, with the bin's mesh origin (its whole cells' centre, at its bottom)
-/// drawn at `at` and stretched by `scale`, as `Scene::mesh_scaled` draws it.
-fn dividers(sc: &mut Scene, plan: &Plan, b: &Bin, inside: &Inside, at: Vec3, scale: Vec3, col: [f32; 4]) {
+/// A bin's dividers as boxes with their edges, with the bin's mesh origin (its whole cells'
+/// centre, at its bottom) drawn at `at` and stretched by `scale`, as `Scene::mesh_scaled` draws it.
+#[allow(clippy::too_many_arguments)]
+fn dividers(sc: &mut Scene, plan: &Plan, b: &Bin, inside: &Inside, at: Vec3, scale: Vec3, col: [f32; 4], edge: Stroke) {
     let ext = plan.ext_mm(b);
     for [x0, y0, z0, x1, y1, z1] in
         gridplanner_geom::divider_boxes_shape(b.w as u32, b.d as u32, b.h, ext, &b.off, inside)
@@ -214,38 +248,32 @@ fn dividers(sc: &mut Scene, plan: &Plan, b: &Bin, inside: &Inside, at: Vec3, sca
         let lo = at + Vec3::new(x0 as f32, z0 as f32, y0 as f32) * scale;
         let hi = at + Vec3::new(x1 as f32, z1 as f32, y1 as f32) * scale;
         sc.cuboid(lo, hi, col);
+        sc.box_edges(lo, hi, edge);
     }
 }
 
 /// The snap grid over a bin whose dividers are being drawn: cell lines brighter, sub-cell lines
 /// faint, and the margin by the walls left bare. On a shaped bin lines run over its cells only.
-fn edit_grid(sc: &mut Scene, plan: &Plan, b: &Bin) {
+fn edit_grid(sc: &mut Scene, plan: &Plan, b: &Bin, st: &SceneStyle) {
     let o = bin_origin(plan, b);
     // Just under the divider tops, so walls hide the lines they stand on.
     let y = inside_plane(plan, b) - 0.3;
     let fp = plan.footprint(b);
     let [w, d] = fp.span;
-    let line = |sc: &mut Scene, axis: Axis, at: f64, from: f64, to: f64, col: [f32; 4], t: f32| {
-        let d = Divider { axis, at, from, to };
-        let [p, q] = d.ends();
-        let (p, q) = (
-            Vec3::new((o[0] + p[0]) as f32, y, (o[1] + p[1]) as f32),
-            Vec3::new((o[0] + q[0]) as f32, y, (o[1] + q[1]) as f32),
-        );
-        sc.cuboid(p.min(q) - Vec3::new(t, 0.05, t), p.max(q) + Vec3::new(t, 0.05, t), col);
-    };
     for (axis, across, len) in [(Axis::X, d, w), (Axis::Y, w, d)] {
         for at in grid_lines(b.inside.grid, across) {
             if at < DIVIDER_MARGIN || at > across - DIVIDER_MARGIN {
                 continue;
             }
             let cell = (at / PITCH - (at / PITCH).round()).abs() < 1e-9;
-            let col = if cell { [0.55, 0.85, 1.0, 0.0] } else { [0.30, 0.50, 0.62, 0.0] };
             for [from, to] in fp.runs(axis == Axis::X, at, 0.01) {
                 let from = if from < 1e-9 { 1.5 } else { from + 1.5 };
                 let to = if to > len - 1e-9 { len - 1.5 } else { to - 1.5 };
                 if to > from {
-                    line(sc, axis, at, from, to, col, if cell { 0.3 } else { 0.18 });
+                    let [p, q] = Divider { axis, at, from, to }.ends();
+                    let p = Vec3::new((o[0] + p[0]) as f32, y, (o[1] + p[1]) as f32);
+                    let q = Vec3::new((o[0] + q[0]) as f32, y, (o[1] + q[1]) as f32);
+                    sc.line(p, q, if cell { st.snap_cell } else { st.snap_fine });
                 }
             }
         }
@@ -253,21 +281,25 @@ fn edit_grid(sc: &mut Scene, plan: &Plan, b: &Bin) {
 }
 
 /// While painting a bin's cells: every cell of its box outlined at the level it rests on, the ones
-/// that are off filled faintly so they can be painted back.
-fn paint_grid(sc: &mut Scene, plan: &Plan, b: &Bin) {
+/// that are off filled faintly and dashed so they can be painted back.
+fn paint_grid(sc: &mut Scene, plan: &Plan, b: &Bin, st: &SceneStyle) {
     let o = bin_origin(plan, b);
     let fp = plan.footprint(b);
     let y = (gridplanner_core::BIN_REST_Z + b.z as f64 * gridplanner_core::UNIT) as f32 + 0.4;
     for j in 0..fp.rows() {
         for i in 0..fp.cols() {
-            let lo = Vec3::new((o[0] + fp.xs[i]) as f32 + 0.8, y, (o[1] + fp.ys[j]) as f32 + 0.8);
-            let hi = Vec3::new((o[0] + fp.xs[i + 1]) as f32 - 0.8, y + 0.2, (o[1] + fp.ys[j + 1]) as f32 - 0.8);
-            if fp.cell(i as i64, j as i64) {
-                sc.outline(lo, hi, 0.35, [0.55, 0.85, 1.0, 0.0]);
-            } else {
-                sc.cuboid(lo, hi, [0.20, 0.32, 0.40, 0.0]);
-                sc.outline(lo, hi, 0.35, [0.85, 0.90, 0.95, 0.0]);
+            let lo = Vec2::new((o[0] + fp.xs[i]) as f32 + 1.5, (o[1] + fp.ys[j]) as f32 + 1.5);
+            let hi = Vec2::new((o[0] + fp.xs[i + 1]) as f32 - 1.5, (o[1] + fp.ys[j + 1]) as f32 - 1.5);
+            let on = fp.cell(i as i64, j as i64);
+            if !on {
+                sc.soft_rect(lo, hi, y, 0.3, st.paint_off_fill);
             }
+            let s = if on { st.paint_on } else { st.paint_off };
+            let c = |x: f32, z: f32| Vec3::new(x, y + 0.2, z);
+            sc.line(c(lo.x, lo.y), c(hi.x, lo.y), s);
+            sc.line(c(hi.x, lo.y), c(hi.x, hi.y), s);
+            sc.line(c(hi.x, hi.y), c(lo.x, hi.y), s);
+            sc.line(c(lo.x, hi.y), c(lo.x, lo.y), s);
         }
     }
 }
@@ -283,23 +315,76 @@ fn handle_slab(sc: &mut Scene, lo: Vec3, hi: Vec3, h: Handle, col: [f32; 4]) {
         Handle::Side(_) => (a.z, b.z) = (hi.z - t, hi.z + t),
         Handle::Top => (a.y, b.y) = (hi.y - t, hi.y + t),
     }
-    sc.cuboid(a, b, col);
+    sc.cuboid(a, b, flat(col));
+}
+
+/// The convex hull of points, counter-clockwise (Andrew's monotone chain).
+fn hull(mut pts: Vec<Vec2>) -> Vec<Vec2> {
+    pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    pts.dedup_by(|a, b| (*a - *b).length() < 1e-3);
+    if pts.len() < 3 {
+        return pts;
+    }
+    let cross = |o: Vec2, a: Vec2, b: Vec2| (a - o).perp_dot(b - o);
+    let mut out: Vec<Vec2> = Vec::new();
+    for pass in 0..2 {
+        let start = out.len();
+        let iter: Box<dyn Iterator<Item = &Vec2>> =
+            if pass == 0 { Box::new(pts.iter()) } else { Box::new(pts.iter().rev()) };
+        for &p in iter {
+            while out.len() >= start + 2 && cross(out[out.len() - 2], out[out.len() - 1], p) <= 0.0 {
+                out.pop();
+            }
+            out.push(p);
+        }
+        out.pop();
+    }
+    out
+}
+
+/// The view's camera as the drawing sees it: drawer space has z toward the back, the world z
+/// toward the viewer.
+fn to_world(p: Vec3) -> Vec3 {
+    Vec3::new(p.x, p.y, -p.z)
 }
 
 impl View3d {
-    fn live(&mut self, s: &State, dt: f32) -> Vec<Vertex> {
+    fn live(&mut self, s: &State, dt: f32, cam: &Camera, window: [f32; 2]) -> SceneData {
+        let st = crate::theme::current().scene;
         let plan = s.plan();
         let issues = plan.issues();
         let mut sc = Scene::default();
+        let size = Some(self.viewport.size_pt().unwrap_or(window));
+        let project = |p: Vec3| size.and_then(|[w, h]| cam.project(to_world(p), w, h));
+        // A dimension with its length lettered along it, upright on screen.
+        let dim = |sc: &mut Scene, a: Vec3, b: Vec3, out: Vec3, off: f32, label: &str, size: f32, stroke: Stroke| {
+            let (at, along) = sc.dimension(a, b, out, off, 0.0, stroke);
+            let (Some(p), Some(q)) = (project(at), project(at + along)) else { return };
+            let dir = q - p;
+            // Off the line, on its outer side.
+            let n = Vec2::new(-dir.y, dir.x).normalize_or_zero();
+            let outer = project(at + out).map_or(n, |o| if (o - p).dot(n) < 0.0 { -n } else { n });
+            sc.screen_text_along(p + outer * (size * 0.5 + 4.0), dir, size, label, stroke.with_width(1.1));
+        };
         self.shown.retain(|id, _| plan.bin(*id).is_some());
         let editing = s.editing.and_then(|id| plan.bin(id));
         let resizing = match s.gesture {
             Gesture::Resize { id, handle, .. } => Some((id, handle)),
             _ => None,
         };
+        // The drawer's dimensions along its front and right side, on the floor.
+        {
+            let d = plan.drawer;
+            let (w, dd) = (d.width as f32, d.depth as f32);
+            let from = sc.mark();
+            let label = |mm: f64| fmt_dim(d.units.from_mm(mm));
+            dim(&mut sc, Vec3::ZERO, Vec3::new(w, 0.0, 0.0), -Vec3::Z, 24.0, &label(d.width), 10.0, st.dims);
+            dim(&mut sc, Vec3::new(w, 0.0, 0.0), Vec3::new(w, 0.0, dd), Vec3::X, 24.0, &label(d.depth), 10.0, st.dims);
+            sc.ghostable(from, true);
+        }
         for b in &plan.bins {
             // In the bin editor everything but the edited bin fades out: the baseplate to a ghost.
-            let from = sc.verts.len();
+            let from = sc.mark();
             let ghost = editing.is_some_and(|e| e.id != b.id);
             if let Some(e) = editing
                 && b.z >= e.top()
@@ -307,7 +392,7 @@ impl View3d {
             {
                 // Bins stacked over the one being edited would hide it: outline them.
                 let (lo, hi) = bin_box(plan, b);
-                sc.outline(lo, hi, 0.3, [0.55, 0.58, 0.65, 0.0]);
+                sc.box_edges(lo, hi, st.over_edited);
                 sc.ghostable(from, true);
                 continue;
             }
@@ -327,23 +412,35 @@ impl View3d {
             self.moving |= anim.step(tlo, thi, dt);
             let (alo, ahi) = anim.get();
             let bad = issues.iter().any(|i| i.id() == b.id);
-            let base = if bad { [0.92, 0.18, 0.16] } else { COLORS[b.color as usize % COLORS.len()] };
-            let k = if held || selected { 1.18 } else { 1.0 };
-            let col = [base[0] * k, base[1] * k, base[2] * k, 1.0];
+            let mut base = st.bins[b.color as usize % st.bins.len()];
+            if bad {
+                base = mix(base, st.bad, st.bad_mix);
+            }
             if held {
-                // Where it will land: each of its cells.
-                let y = lo.y + 0.3;
+                base = mix(base, [1.0; 4], 0.12);
+            }
+            let scale = (ahi - alo) / (hi - lo).max(Vec3::splat(1e-3));
+            // A soft shadow where it rests, a little wider than the bin.
+            if !held {
                 for (clo, chi) in cell_boxes(plan, b) {
-                    let (a, c) = (clo + Vec3::new(1.0, 0.0, 1.0), chi - Vec3::new(1.0, 0.0, 1.0));
-                    sc.quad(
-                        [
-                            Vec3::new(a.x, y, a.z),
-                            Vec3::new(a.x, y, c.z),
-                            Vec3::new(c.x, y, c.z),
-                            Vec3::new(c.x, y, a.z),
-                        ],
-                        Vec3::Y,
-                        [0.15, 0.85, 0.95, 0.0],
+                    let (clo, chi) = (alo + (clo - lo) * scale, alo + (chi - lo) * scale);
+                    sc.soft_rect(
+                        Vec2::new(clo.x, clo.z),
+                        Vec2::new(chi.x, chi.z),
+                        lo.y + 0.15,
+                        st.contact_spread,
+                        st.contact,
+                    );
+                }
+            } else {
+                // Where it will land: each of its cells.
+                for (clo, chi) in cell_boxes(plan, b) {
+                    sc.soft_rect(
+                        Vec2::new(clo.x, clo.z) + 1.0,
+                        Vec2::new(chi.x, chi.z) - 1.0,
+                        lo.y + 0.3,
+                        0.5,
+                        st.landing,
                     );
                 }
             }
@@ -360,29 +457,101 @@ impl View3d {
             );
             let mesh = self.bins.entry(key.clone()).or_insert_with(|| {
                 let shell = Inside { label: key.5, scoop: key.6, ..Inside::default() };
-                FlatMesh::new(&gridplanner_geom::bin_shape_with(b.w as u32, b.d as u32, b.h, ext, &b.off, &shell))
+                let m = gridplanner_geom::bin_shape_with(b.w as u32, b.d as u32, b.h, ext, &b.off, &shell);
+                BinMesh { mesh: FlatMesh::new(&m), edges: feature_edges(&m) }
             });
             // The mesh fits the target box; stretch it onto the box drawn this frame.
-            let scale = (ahi - alo) / (hi - lo).max(Vec3::splat(1e-3));
             let at = alo + (mesh_origin(plan, b) - lo) * scale;
-            sc.mesh_scaled(mesh, at, scale, col);
+            sc.mesh_scaled(&mesh.mesh, at, scale, lit(base));
+            sc.edges(&mesh.edges, at, scale, st.bin_edge);
             let (inside, live) = shown_dividers(s, b);
             // Divider tops are level with each other and lit alike: draw them a shade darker so the
             // compartments read from above.
-            let k = if s.editing == Some(b.id) { 0.62 } else { 0.86 };
-            dividers(&mut sc, plan, b, &inside, at, scale, [col[0] * k, col[1] * k, col[2] * k, 1.0]);
+            let k = if s.editing == Some(b.id) { 0.8 } else { 0.9 };
+            let dcol = [base[0] * k, base[1] * k, base[2] * k, 1.0];
+            dividers(&mut sc, plan, b, &inside, at, scale, dcol, st.bin_edge.with_width(1.0));
             if let Some(d) = live {
                 let one = Inside { dividers: vec![d], ..Inside::default() };
-                dividers(&mut sc, plan, b, &one, at, scale, [0.20, 0.90, 1.0, 1.0]);
+                dividers(&mut sc, plan, b, &one, at, scale, flat(st.wall), st.wall_under.with_width(1.2));
+                // Its length, in a chip beside it.
+                let o = bin_origin(plan, b);
+                let [p, q] = d.ends();
+                let y = inside_plane(plan, b);
+                let mid = Vec3::new((o[0] + (p[0] + q[0]) / 2.0) as f32, y, (o[1] + (p[1] + q[1]) / 2.0) as f32);
+                if let Some(c) = project(mid) {
+                    let text = format!("{} mm", fmt_dim(d.to - d.from));
+                    let tw = gridplanner_render3d::text_width(&text) * 9.0;
+                    let at = c + Vec2::new(tw / 2.0 + 22.0, 0.0);
+                    let half = Vec2::new(tw / 2.0 + 7.0, 9.0);
+                    sc.screen_rect(at - half - 1.0, at + half + 1.0, st.readout_border);
+                    sc.screen_rect(at - half, at + half, st.readout);
+                    sc.screen_text(at, 9.0, &text, Stroke::solid(st.readout_text, 1.3));
+                }
             }
             if s.editing == Some(b.id) && s.paint {
-                paint_grid(&mut sc, plan, b);
+                paint_grid(&mut sc, plan, b, &st);
             } else if s.editing == Some(b.id) && room {
-                edit_grid(&mut sc, plan, b);
+                edit_grid(&mut sc, plan, b, &st);
             }
-            if selected && !held && editing.is_none() {
-                let c = if bad { [1.0, 0.45, 0.4, 0.0] } else { [0.95, 0.95, 1.0, 0.0] };
-                sc.outline(alo - Vec3::splat(0.6), ahi + Vec3::splat(0.6), 0.45, c);
+            if selected && !held {
+                let dims = st.dims_selected;
+                if editing.is_none() {
+                    // A pale halo under a mustard core around the bin, and handles on its sides.
+                    let mut pts = Vec::new();
+                    for (clo, chi) in cell_boxes(plan, b) {
+                        let (clo, chi) = (alo + (clo - lo) * scale, alo + (chi - lo) * scale);
+                        for x in [clo.x, chi.x] {
+                            for y in [clo.y, chi.y] {
+                                for z in [clo.z, chi.z] {
+                                    pts.extend(project(Vec3::new(x, y, z)));
+                                }
+                            }
+                        }
+                    }
+                    let ring = hull(pts);
+                    for stroke in [st.halo, st.core] {
+                        for (i, &p) in ring.iter().enumerate() {
+                            sc.screen_line(p, ring[(i + 1) % ring.len()], stroke);
+                        }
+                    }
+                    let mid = (alo + ahi) / 2.0;
+                    for p in [
+                        Vec3::new(alo.x, ahi.y, mid.z),
+                        Vec3::new(ahi.x, ahi.y, mid.z),
+                        Vec3::new(mid.x, ahi.y, alo.z),
+                        Vec3::new(mid.x, ahi.y, ahi.z),
+                    ] {
+                        if let Some(c) = project(p) {
+                            sc.screen_rect(c - 5.0, c + 5.0, st.handle_border);
+                            sc.screen_rect(c - 3.5, c + 3.5, st.handle);
+                        }
+                    }
+                    let u = plan.drawer.units;
+                    let w = fmt_dim(u.from_mm((ahi.x - alo.x) as f64));
+                    let h = fmt_dim(u.from_mm((ahi.y - alo.y) as f64));
+                    dim(&mut sc, alo, Vec3::new(ahi.x, alo.y, alo.z), -Vec3::Z, 14.0, &w, 9.0, dims);
+                    let out = Vec3::new(1.0, 0.0, -0.6).normalize();
+                    dim(
+                        &mut sc,
+                        Vec3::new(ahi.x, alo.y, alo.z),
+                        Vec3::new(ahi.x, ahi.y, alo.z),
+                        out,
+                        10.0,
+                        &h,
+                        9.0,
+                        dims,
+                    );
+                } else {
+                    // In the bin editor: its width and depth along the front and right at the top.
+                    let u = plan.drawer.units;
+                    let y = ahi.y;
+                    let w = fmt_dim(u.from_mm((ahi.x - alo.x) as f64));
+                    let d = fmt_dim(u.from_mm((ahi.z - alo.z) as f64));
+                    let (a, b2, c) =
+                        (Vec3::new(alo.x, y, alo.z), Vec3::new(ahi.x, y, alo.z), Vec3::new(ahi.x, y, ahi.z));
+                    dim(&mut sc, a, b2, -Vec3::Z, 10.0, &w, 10.0, dims);
+                    dim(&mut sc, b2, c, Vec3::X, 10.0, &d, 10.0, dims);
+                }
             }
             let handle = match (resizing, s.hover) {
                 (Some((id, h)), _) if id == b.id => Some((h, true)),
@@ -390,7 +559,7 @@ impl View3d {
                 _ => None,
             };
             if let Some((h, active)) = handle {
-                let c = if active { [0.30, 0.95, 1.0, 0.0] } else { [0.20, 0.75, 0.95, 0.0] };
+                let c = if active { st.resize_hint } else { mix(st.resize_hint, base, 0.35) };
                 handle_slab(&mut sc, alo, ahi, h, c);
             }
             // Other bins fade and then leave, so none stands in front of the bin being edited.
@@ -424,11 +593,16 @@ impl Compositor<State> for View3d {
         let (g, v) = FLY.sample(self.ghost[0], self.ghost[1], goal, dt);
         self.ghost = if (g - goal).abs() < 1e-3 && v.abs() < 1e-2 { [goal, 0.0] } else { [g, v] };
         self.viewport.ghost = self.ghost[0];
+        self.viewport.style = crate::theme::current().scene;
         self.moving |= moving || self.ghost[0] != goal;
-        let live = self.live(&f.rt.state, dt);
+        let scale = self.viewport.scale();
+        let window = [f.size.0 as f32 / scale, f.size.1 as f32 / scale];
+        let live = self.live(&f.rt.state, dt, &cam, window);
         let plan = f.rt.state.ed.plan.clone();
         let key = drawer_key(&plan.drawer);
-        self.viewport.render(f, SLOT, |aspect| cam.view_proj(aspect), key, || fixed(&plan), &live);
+        let style = self.viewport.style;
+        let view = |aspect| View { view_proj: cam.view_proj(aspect), eye: cam.eye() };
+        self.viewport.render(f, SLOT, view, key, || fixed(&plan, &style), &live);
         if self.viewport.take_resized() {
             self.moving = true;
         }

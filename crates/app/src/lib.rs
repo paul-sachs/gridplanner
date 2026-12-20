@@ -4,6 +4,7 @@ mod estimate;
 pub(crate) mod input;
 mod panels;
 pub mod persist;
+pub mod theme;
 mod view3d;
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -22,17 +23,14 @@ pub const SLOT: u32 = 7;
 pub const MIN_DIST: f32 = 80.0;
 pub const MAX_DIST: f32 = 6000.0;
 
-/// Bin colours (linear RGB), indexed by `Bin::color`.
-pub const COLORS: [[f32; 3]; 8] = [
-    [0.93, 0.50, 0.14],
-    [0.18, 0.52, 0.90],
-    [0.30, 0.74, 0.36],
-    [0.62, 0.40, 0.86],
-    [0.16, 0.70, 0.70],
-    [0.92, 0.78, 0.20],
-    [0.90, 0.42, 0.60],
-    [0.50, 0.56, 0.64],
-];
+/// Bin colours (sRGB), indexed by `Bin::color`: the theme's palette.
+pub const COLORS: [[f32; 4]; 8] = theme::BLUEPRINT.scene.bins;
+
+/// A length for a dimension line: at most one decimal, "83.5", "472".
+pub fn fmt_dim(v: f64) -> String {
+    let s = format!("{v:.1}");
+    s.strip_suffix(".0").unwrap_or(&s).to_string()
+}
 
 /// A bin in the palette: a `w` × `d` box, `h` units tall, with the `off` cells turned off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
