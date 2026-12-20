@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use gridplanner_core::{LIP, PITCH, Plan, PlateLayout, UNIT};
+use gridplanner_core::{Inside, LIP, PITCH, Plan, PlateLayout, UNIT};
 
-use crate::{bin, piece, pin_fit_test, pin_positions};
+use crate::{bin_with, piece, pin_fit_test, pin_positions};
 
 /// The files of a kit, ready to zip.
 pub struct Kit {
@@ -52,17 +52,58 @@ pub fn kit(plan: &Plan) -> Kit {
         baseplate(plan, &layout, &mut list, &mut files);
     }
 
-    let mut bins: BTreeMap<(i32, i32, u32), usize> = BTreeMap::new();
+    // Identical bins share a file: same size and the same insides (as built).
+    let mut bins: Vec<((i32, i32, u32), Inside, usize)> = Vec::new();
     for b in &plan.bins {
-        *bins.entry((b.w, b.d, b.h)).or_default() += 1;
+        let inside = if b.has_room_inside() { b.inside.clone() } else { Inside::default() };
+        let inside = Inside { grid: Default::default(), ..inside };
+        match bins.iter_mut().find(|(k, i, _)| *k == (b.w, b.d, b.h) && *i == inside) {
+            Some(e) => e.2 += 1,
+            None => bins.push(((b.w, b.d, b.h), inside, 1)),
+        }
     }
+    bins.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.dividers.len().cmp(&b.1.dividers.len())));
     let _ = writeln!(list, "\nBins: {} total, {} distinct", plan.bins.len(), bins.len());
-    for (&(w, dd, h), &n) in &bins {
-        let name = format!("bin-{w}x{dd}x{h}.stl");
-        let _ =
-            writeln!(list, "  {n} × {name:<20} {w} × {dd} cells, {h} units ({:.0} mm + {LIP} mm lip)", h as f64 * UNIT);
-        let m = bin(w as u32, dd as u32, h);
+    let mut names: BTreeMap<String, usize> = BTreeMap::new();
+    for ((w, dd, h), inside, n) in &bins {
+        let (w, dd, h) = (*w, *dd, *h);
+        let mut tags = Vec::new();
+        let mut words = Vec::new();
+        let k = inside.dividers.len();
+        if k > 0 {
+            tags.push(format!("{k}div"));
+            words.push(format!("{k} divider{}", if k == 1 { "" } else { "s" }));
+        }
+        if inside.label {
+            tags.push("tab".to_string());
+            words.push("label tab".to_string());
+        }
+        if inside.scoop {
+            tags.push("scoop".to_string());
+            words.push("scoop".to_string());
+        }
+        let mut stem = format!("bin-{w}x{dd}x{h}");
+        for t in &tags {
+            stem = format!("{stem}-{t}");
+        }
+        // Different divider layouts with the same tags get a letter.
+        let seen = names.entry(stem.clone()).or_default();
+        if *seen > 0 {
+            stem = format!("{stem}-{}", (b'a' + *seen as u8) as char);
+        }
+        *seen += 1;
+        let name = format!("{stem}.stl");
+        let extra = if words.is_empty() { String::new() } else { format!(", {}", words.join(", ")) };
+        let _ = writeln!(
+            list,
+            "  {n} × {name:<20} {w} × {dd} cells, {h} units ({:.0} mm + {LIP} mm lip){extra}",
+            h as f64 * UNIT
+        );
+        let m = bin_with(w as u32, dd as u32, h, inside);
         files.push((name, m.stl(&format!("bin {w}x{dd}x{h}"))));
+    }
+    if plan.bins.iter().any(|b| !b.has_room_inside() && !b.inside.is_plain()) {
+        let _ = writeln!(list, "  (Bins under 2u are too short for dividers, tabs or scoops and are built plain.)");
     }
 
     let issues = plan.issues();

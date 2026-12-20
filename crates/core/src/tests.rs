@@ -286,7 +286,7 @@ fn plans_round_trip_through_versioned_json() {
     p.add(0, 0, 2, 1, 3, 2);
     p.add(0, 0, 1, 1, 2, 1);
     let s = to_json(&p);
-    assert!(s.contains("\"version\": 1"));
+    assert!(s.contains(&format!("\"version\": {PLAN_VERSION}")));
     assert_eq!(from_json(&s).unwrap(), p);
 
     // Plans written before the baseplate options existed still load, with the defaults.
@@ -299,7 +299,7 @@ fn plans_round_trip_through_versioned_json() {
     assert_eq!(loaded.drawer.pins, Pins::default());
 
     assert!(matches!(from_json("{}"), Err(FileError::NotAPlan)));
-    let newer = s.replace("\"version\": 1", "\"version\": 99");
+    let newer = s.replace(&format!("\"version\": {PLAN_VERSION}"), "\"version\": 99");
     assert!(matches!(from_json(&newer), Err(FileError::NewerVersion(99))));
     assert!(matches!(from_json("nope"), Err(FileError::Json(_))));
 }
@@ -314,4 +314,94 @@ fn free_spot_and_add_clamp_into_the_grid() {
     let b = p.bin(id).unwrap();
     assert_eq!((b.x, b.w), (0, 5));
     assert_eq!(b.y, 3);
+}
+
+#[test]
+fn dividers_snap_to_the_sub_cell_grid_and_reach_the_walls() {
+    let mut inside = Inside::default();
+    let span = [84.0, 42.0];
+    // A stroke across a 2 × 1 bin on the ½-cell grid: the line snaps to 21 mm, the ends to the walls.
+    let d = inside.stroke(span, [3.0, 19.0], [80.0, 22.0]);
+    assert_eq!(d, Divider { axis: Axis::X, at: 21.0, from: 0.0, to: 84.0 });
+    inside.add(span, d).unwrap();
+    // A mostly-vertical stroke runs front to back.
+    inside.grid = DividerGrid::Quarter;
+    let d = inside.stroke(span, [40.0, 1.0], [43.0, 20.0]);
+    assert_eq!(d, Divider { axis: Axis::Y, at: 42.0, from: 0.0, to: 21.0 });
+    inside.add(span, d).unwrap();
+    // On the 1 mm grid a free end stays where it is drawn.
+    inside.grid = DividerGrid::Mm;
+    let d = inside.stroke(span, [62.4, 21.0], [62.4, 31.6]);
+    assert_eq!(d, Divider { axis: Axis::Y, at: 62.0, from: 21.0, to: 32.0 });
+    assert!(DividerGrid::ALL.iter().map(|g| g.step()).eq([21.0, 10.5, 1.0]));
+}
+
+#[test]
+fn divider_rules_keep_walls_apart_and_merge_lines() {
+    let span = [42.0, 84.0];
+    let mut inside = Inside::default();
+    let line = |at, from, to| Divider { axis: Axis::X, at, from, to };
+    assert_eq!(inside.add(span, line(3.0, 0.0, 42.0)), Err(DividerError::AtWall));
+    assert_eq!(inside.add(span, line(80.0, 0.0, 42.0)), Err(DividerError::AtWall));
+    assert_eq!(inside.add(span, line(20.0, 10.0, 10.5)), Err(DividerError::TooShort));
+    inside.add(span, line(42.0, 0.0, 21.0)).unwrap();
+    // Touching on the same line: one divider.
+    inside.add(span, line(42.0, 21.0, 42.0)).unwrap();
+    assert_eq!(inside.dividers, [line(42.0, 0.0, 42.0)]);
+    // A parallel wall 2 mm away is refused, 10.5 mm is fine.
+    assert_eq!(inside.add(span, line(44.0, 0.0, 42.0)), Err(DividerError::TooClose));
+    inside.add(span, line(52.5, 0.0, 42.0)).unwrap();
+    // Crossing walls are fine at any distance.
+    inside.add(span, Divider { axis: Axis::Y, at: 21.0, from: 0.0, to: 84.0 }).unwrap();
+    assert_eq!(inside.dividers.len(), 3);
+
+    // Hit-testing, moving, deleting.
+    let i = inside.near([30.0, 52.0], 2.0).unwrap();
+    assert_eq!(inside.dividers[i].at, 52.5);
+    assert_eq!(inside.move_to(span, i, 43.0), Err(DividerError::TooClose));
+    inside.move_to(span, i, 63.0).unwrap();
+    assert!(inside.dividers.iter().any(|d| d.axis == Axis::X && d.at == 63.0));
+    assert_eq!(inside.near([30.0, 52.0], 2.0), None);
+    let i = inside.near([21.4, 70.0], 2.0).unwrap();
+    inside.remove(i);
+    assert!(inside.dividers.iter().all(|d| d.axis == Axis::X));
+}
+
+#[test]
+fn shrinking_a_bin_drops_dividers_that_no_longer_fit() {
+    let mut p = plan();
+    let id = p.add(0, 0, 2, 2, 3, 0);
+    p.edit_inside(id, |inside, span| {
+        inside.add(span, Divider { axis: Axis::Y, at: 63.0, from: 0.0, to: 84.0 }).unwrap();
+        inside.add(span, Divider { axis: Axis::X, at: 21.0, from: 0.0, to: 84.0 }).unwrap();
+        inside.label = true;
+    });
+    p.resize(id, 1, 2, 3);
+    let b = p.bin(id).unwrap();
+    assert_eq!(b.inside.dividers, [Divider { axis: Axis::X, at: 21.0, from: 0.0, to: 42.0 }]);
+    assert!(b.inside.label);
+    p.resize(id, 1, 2, 1);
+    assert!(!p.bin(id).unwrap().has_room_inside(), "a 1u bin keeps its insides but can't build them");
+}
+
+#[test]
+fn plans_round_trip_insides_and_version_1_plans_still_load() {
+    let mut p = plan();
+    let id = p.add(1, 1, 1, 1, 3, 2);
+    p.edit_inside(id, |inside, span| {
+        inside.grid = DividerGrid::Quarter;
+        inside.add(span, Divider { axis: Axis::X, at: 21.0, from: 0.0, to: 42.0 }).unwrap();
+        inside.scoop = true;
+    });
+    let json = to_json(&p);
+    assert!(json.contains("\"version\": 2") && json.contains("\"scoop\": true"), "{json}");
+    assert_eq!(from_json(&json).unwrap(), p);
+
+    let v1 = r#"{"format":"gridplanner","version":1,"plan":{"drawer":{"width":220,"depth":178,"height":70,
+        "clearance":2,"printer":{"kind":"a1_mini"},"units":"mm"},"bins":[{"id":1,"x":0,"y":0,"w":2,"d":1,"h":3,"z":0,"color":1}],"next_id":2}}"#;
+    let old = from_json(v1).expect("version 1 plans load");
+    assert_eq!(old.bins.len(), 1);
+    assert!(old.bins[0].inside.is_plain());
+    let newer = to_json(&p).replace("\"version\": 2", "\"version\": 3");
+    assert!(matches!(from_json(&newer), Err(FileError::NewerVersion(3))));
 }

@@ -1,15 +1,21 @@
 //! Drawer plan model: bins on the 42 mm Gridfinity grid, gravity stacking, support and height
-//! validation, baseplate layout, and undo/redo. No UI and no geometry.
+//! validation, baseplate layout, bin insides (dividers, label tab, scoop), and undo/redo. No UI and
+//! no geometry.
 
 mod drawer;
 mod editor;
 mod file;
+mod inside;
 mod layout;
 mod plan;
 
 pub use drawer::{Drawer, Pad, Pins, Printer, Units};
 pub use editor::Editor;
 pub use file::{FileError, PLAN_VERSION, from_json, to_json};
+pub use inside::{
+    Axis, DIVIDER_MARGIN, DIVIDER_MIN_GAP, DIVIDER_T, Divider, DividerError, DividerGrid, INSIDE_DROP,
+    INSIDE_MIN_UNITS, Inside,
+};
 pub use layout::{Edge, GridLayout, Piece, PlateLayout};
 pub use plan::{Bin, Issue, Plan};
 

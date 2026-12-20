@@ -255,3 +255,109 @@ fn pauls_frame_matches_krissgrab() {
 fn crc32_matches_the_standard_check_value() {
     assert_eq!(crate::zip::crc(b"123456789"), 0xCBF4_3926);
 }
+
+fn line(axis: Axis, at: f64, from: f64, to: f64) -> Divider {
+    Divider { axis, at, from, to }
+}
+
+/// Bins with every kind of inside: crossing and T-joined dividers on each grid, a label tab and
+/// a scoop, alone and together.
+fn inside_cases() -> Vec<(&'static str, [u32; 3], Inside)> {
+    let quarters =
+        Inside { dividers: vec![line(Axis::X, 21.0, 0.0, 42.0), line(Axis::Y, 21.0, 0.0, 42.0)], ..Inside::default() };
+    let mixed = Inside {
+        dividers: vec![
+            line(Axis::Y, 42.0, 0.0, 42.0),
+            line(Axis::X, 21.0, 0.0, 42.0),
+            line(Axis::Y, 94.5, 0.0, 21.0),
+            line(Axis::X, 31.5, 42.0, 126.0),
+        ],
+        grid: DividerGrid::Quarter,
+        label: true,
+        scoop: true,
+    };
+    vec![
+        ("1x1x3 quarters", [1, 1, 3], quarters.clone()),
+        ("1x1x2 tab", [1, 1, 2], Inside { label: true, ..Inside::default() }),
+        ("2x1x3 scoop", [2, 1, 3], Inside { scoop: true, ..Inside::default() }),
+        ("3x2x6 all", [3, 2, 6], mixed),
+        ("2x2x4 tab+scoop+quarters", [2, 2, 4], Inside { label: true, scoop: true, ..quarters }),
+    ]
+}
+
+#[test]
+fn bins_with_dividers_tabs_and_scoops_are_watertight() {
+    for (name, [gx, gy, u], inside) in inside_cases() {
+        let plain = bin(gx, gy, u);
+        let m = bin_with(gx, gy, u, &inside);
+        let c = assert_watertight(name, &m);
+        if !inside.label {
+            assert_eq!(c.euler, 2, "{name}: one solid without handles");
+        }
+        assert_eq!(m.size(), plain.size(), "{name}: insides stay inside the outline");
+        let added = c.volume_mm3 - check(&plain).volume_mm3;
+        assert!(added > 50.0, "{name} gained {added} mm³");
+        // Each divider adds about its own volume (less where it crosses another or the tab).
+        let walls: f64 =
+            divider_boxes(gx, gy, u, &inside).iter().map(|b| (b[3] - b[0]) * (b[4] - b[1]) * (b[5] - b[2])).sum();
+        if !inside.label && !inside.scoop {
+            assert!(added < walls && added > 0.85 * walls, "{name}: added {added:.0}, walls {walls:.0}");
+        }
+    }
+    // A 1u bin has no room: it is built plain.
+    let tiny = Inside { label: true, scoop: true, dividers: vec![line(Axis::X, 21.0, 0.0, 42.0)], ..Inside::default() };
+    assert_eq!(bin_with(1, 1, 1, &tiny), bin(1, 1, 1));
+}
+
+#[test]
+fn insides_stay_below_the_stacking_lip() {
+    for (name, [gx, gy, u], inside) in inside_cases() {
+        let plain = bin(gx, gy, u);
+        let m = bin_with(gx, gy, u, &inside);
+        let top = u as f64 * UNIT;
+        assert!(inside_top(u) <= top - 1.0 + 1e-9);
+        // From just under the top through the lip the bin is unchanged, so a bin stacked on it
+        // seats exactly as on a plain one; lower down the insides are there.
+        for z in [top - 0.5, top + 0.3, top + 1.5, top + 3.0, top + 4.2] {
+            let (a, b) = (slice_area(&m, z), slice_area(&plain, z));
+            assert!((a - b).abs() < 1e-6 * b.max(1.0), "{name} at {z}: {a} vs {b}");
+        }
+        let z = CAVITY_FLOOR + 1.0;
+        assert!(slice_area(&m, z) > slice_area(&plain, z) + 10.0, "{name}: insides at {z}");
+    }
+}
+
+#[test]
+fn kits_name_bins_by_their_insides() {
+    let mut plan = Plan::new(Drawer { width: 300.0, depth: 200.0, height: 80.0, ..Drawer::default() });
+    let ids: Vec<u32> = (0..5).map(|i| plan.add(i, 0, 1, 1, 3, 0)).collect();
+    let quarters = |inside: &mut Inside, span: [f64; 2]| {
+        inside.add(span, line(Axis::X, 21.0, 0.0, 42.0)).unwrap();
+        inside.add(span, line(Axis::Y, 21.0, 0.0, 42.0)).unwrap();
+    };
+    plan.edit_inside(ids[1], quarters);
+    plan.edit_inside(ids[2], |i, s| {
+        quarters(i, s);
+        i.grid = DividerGrid::Mm;
+    });
+    plan.edit_inside(ids[3], |i, s| {
+        i.add(s, line(Axis::X, 10.5, 0.0, 42.0)).unwrap();
+        i.add(s, line(Axis::X, 31.5, 0.0, 42.0)).unwrap();
+        i.label = true;
+        i.scoop = true;
+    });
+    plan.edit_inside(ids[4], |i, s| {
+        i.add(s, line(Axis::Y, 10.5, 0.0, 42.0)).unwrap();
+        i.add(s, line(Axis::Y, 31.5, 0.0, 42.0)).unwrap();
+        i.label = true;
+        i.scoop = true;
+    });
+    let k = kit(&plan);
+    let names: Vec<&str> = k.files.iter().map(|f| f.0.as_str()).filter(|n| n.starts_with("bin-")).collect();
+    assert_eq!(
+        names,
+        ["bin-1x1x3.stl", "bin-1x1x3-2div.stl", "bin-1x1x3-2div-tab-scoop.stl", "bin-1x1x3-2div-tab-scoop-b.stl"],
+        "the snap grid doesn't make a different part"
+    );
+    assert!(k.parts_list().contains("2 × bin-1x1x3-2div.stl") && k.parts_list().contains("label tab, scoop"));
+}

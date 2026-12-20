@@ -69,6 +69,40 @@ impl Mesh {
     }
 }
 
+/// The parts of a mesh's triangles inside the vertical prism over `rect` ([x0, y0, x1, y1]),
+/// for drawing; the cut edges are left open.
+pub(crate) fn clip_xy(m: &Mesh, rect: [f64; 4]) -> Mesh {
+    let mut out = Mesh::default();
+    for t in &m.tri {
+        let mut poly: Vec<[f64; 3]> = t.iter().map(|&i| m.pos[i]).collect();
+        for (k, keep_above) in [(0, true), (1, true), (2, false), (3, false)] {
+            let axis = k % 2;
+            let inside = |p: &[f64; 3]| if keep_above { p[axis] >= rect[k] } else { p[axis] <= rect[k] };
+            let mut next = Vec::with_capacity(poly.len() + 2);
+            for i in 0..poly.len() {
+                let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+                if inside(&a) {
+                    next.push(a);
+                }
+                if inside(&a) != inside(&b) {
+                    let u = (rect[k] - a[axis]) / (b[axis] - a[axis]);
+                    next.push([0, 1, 2].map(|j| a[j] + u * (b[j] - a[j])));
+                }
+            }
+            poly = next;
+            if poly.len() < 3 {
+                break;
+            }
+        }
+        if poly.len() >= 3 {
+            let o = out.pos.len();
+            out.pos.extend(&poly);
+            out.tri.extend((1..poly.len() - 1).map(|i| [o, o + i, o + i + 1]));
+        }
+    }
+    out
+}
+
 fn normal(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
     let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
