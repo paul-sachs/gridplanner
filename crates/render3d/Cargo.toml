@@ -6,3 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+rune = { workspace = true, features = ["full-runtime", "wgsl-compiler"] }
+glam = "0.32"
+bytemuck = { version = "1", features = ["derive"] }
+gridplanner-geom = { path = "../geom" }

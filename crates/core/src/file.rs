@@ -1,0 +1,59 @@
+//! Plan files: JSON with a format version, so later versions can migrate old plans.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::Plan;
+
+/// The plan format this build writes.
+pub const PLAN_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct PlanFile {
+    format: String,
+    version: u32,
+    plan: Plan,
+}
+
+#[derive(Debug)]
+pub enum FileError {
+    Json(serde_json::Error),
+    NotAPlan,
+    NewerVersion(u32),
+}
+
+impl fmt::Display for FileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FileError::Json(e) => write!(f, "not a readable plan: {e}"),
+            FileError::NotAPlan => write!(f, "not a GridPlanner plan"),
+            FileError::NewerVersion(v) => {
+                write!(f, "plan format {v} is newer than this app ({PLAN_VERSION}); update GridPlanner")
+            }
+        }
+    }
+}
+
+impl std::error::Error for FileError {}
+
+pub fn to_json(plan: &Plan) -> String {
+    let file = PlanFile { format: "gridplanner".into(), version: PLAN_VERSION, plan: plan.clone() };
+    serde_json::to_string_pretty(&file).expect("plans serialize")
+}
+
+pub fn from_json(s: &str) -> Result<Plan, FileError> {
+    let v: serde_json::Value = serde_json::from_str(s).map_err(FileError::Json)?;
+    if v.get("format").and_then(|f| f.as_str()) != Some("gridplanner") {
+        return Err(FileError::NotAPlan);
+    }
+    let version = v.get("version").and_then(|n| n.as_u64()).ok_or(FileError::NotAPlan)? as u32;
+    if version > PLAN_VERSION {
+        return Err(FileError::NewerVersion(version));
+    }
+    let file: PlanFile = serde_json::from_value(v).map_err(FileError::Json)?;
+    let mut plan = file.plan;
+    plan.next_id = plan.next_id.max(plan.bins.iter().map(|b| b.id + 1).max().unwrap_or(1));
+    plan.settle(None);
+    Ok(plan)
+}

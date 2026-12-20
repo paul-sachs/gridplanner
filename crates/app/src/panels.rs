@@ -1,0 +1,448 @@
+//! The toolbar, the drawer-setup and palette panel, and the inspector panel.
+
+use std::io::{Read, Write};
+
+use gridplanner_core::{Issue, PITCH, Plan, PlateLayout, Printer, UNIT, Units, from_json, to_json};
+use gridplanner_render3d::Preset;
+use rune::tok::{self, Theme, radius, type_};
+use rune::{
+    Color, Drag, El, FileDialogOptions, FileHandleResult, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input,
+};
+
+use crate::{COLORS, Field, PRESETS, State, fmt_len};
+
+const PANEL_W: f32 = 272.0;
+
+fn red() -> Color {
+    Color { r: 0.94, g: 0.33, b: 0.31, a: 1.0 }
+}
+
+fn green() -> Color {
+    Color { r: 0.36, g: 0.78, b: 0.45, a: 1.0 }
+}
+
+fn swatch(i: u8) -> Color {
+    let [r, g, b] = COLORS[i as usize % COLORS.len()];
+    // The 3D view shades in linear light; show the swatch roughly as it appears there.
+    Color { r: r.powf(1.0 / 2.2) * 0.85, g: g.powf(1.0 / 2.2) * 0.85, b: b.powf(1.0 / 2.2) * 0.85, a: 1.0 }
+}
+
+pub fn button(t: Theme, key: &str, label: &str, enabled: bool) -> El {
+    let b = row()
+        .key(key.to_string())
+        .h(28.0)
+        .px(10.0)
+        .center()
+        .radius(radius::SM)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .label(label)
+        .child(text(label).font(type_::LABEL).color(if enabled { t.text } else { t.text_secondary }).a11y_hidden());
+    if enabled { b.hover(t.hover).press(t.press).focusable(true) } else { b.disabled(true).opacity(0.55) }
+}
+
+fn chip(t: Theme, key: &str, label: &str, on: bool) -> El {
+    row()
+        .key(key.to_string())
+        .h(26.0)
+        .px(10.0)
+        .center()
+        .radius(radius::SM)
+        .fill(if on { tok::accent(0, true) } else { t.control_off })
+        .hover(t.hover)
+        .press(t.press)
+        .focusable(true)
+        .label(label)
+        .checked(on)
+        .child(text(label).font(type_::LABEL).color(if on { Color::WHITE } else { t.text }).a11y_hidden())
+}
+
+fn section(t: Theme, key: &str, title: &str) -> El {
+    col()
+        .key(key.to_string())
+        .w_full()
+        .gap(8.0)
+        .child(text(title.to_uppercase()).key("title").font(type_::SECTION).color(t.text_secondary))
+}
+
+fn field_edit(s: &mut State, i: usize) -> &mut TextEdit {
+    &mut s.fields[i]
+}
+
+fn field(s: &State, t: Theme, f: Field, label: &str) -> El {
+    let i = Field::ALL.iter().position(|x| *x == f).unwrap_or(0);
+    let bad = s.bad_fields[i];
+    let input = text_input(&s.fields[i], type_::BODY)
+        .key(format!("field-{i}"))
+        .label(label)
+        .color(t.text)
+        .w(92.0)
+        .h(28.0)
+        .align_y(rune::Align::Center)
+        .px(8.0)
+        .radius(radius::SM)
+        .fill(t.bg)
+        .border(1.0, if bad { red() } else { t.card_border })
+        .focus_border(if bad { red() } else { tok::accent(0, true) })
+        .on_edit(move |s: &mut State| field_edit(s, i))
+        .on_input_change(move |s: &mut State, _: &mut Tx| s.apply_field(f));
+    row()
+        .key(format!("row-{i}"))
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .child(text(label).font(type_::BODY).color(t.text).grow(1.0))
+        .child(input)
+        .child(text(s.plan().drawer.units.suffix()).font(type_::LABEL).color(t.text_secondary).w(20.0))
+}
+
+pub fn toolbar(s: &State) -> El {
+    let t = tok::theme(true);
+    let ed = &s.ed;
+    let status = s.status.clone().unwrap_or_default();
+    row()
+        .key("toolbar")
+        .w_full()
+        .h(48.0)
+        .px(14.0)
+        .gap(8.0)
+        .center_y()
+        .fill(t.card)
+        .child(text("GridPlanner").font(type_::TITLE).color(t.text).mr(10.0))
+        .child(button(t, "undo", "Undo", ed.can_undo()).help("Undo (⌘Z)").on_press(|s: &mut State| s.undo()))
+        .child(button(t, "redo", "Redo", ed.can_redo()).help("Redo (⇧⌘Z)").on_press(|s: &mut State| s.redo()))
+        .child(el().w(12.0))
+        .child(button(t, "cam-iso", "3D", true).on_press(|s: &mut State| s.camera(Preset::Iso)))
+        .child(button(t, "cam-top", "Top", true).on_press(|s: &mut State| s.camera(Preset::Top)))
+        .child(button(t, "cam-side", "Side", true).on_press(|s: &mut State| s.camera(Preset::Side)))
+        .child(text(status).key("status").font(type_::LABEL).color(t.text_secondary).grow(1.0).ml(12.0))
+        .child(button(t, "open", "Open…", true).on_press(open_plan))
+        .child(button(t, "save", "Save…", true).on_press(save_plan))
+        .child(
+            button(t, "export", "Export kit…", true)
+                .fill(tok::accent(0, true))
+                .help("Save a zip of STLs for every baseplate piece and bin, with a parts list")
+                .on_press(export_kit),
+        )
+}
+
+pub fn left(s: &State, viewport: Option<[f32; 4]>) -> El {
+    let t = tok::theme(true);
+    let d = s.plan().drawer;
+    let units = row()
+        .key("units")
+        .gap(6.0)
+        .child(
+            chip(t, "mm", "mm", d.units == Units::Mm).on_press(|s: &mut State| s.set_drawer(|d| d.units = Units::Mm)),
+        )
+        .child(
+            chip(t, "in", "in", d.units == Units::Inch)
+                .on_press(|s: &mut State| s.set_drawer(|d| d.units = Units::Inch)),
+        );
+    let drawer = section(t, "drawer", "Drawer (inside)")
+        .child(units)
+        .child(field(s, t, Field::Width, "Width"))
+        .child(field(s, t, Field::Depth, "Depth"))
+        .child(field(s, t, Field::Height, "Height"))
+        .child(field(s, t, Field::Clearance, "Headroom"));
+
+    let mut printers = section(t, "printer", "Printer");
+    let mut options: Vec<(&str, Printer)> = Printer::PRESETS.iter().map(|p| (p.name(), *p)).collect();
+    let [bw, bd] = d.printer.bed();
+    options.push(("Custom", Printer::Custom { width: bw, depth: bd }));
+    for (i, (name, p)) in options.into_iter().enumerate() {
+        let on = std::mem::discriminant(&d.printer) == std::mem::discriminant(&p);
+        let [w, dd] = p.bed();
+        let label =
+            if matches!(p, Printer::Custom { .. }) { name.to_string() } else { format!("{name}  ·  {w:.0}×{dd:.0}") };
+        printers = printers.child(
+            chip(t, &format!("printer-{i}"), &label, on)
+                .w_full()
+                .on_press(move |s: &mut State| s.set_drawer(|d| d.printer = p)),
+        );
+    }
+    if matches!(d.printer, Printer::Custom { .. }) {
+        printers =
+            printers.child(field(s, t, Field::BedWidth, "Bed width")).child(field(s, t, Field::BedDepth, "Bed depth"));
+    }
+
+    let layout = PlateLayout::new(&d);
+    let g = layout.grid;
+    let [pl, pf, pr, pb] = g.padding();
+    let cols = layout.pieces.iter().map(|p| p.index[0]).max().map_or(0, |m| m + 1);
+    let rows = layout.pieces.iter().map(|p| p.index[1]).max().map_or(0, |m| m + 1);
+    let mut summary = col()
+        .key("summary")
+        .w_full()
+        .gap(4.0)
+        .padding(10.0)
+        .radius(radius::MD)
+        .fill(t.card)
+        .child(text(format!("{} × {} cells", g.cols, g.rows)).font(type_::TITLE).color(t.text))
+        .child(note(
+            t,
+            &format!(
+                "Padding {} / {} {} (sides), {} / {} {} (front/back)",
+                fmt_len(pl, d.units),
+                fmt_len(pr, d.units),
+                d.units.suffix(),
+                fmt_len(pf, d.units),
+                fmt_len(pb, d.units),
+                d.units.suffix()
+            ),
+        ))
+        .child(note(
+            t,
+            &format!(
+                "Baseplate: {} piece{} ({cols} × {rows})",
+                layout.pieces.len(),
+                if layout.pieces.len() == 1 { "" } else { "s" }
+            ),
+        ))
+        .child(note(
+            t,
+            &format!(
+                "Fits {}u on the floor ({} {} usable)",
+                s.plan().max_units(),
+                fmt_len(d.usable_height(), d.units),
+                d.units.suffix()
+            ),
+        ));
+    if g.cols == 0 || g.rows == 0 {
+        summary = summary.child(
+            text(format!("The drawer is smaller than one {PITCH:.0} mm cell.")).font(type_::LABEL).color(red()).wrap(),
+        );
+    } else if !layout.fits {
+        summary = summary.child(text("Some pieces are larger than the bed.").font(type_::LABEL).color(red()).wrap());
+    }
+
+    let mut palette = section(t, "palette", "Add bins").child(note(t, "Drag into the drawer, or click to add."));
+    let mut grid = row().key("tiles").w_full().gap(6.0).flex_wrap();
+    for (i, &(w, dd, h)) in PRESETS.iter().enumerate() {
+        let color = swatch(i as u8);
+        let tile = row()
+            .key(format!("preset-{w}x{dd}x{h}"))
+            .w(119.0)
+            .h(34.0)
+            .px(8.0)
+            .gap(8.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(t.card)
+            .border(1.0, t.card_border)
+            .hover(t.hover)
+            .press(t.press)
+            .label(format!("Bin {w} by {dd} by {h}"))
+            .child(el().size(14.0, 14.0).radius(3.0).fill(color))
+            .child(text(format!("{w}×{dd}×{h}")).font(type_::LABEL).color(t.text))
+            .on_drag(move |s: &mut State, drag: &mut Drag, _: &mut Tx| {
+                crate::input::palette_drag(s, drag, (w, dd, h), viewport)
+            });
+        grid = grid.child(tile);
+    }
+    palette = palette.child(grid);
+
+    col().key("left").w(PANEL_W).h_full().fill(t.bg).child(
+        col()
+            .key("left-scroll")
+            .w_full()
+            .padding(14.0)
+            .gap(18.0)
+            .child(drawer)
+            .child(printers)
+            .child(summary)
+            .child(palette)
+            .scroll(ScrollSpec::default())
+            .grow(1.0)
+            .min_h(0.0),
+    )
+}
+
+fn plural(n: i32, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+fn note(t: Theme, s: &str) -> El {
+    text(s.to_string()).font(type_::LABEL).color(t.text_secondary).wrap()
+}
+
+fn stepper(t: Theme, key: &str, label: &str, value: String, dec: fn(&mut State), inc: fn(&mut State)) -> El {
+    let small = |k: &str, l: &str| {
+        el().key(k.to_string())
+            .size(26.0, 26.0)
+            .center()
+            .radius(radius::SM)
+            .fill(t.control_off)
+            .hover(t.hover)
+            .press(t.press)
+            .focusable(true)
+            .label(format!("{l} {label}"))
+            .child(text(l.to_string()).font(type_::TITLE).color(t.text).a11y_hidden())
+    };
+    row()
+        .key(key.to_string())
+        .w_full()
+        .center_y()
+        .gap(6.0)
+        .child(text(label.to_string()).font(type_::BODY).color(t.text).grow(1.0))
+        .child(small("dec", "−").on_press(dec))
+        .child(text(value).font(type_::TITLE).color(t.text).w(64.0).align(rune::Align::Center))
+        .child(small("inc", "+").on_press(inc))
+}
+
+pub fn right(s: &State) -> El {
+    let t = tok::theme(true);
+    let plan = s.plan();
+    let issues = plan.issues();
+    let mut inspector = section(t, "inspector", "Selected bin");
+    match s.selected.and_then(|id| plan.bin(id)) {
+        None => inspector = inspector.child(note(t, "Click a bin to select it. Drag bins to move them; they drop onto whatever is below. Drag empty space to orbit, scroll to zoom.")),
+        Some(b) => {
+            let d = plan.drawer;
+            let top = plan.top_mm(b);
+            inspector = inspector
+                .child(
+                    row()
+                        .key("bin-title")
+                        .gap(8.0)
+                        .center_y()
+                        .child(el().size(14.0, 14.0).radius(3.0).fill(swatch(b.color)))
+                        .child(text(format!("Bin {} · {}", b.id, b.label())).font(type_::TITLE).color(t.text)),
+                )
+                .child(stepper(t, "w", "Width", plural(b.w, "cell"), |s| s.resize_selected(-1, 0, 0), |s| s.resize_selected(1, 0, 0)))
+                .child(stepper(t, "d", "Depth", plural(b.d, "cell"), |s| s.resize_selected(0, -1, 0), |s| s.resize_selected(0, 1, 0)))
+                .child(stepper(t, "h", "Height", format!("{}u", b.h), |s| s.resize_selected(0, 0, -1), |s| s.resize_selected(0, 0, 1)))
+                .child(note(t, &format!("{} × {} × {} mm body + {} mm lip", fmt_len(b.w as f64 * PITCH - 0.5, d.units), fmt_len(b.d as f64 * PITCH - 0.5, d.units), fmt_len(b.h as f64 * UNIT, d.units), fmt_len(gridplanner_core::LIP, d.units))))
+                .child(note(t, &if b.z == 0 { "Rests on the baseplate.".to_string() } else { format!("Stacked at level {}u.", b.z) }))
+                .child(note(t, &format!("Lip top {} of {} {} usable.", fmt_len(top, d.units), fmt_len(d.usable_height(), d.units), d.units.suffix())));
+            let mine: Vec<&Issue> = issues.iter().filter(|i| i.id() == b.id).collect();
+            if mine.is_empty() {
+                inspector = inspector.child(text("Supported and under the lid.").key("ok").font(type_::LABEL).color(green()));
+            }
+            for (k, i) in mine.iter().enumerate() {
+                inspector = inspector.child(text(i.message(plan)).key(format!("issue-{k}")).font(type_::LABEL).color(red()).wrap());
+            }
+            inspector = inspector.child(
+                button(t, "delete", "Delete bin", true).border(1.0, red()).help("Delete (⌫)").on_press(|s: &mut State| s.delete_selected()),
+            );
+        }
+    }
+
+    let mut checks = section(t, "checks", "Checks");
+    if issues.is_empty() {
+        let msg = if plan.bins.is_empty() { "No bins yet." } else { "Every bin is supported and fits under the lid." };
+        checks = checks.child(text(msg).font(type_::LABEL).color(green()).wrap());
+    }
+    if issues.iter().any(|i| matches!(i, Issue::OutsideGrid { .. })) {
+        checks =
+            checks.child(button(t, "fit", "Pull bins inside the drawer", true).w_full().on_press(|s: &mut State| {
+                s.ed.edit(|p| p.fit_bins());
+                s.bump();
+            }));
+    }
+    for (k, i) in issues.iter().enumerate() {
+        let id = i.id();
+        checks = checks.child(
+            row()
+                .key(format!("check-{k}"))
+                .w_full()
+                .padding(8.0)
+                .gap(8.0)
+                .radius(radius::SM)
+                .fill(Color { a: 0.12, ..red() })
+                .hover(t.hover)
+                .focusable(true)
+                .on_press(move |s: &mut State| {
+                    s.selected = Some(id);
+                    s.bump();
+                })
+                .child(text(i.message(plan)).font(type_::LABEL).color(t.text).wrap().grow(1.0)),
+        );
+    }
+    let count = plan.bins.len();
+    let bins = section(t, "kit", "Kit").child(note(t, &format!("{count} bin{} · {} baseplate piece(s). Export writes one STL per piece and per bin size, plus parts-list.txt.", if count == 1 { "" } else { "s" }, PlateLayout::new(&plan.drawer).pieces.len())));
+
+    col().key("right").w(PANEL_W).h_full().fill(t.bg).child(
+        col()
+            .key("right-scroll")
+            .w_full()
+            .padding(14.0)
+            .gap(18.0)
+            .child(inspector)
+            .child(checks)
+            .child(bins)
+            .scroll(ScrollSpec::default())
+            .grow(1.0)
+            .min_h(0.0),
+    )
+}
+
+fn options(title: &str, name: &str, kind: &str, ext: &str) -> FileDialogOptions {
+    let mut o = FileDialogOptions::new().filter(kind, &[ext]);
+    o.title = title.to_string();
+    o.file_name = Some(name.to_string());
+    o
+}
+
+fn write_all(r: FileHandleResult, bytes: impl FnOnce() -> Vec<u8>) -> Result<Option<String>, String> {
+    let Some(h) = r.map_err(|e| format!("{e:?}"))? else { return Ok(None) };
+    let mut w = h.writer().map_err(|e| e.to_string())?;
+    w.write_all(&bytes()).and_then(|_| w.flush()).map_err(|e| e.to_string())?;
+    Ok(Some(h.name().to_string()))
+}
+
+pub fn export_kit(_: &mut State, tx: &mut Tx) {
+    tx.pick_save_file(
+        options("Export printable kit", "gridplanner-kit.zip", "Zip archive", "zip"),
+        |s: &mut State, r: FileHandleResult, _: &mut Tx| {
+            let plan = s.plan().clone();
+            let mut parts = 0;
+            let result = write_all(r, || {
+                let kit = gridplanner_geom::kit(&plan);
+                parts = kit.files.len() - 1;
+                kit.zip()
+            });
+            s.status = match result {
+                Ok(Some(name)) => Some(format!("Exported {parts} STLs + parts list to {name}")),
+                Ok(None) => None,
+                Err(e) => Some(format!("Export failed: {e}")),
+            };
+        },
+    );
+}
+
+pub fn save_plan(_: &mut State, tx: &mut Tx) {
+    tx.pick_save_file(
+        options("Save plan", "drawer.gridplan.json", "GridPlanner plan", "json"),
+        |s: &mut State, r: FileHandleResult, _: &mut Tx| {
+            let json = to_json(s.plan());
+            s.status = match write_all(r, || json.into_bytes()) {
+                Ok(Some(name)) => Some(format!("Saved {name}")),
+                Ok(None) => None,
+                Err(e) => Some(format!("Save failed: {e}")),
+            };
+        },
+    );
+}
+
+pub fn open_plan(_: &mut State, tx: &mut Tx) {
+    tx.pick_file(
+        options("Open plan", "", "GridPlanner plan", "json"),
+        |s: &mut State, r: FileHandleResult, _: &mut Tx| {
+            let read = |r: FileHandleResult| -> Result<Option<(String, Plan)>, String> {
+                let Some(h) = r.map_err(|e| format!("{e:?}"))? else { return Ok(None) };
+                let mut text = String::new();
+                h.reader().map_err(|e| e.to_string())?.read_to_string(&mut text).map_err(|e| e.to_string())?;
+                Ok(Some((h.name().to_string(), from_json(&text).map_err(|e| e.to_string())?)))
+            };
+            match read(r) {
+                Ok(Some((name, plan))) => {
+                    *s = State::new(plan);
+                    s.status = Some(format!("Opened {name}"));
+                }
+                Ok(None) => {}
+                Err(e) => s.status = Some(format!("Open failed: {e}")),
+            }
+        },
+    );
+}

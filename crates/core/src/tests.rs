@@ -1,0 +1,275 @@
+use crate::*;
+
+fn drawer(width: f64, depth: f64, height: f64) -> Drawer {
+    Drawer { width, depth, height, ..Drawer::default() }
+}
+
+fn plan() -> Plan {
+    Plan::new(drawer(5.0 * 42.0 + 10.0, 4.0 * 42.0 + 10.0, 70.0))
+}
+
+#[test]
+fn grid_is_centred_and_padding_absorbs_the_leftover() {
+    let g = GridLayout::new(&drawer(300.0, 220.0, 60.0));
+    assert_eq!((g.cols, g.rows), (7, 5));
+    assert_eq!(g.plate, [0.25, 0.25, 299.75, 219.75]);
+    let [l, f, r, b] = g.padding();
+    assert!((l - 2.75).abs() < 1e-9 && (r - 2.75).abs() < 1e-9, "{l} {r}");
+    assert!((f - 4.75).abs() < 1e-9 && (b - 4.75).abs() < 1e-9);
+    assert!((g.grid[0] - 3.0).abs() < 1e-9);
+
+    let exact = GridLayout::new(&drawer(420.5, 84.5, 60.0));
+    assert_eq!((exact.cols, exact.rows), (10, 2));
+    assert!(exact.padding().iter().all(|p| p.abs() < 1e-9));
+
+    let tiny = GridLayout::new(&drawer(40.0, 40.0, 60.0));
+    assert_eq!((tiny.cols, tiny.rows), (0, 0));
+}
+
+fn check_layout(d: &Drawer) -> PlateLayout {
+    let l = PlateLayout::new(d);
+    let g = l.grid;
+    assert!(l.fits, "{:?} doesn't fit {:?}", l.pieces.iter().map(Piece::print_size).collect::<Vec<_>>(), d.printer);
+    let area: f64 = l.pieces.iter().map(|p| p.size()[0] * p.size()[1]).sum();
+    let plate = (g.plate[2] - g.plate[0]) * (g.plate[3] - g.plate[1]);
+    assert!((area - plate).abs() < 1e-6, "pieces tile the plate");
+    let cells: i32 = l.pieces.iter().map(|p| (p.cols[1] - p.cols[0]) * (p.rows[1] - p.rows[0])).sum();
+    assert_eq!(cells, g.cols * g.rows);
+    let usable = d.printer.usable();
+    for p in &l.pieces {
+        let [w, h] = p.print_size();
+        assert!((w <= usable[0] && h <= usable[1]) || (w <= usable[1] && h <= usable[0]));
+        // Inner edges fall on cell boundaries.
+        for (k, e) in p.edges.iter().enumerate() {
+            if *e == Edge::Drawer {
+                continue;
+            }
+            let v = p.rect[k];
+            let o = if k % 2 == 0 { g.grid[0] } else { g.grid[1] };
+            let cells = (v - o) / PITCH;
+            assert!((cells - cells.round()).abs() < 1e-9, "seam at {v} is on the grid");
+        }
+    }
+    // A male side always faces a female side.
+    for a in &l.pieces {
+        if a.edges[2] == Edge::Seam(Seam::Male) {
+            let b = l.pieces.iter().find(|b| b.index == [a.index[0] + 1, a.index[1]]).unwrap();
+            assert_eq!(b.edges[0], Edge::Seam(Seam::Female));
+            assert_eq!(a.rect[2], b.rect[0]);
+        }
+        if a.edges[3] == Edge::Seam(Seam::Male) {
+            let b = l.pieces.iter().find(|b| b.index == [a.index[0], a.index[1] + 1]).unwrap();
+            assert_eq!(b.edges[1], Edge::Seam(Seam::Female));
+        }
+    }
+    l
+}
+
+#[test]
+fn baseplate_splits_into_as_few_pieces_as_fit_the_bed() {
+    let mut d = drawer(600.0, 420.0, 60.0);
+    d.printer = Printer::A1Mini;
+    let l = check_layout(&d);
+    // 14 × 9 cells; 170 mm usable holds 3 cells plus a knob (and edge padding) per piece.
+    assert_eq!((l.grid.cols, l.grid.rows), (14, 9));
+    assert_eq!(l.pieces.len(), 5 * 3);
+
+    d.printer = Printer::BambuLarge;
+    let l = check_layout(&d);
+    assert_eq!(l.pieces.len(), 3 * 2);
+
+    // A small drawer is one piece with drawer edges all round.
+    let small = check_layout(&drawer(200.0, 150.0, 60.0));
+    assert_eq!(small.pieces.len(), 1);
+    assert!(small.pieces[0].edges.iter().all(|e| *e == Edge::Drawer));
+
+    // The MK4's 240 × 200 usable area: pieces may turn to fit.
+    let mut d = drawer(480.0, 230.0, 60.0);
+    d.printer = Printer::PrusaMk4;
+    check_layout(&d);
+    d.printer = Printer::Custom { width: 120.0, depth: 300.0 };
+    check_layout(&d);
+}
+
+#[test]
+fn bins_stack_on_the_highest_top_and_fall_when_support_leaves() {
+    let mut p = plan();
+    let a = p.add(0, 0, 2, 1, 3, 0);
+    let b = p.add(3, 0, 1, 1, 6, 0);
+    let c = p.add(0, 2, 1, 2, 2, 0);
+    p.place(c, 0, 0);
+    assert_eq!(p.bin(c).unwrap().z, 3, "c lands on a's 3u top");
+    p.place(a, 0, 0);
+    assert_eq!(p.bin(c).unwrap().z, 0, "c fell when a was lifted from under it");
+    assert_eq!(p.bin(a).unwrap().z, 2, "a lands on c's 2u top");
+    p.place(c, 4, 2);
+    p.settle(None);
+    assert_eq!(p.bin(a).unwrap().z, 0, "a fell to the floor when c left");
+    p.place(a, 2, 0);
+    assert_eq!(p.bin(a).unwrap().z, 6, "partly over the 6u bin it rests on its top");
+    assert!(!p.supported(p.bin(a).unwrap()));
+    let _ = b;
+}
+
+#[test]
+fn an_upper_bin_needs_the_same_top_under_its_whole_footprint() {
+    let mut p = plan();
+    let l = p.add(0, 0, 1, 1, 3, 0);
+    let r = p.add(1, 0, 1, 1, 2, 0);
+    let top = p.add(0, 0, 2, 1, 2, 0);
+    assert_eq!(p.bin(top).unwrap().z, 3);
+    let issues = p.issues();
+    assert!(
+        matches!(&issues[..], [Issue::Unsupported { id, z: 3, under }] if *id == top && under == &vec![Some(3), Some(2)]),
+        "{issues:?}"
+    );
+    let msg = issues[0].message(&p);
+    assert!(msg.contains("raise") && msg.contains("2u") && msg.contains("3u"), "{msg}");
+
+    // Raising the shorter bin fixes it.
+    p.resize(r, 1, 1, 3);
+    assert!(p.issues().is_empty(), "{:?}", p.issues());
+
+    // An empty cell under the footprint is unsupported too.
+    p.remove(r);
+    assert_eq!(p.bin(top).unwrap().z, 3, "still rests on the left bin");
+    let issues = p.issues();
+    assert!(matches!(&issues[..], [Issue::Unsupported { under, .. }] if under == &vec![Some(3), None]));
+    assert!(issues[0].message(&p).contains("empty"));
+    let _ = l;
+
+    // Two bins of one height side by side hold a wide bin; a 2×2 needs all four cells.
+    let mut p = plan();
+    p.add(0, 0, 1, 2, 2, 0);
+    p.add(1, 0, 1, 1, 2, 0);
+    p.add(1, 1, 1, 1, 2, 0);
+    let wide = p.add(0, 0, 2, 2, 3, 0);
+    assert_eq!(p.bin(wide).unwrap().z, 2);
+    assert!(p.issues().is_empty());
+}
+
+#[test]
+fn stacks_taller_than_the_drawer_are_flagged() {
+    let mut p = plan();
+    p.drawer.height = 70.0;
+    p.drawer.clearance = 2.0;
+    // 68 mm usable: lip at 2.05 + 7u + 4.4.
+    assert_eq!(p.max_units(), 8);
+    let a = p.add(0, 0, 1, 1, 8, 0);
+    assert!(p.issues().is_empty());
+    assert!((p.top_mm(p.bin(a).unwrap()) - 62.45).abs() < 1e-9);
+    p.resize(a, 1, 1, 9);
+    assert!(matches!(p.issues()[..], [Issue::TooTall { .. }]));
+    p.resize(a, 1, 1, 4);
+    let b = p.add(0, 0, 1, 1, 5, 0);
+    assert_eq!(p.bin(b).unwrap().z, 4);
+    let issues = p.issues();
+    assert!(
+        matches!(&issues[..], [Issue::TooTall { id, limit_mm, .. }] if *id == b && (*limit_mm - 68.0).abs() < 1e-9)
+    );
+    assert!(issues[0].message(&p).contains("too tall"));
+}
+
+#[test]
+fn shrinking_the_drawer_flags_bins_outside_until_they_are_pulled_in() {
+    let mut p = plan();
+    let a = p.add(4, 3, 1, 1, 3, 0);
+    let mut d = p.drawer;
+    d.width = 3.0 * 42.0 + 1.0;
+    d.depth = 2.0 * 42.0 + 1.0;
+    p.set_drawer(d);
+    assert_eq!((p.bin(a).unwrap().x, p.bin(a).unwrap().y), (4, 3), "a shrink alone moves nothing");
+    assert!(matches!(p.issues()[..], [Issue::OutsideGrid { .. }]));
+    assert!(p.issues()[0].message(&p).contains("no longer fits"));
+    // Growing back restores the plan untouched.
+    d.width = 300.0;
+    d.depth = 300.0;
+    p.set_drawer(d);
+    assert!(p.issues().is_empty());
+    d.width = 3.0 * 42.0 + 1.0;
+    d.depth = 2.0 * 42.0 + 1.0;
+    p.set_drawer(d);
+    p.fit_bins();
+    let b = p.bin(a).unwrap();
+    assert_eq!((b.x, b.y), (2, 1));
+    assert!(p.issues().is_empty());
+}
+
+#[test]
+fn undo_and_redo_walk_edits_and_whole_gestures() {
+    let mut e = Editor::new(plan());
+    let mut id = 0;
+    e.edit(|p| id = p.add(0, 0, 1, 1, 3, 0));
+    e.begin();
+    for x in 0..4 {
+        e.plan.place(id, x, 0);
+    }
+    e.end();
+    e.edit(|p| p.resize(id, 2, 1, 4));
+    assert_eq!(e.plan.bin(id).unwrap().w, 2);
+    assert!(e.undo());
+    assert_eq!(e.plan.bin(id).unwrap().w, 1);
+    assert_eq!(e.plan.bin(id).unwrap().x, 3, "the whole drag is one step");
+    assert!(e.undo());
+    assert_eq!(e.plan.bin(id).unwrap().x, 0);
+    assert!(e.undo());
+    assert!(e.plan.bins.is_empty());
+    assert!(!e.undo());
+    assert!(e.redo() && e.redo());
+    assert_eq!(e.plan.bin(id).unwrap().x, 3);
+
+    // A new edit clears redo; a gesture that changes nothing records nothing.
+    e.edit(|p| p.remove(id));
+    assert!(!e.can_redo());
+    e.begin();
+    e.end();
+    assert!(e.undo());
+    assert!(e.plan.bin(id).is_some());
+
+    // Typing into one field coalesces into one step.
+    let w0 = e.plan.drawer.width;
+    for w in [4.0, 40.0, 400.0] {
+        e.edit_coalesced("width", |p| {
+            let mut d = p.drawer;
+            d.width = w;
+            p.set_drawer(d)
+        });
+    }
+    assert!(e.undo());
+    assert_eq!(e.plan.drawer.width, w0);
+
+    // Cancel restores the plan from before the gesture.
+    e.begin();
+    e.plan.place(id, 2, 2);
+    e.cancel();
+    assert_eq!(e.plan.bin(id).unwrap().x, 3);
+}
+
+#[test]
+fn plans_round_trip_through_versioned_json() {
+    let mut p = plan();
+    p.drawer.printer = Printer::Custom { width: 200.0, depth: 190.0 };
+    p.drawer.units = Units::Inch;
+    p.add(0, 0, 2, 1, 3, 2);
+    p.add(0, 0, 1, 1, 2, 1);
+    let s = to_json(&p);
+    assert!(s.contains("\"version\": 1"));
+    assert_eq!(from_json(&s).unwrap(), p);
+
+    assert!(matches!(from_json("{}"), Err(FileError::NotAPlan)));
+    let newer = s.replace("\"version\": 1", "\"version\": 99");
+    assert!(matches!(from_json(&newer), Err(FileError::NewerVersion(99))));
+    assert!(matches!(from_json("nope"), Err(FileError::Json(_))));
+}
+
+#[test]
+fn free_spot_and_add_clamp_into_the_grid() {
+    let mut p = plan();
+    assert_eq!(p.free_spot(2, 2), Some((0, 0)));
+    p.add(0, 0, 2, 2, 3, 0);
+    assert_eq!(p.free_spot(2, 2), Some((2, 0)));
+    let id = p.add(9, 9, 9, 1, 3, 0);
+    let b = p.bin(id).unwrap();
+    assert_eq!((b.x, b.w), (0, 5));
+    assert_eq!(b.y, 3);
+}

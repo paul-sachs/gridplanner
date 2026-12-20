@@ -9,6 +9,9 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/paul-sachs/gridplanner"
 
+[workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "b1d08e2078e80f414c979753979c81c29070b94c", default-features = false }
+
 [profile.release]
 opt-level = "s"
 lto = "thin"
