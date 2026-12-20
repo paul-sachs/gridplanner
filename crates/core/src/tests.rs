@@ -122,6 +122,49 @@ fn pauls_drawer_splits_like_krissgrab() {
     );
 }
 
+/// Paul prints on a FlashForge Creator 5 Pro: new plans start on it, its 256 mm bed takes the same
+/// KrissGrab split, and plans saved on another printer keep theirs.
+#[test]
+fn new_plans_default_to_the_creator_5_pro_and_saved_plans_keep_their_printer() {
+    assert_eq!(Drawer::default().printer, Printer::FlashForgeCreator5Pro);
+    assert_eq!(Plan::default().drawer.printer, Printer::FlashForgeCreator5Pro);
+    assert_eq!(Printer::PRESETS[0], Printer::FlashForgeCreator5Pro);
+    assert_eq!(Printer::FlashForgeCreator5Pro.name(), "FlashForge Creator 5 Pro");
+    assert_eq!(Printer::FlashForgeCreator5Pro.bed(), [256.0, 256.0]);
+
+    let d = Drawer {
+        width: 472.0,
+        depth: 363.0,
+        height: 100.0,
+        printer: Printer::FlashForgeCreator5Pro,
+        wall_gap: 0.5,
+        pad: [Pad::End, Pad::End],
+        ..Drawer::default()
+    };
+    let l = check_layout(&d);
+    let sizes: Vec<[f64; 2]> = l.pieces.iter().map(Piece::size).collect();
+    assert_eq!(sizes, [[252.0, 252.0], [219.0, 252.0], [252.0, 110.0], [219.0, 110.0]]);
+    assert_eq!(l.pieces, PlateLayout::new(&Drawer { printer: Printer::BambuLarge, ..d }).pieces);
+
+    let p = Plan::new(d);
+    let s = to_json(&p);
+    assert!(s.contains(r#""kind": "flashforge_creator_5_pro""#), "{s}");
+    assert_eq!(from_json(&s).unwrap(), p);
+
+    for (kind, printer) in
+        [("bambu_large", Printer::BambuLarge), ("a1_mini", Printer::A1Mini), ("prusa_mk4", Printer::PrusaMk4)]
+    {
+        let saved = format!(
+            r#"{{"format":"gridplanner","version":2,"plan":{{"drawer":{{"width":472,"depth":363,"height":100,
+            "clearance":2,"printer":{{"kind":"{kind}"}},"units":"mm"}},"bins":[],"next_id":1}}}}"#
+        );
+        assert_eq!(from_json(&saved).unwrap().drawer.printer, printer);
+    }
+    let custom =
+        to_json(&Plan::new(Drawer { printer: Printer::Custom { width: 300.0, depth: 200.0 }, ..Drawer::default() }));
+    assert_eq!(from_json(&custom).unwrap().drawer.printer, Printer::Custom { width: 300.0, depth: 200.0 });
+}
+
 #[test]
 fn bins_stack_on_the_highest_top_and_fall_when_support_leaves() {
     let mut p = plan();
