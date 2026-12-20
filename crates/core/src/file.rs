@@ -44,7 +44,15 @@ pub fn to_json(plan: &Plan) -> String {
 }
 
 pub fn from_json(s: &str) -> Result<Plan, FileError> {
-    let v: serde_json::Value = serde_json::from_str(s).map_err(FileError::Json)?;
+    plan_from_value(serde_json::from_str(s).map_err(FileError::Json)?)
+}
+
+pub(crate) fn plan_to_value(plan: &Plan) -> serde_json::Value {
+    let file = PlanFile { format: "gridplanner".into(), version: PLAN_VERSION, plan: plan.clone() };
+    serde_json::to_value(&file).expect("plans serialize")
+}
+
+pub(crate) fn plan_from_value(v: serde_json::Value) -> Result<Plan, FileError> {
     if v.get("format").and_then(|f| f.as_str()) != Some("gridplanner") {
         return Err(FileError::NotAPlan);
     }

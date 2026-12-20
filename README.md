@@ -79,6 +79,50 @@ Headless (debug builds include Rune's tooling): `target/debug/gridplanner --snap
 `--tree tree.json`, or `--script crates/app/scripts/demo.json --video demo.mp4` (add
 `--features keys-overlay` and `--pointer` to show the pointer).
 
+## Development
+
+`rune dev` rebuilds the app as you edit. Install the Rune CLI at the same Rune rev as `Cargo.toml`, and
+optionally Dioxus CLI 0.7.10 for live hot patching (both go to `~/.cargo/bin`, no sudo; keep it on your `PATH`):
+
+```sh
+cargo install --locked --git https://github.com/anomalyco/rune --rev b1d08e2078e80f414c979753979c81c29070b94c rune-cli
+cargo install --locked dioxus-cli --version 0.7.10   # optional: enables hot patching
+cd crates/app && rune doctor                         # checks dx, the `hot` feature, profile and pins
+```
+
+Run it from the app crate (the workspace root has no package):
+
+```sh
+cd crates/app
+rune dev                  # hot patching when dx 0.7.10 is installed, else watch-and-restart
+rune dev --mode hot       # require hot patching (fails without dx)
+rune dev --mode restart   # always rebuild and relaunch
+```
+
+- **Hot mode** (macOS/Linux with dx 0.7.10): edits to function bodies in the files listed in
+  [`crates/app/rune.toml`](crates/app/rune.toml) (`lib.rs`, `panels.rs`, `input.rs`, `view3d.rs`) patch into
+  the running window in about a second, keeping the plan, selection and camera. Changes to types, `State`
+  fields, signatures, `main.rs`, other crates or `Cargo.toml` trigger a rebuild and relaunch automatically.
+  The first hot build takes a couple of minutes; it uses its own `rune-hot` profile and the `hot` feature.
+- **Restart mode** (no dx, Windows, or `--mode restart`): every save rebuilds with `cargo run` and relaunches.
+
+Either way the relaunched app comes back to the same plan and camera: the app autosaves the open plan (drawer,
+bins, camera) about half a second after each change to `GridPlanner/session.json` in the platform app-data
+dir (`~/Library/Application Support` on macOS, `$XDG_DATA_HOME` or `~/.local/share` on Linux, `%APPDATA%` on
+Windows), and `rune dev` also hands the live state to the relaunched process. Set `GRIDPLANNER_SESSION=<path>`
+to use another file. A file the app can't read (corrupt, or written by a newer version) is moved aside to
+`session.json.unreadable` and the app opens the demo drawer. Delete the file to get the demo back. Headless
+runs (`--snap`, `--scene`, `--script`) neither read nor write it.
+
+Caveats:
+
+- dx patches only the binary's own crate, so under `--features hot` `main.rs` compiles the app modules into
+  the binary instead of linking the library. Edits to `core`, `geom` and `render3d` always restart.
+- dx must be exactly 0.7.10; it will suggest `dx self-update`, which breaks the pin (set `RUNE_DX` or
+  `RUNE_DX_UNPINNED=1` to try another build at your own risk).
+- Selection and undo history aren't saved across a plain relaunch, only the plan and camera.
+- `--features hot` and the `rune-hot` profile are dev-only; `cargo build --release` doesn't use them.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.

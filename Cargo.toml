@@ -26,3 +26,9 @@ inherits = "release"
 opt-level = "z"
 lto = "fat"
 panic = "abort"
+
+# `rune dev` hot-patch builds (`--features hot`); never used for release.
+[profile.rune-hot]
+inherits = "dev"
+debug = 0
+incremental = true
