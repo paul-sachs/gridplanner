@@ -2,7 +2,8 @@
 //! `cargo run -p gridplanner --example coords -- X Y HEIGHT_MM [X Y HEIGHT_MM ...]`: grid points
 //! (cells, mm up) in the default scene.
 //! `cargo run -p gridplanner --example coords -- --bin X Y W D H  U V [U V ...]`: with a W × D × H
-//! bin added at cell (X, Y) and its dividers being drawn, points U V in the bin's mm.
+//! bin added at cell (X, Y) open in the bin editor (top-down), points U V in the bin's mm.
+//! `--edit ID U V ...` does the same for a bin of the sample drawer.
 
 use gridplanner::{State, bin_origin, inside_plane};
 use gridplanner_render3d::{Mat4, Vec4};
@@ -21,15 +22,19 @@ fn main() {
     let mut s = State::default();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let num = |a: &String| a.parse::<f64>().expect("numbers");
-    if args.first().is_some_and(|a| a == "--bin") {
-        let b: Vec<f64> = args[1..6].iter().map(num).collect();
-        let id = s.ed.plan.add(b[0] as i32, b[1] as i32, b[2] as i32, b[3] as i32, b[4] as u32, 0);
-        s.edit_dividers(id);
+    if args.first().is_some_and(|a| a == "--bin" || a == "--edit") {
+        let (id, used) = if args[0] == "--edit" {
+            (num(&args[1]) as u32, 2)
+        } else {
+            let b: Vec<f64> = args[1..6].iter().map(num).collect();
+            (s.ed.plan.add(b[0] as i32, b[1] as i32, b[2] as i32, b[3] as i32, b[4] as u32, 0), 6)
+        };
+        s.edit_bin(id);
         let bin = s.plan().bin(id).cloned().unwrap();
         let o = bin_origin(s.plan(), &bin);
         let y = inside_plane(s.plan(), &bin) as f64;
         let vp = s.cam.view_proj(VIEW.2 / VIEW.3);
-        for c in args.split_off(6).chunks(2) {
+        for c in args.split_off(used).chunks(2) {
             let (u, v) = (num(&c[0]), num(&c[1]));
             let (x, yy) = screen(vp, o[0] + u, y, o[1] + v);
             println!("bin {id} ({u}, {v}) mm: {x:.0} {yy:.0}");

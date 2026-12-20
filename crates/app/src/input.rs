@@ -17,7 +17,7 @@ fn cell_at(s: &State, p: Vec3, w: i32, d: i32) -> (i32, i32) {
 fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
     s.bump();
     match d.phase {
-        Phase::Down if divider_down(s, d, tx) => {}
+        Phase::Down if open_editor(s, d, tx) || divider_down(s, d, tx) => {}
         Phase::Down => {
             let primary = tx.button() == PointerButton::Primary;
             // While drawing dividers, drags off the bin only orbit.
@@ -114,17 +114,24 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                     s.ed.plan.settle(None);
                     s.ed.end();
                 }
-                Gesture::Orbit { moved: false, .. } if !d.cancelled => {
-                    if s.editing.is_some() {
-                        s.stop_editing();
-                    }
-                    s.selected = None;
-                }
+                // A click beside the bin in the editor does nothing; Done or Esc leaves it.
+                Gesture::Orbit { moved: false, .. } if !d.cancelled && s.editing.is_none() => s.selected = None,
                 _ => {}
             }
             s.gesture = Gesture::Idle;
         }
     }
+}
+
+/// A double-click on a bin opens the bin editor on it.
+fn open_editor(s: &mut State, d: &Drag, tx: &Tx) -> bool {
+    if d.clicks < 2 || s.editing.is_some() || tx.button() != PointerButton::Primary {
+        return false;
+    }
+    let Some((id, _)) = pick(s, d.x, d.y, d.w, d.h, None) else { return false };
+    s.gesture = Gesture::Idle;
+    s.edit_bin(id);
+    true
 }
 
 /// A press while drawing dividers: on a divider it grabs it (drag to move, click or drag off the
@@ -134,7 +141,9 @@ fn divider_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
     if tx.button() != PointerButton::Primary {
         return false;
     }
-    let Some(b) = s.editing.and_then(|id| s.plan().bin(id)).cloned() else { return false };
+    let Some(b) = s.editing.and_then(|id| s.plan().bin(id)).filter(|b| b.has_room_inside()).cloned() else {
+        return false;
+    };
     let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return false };
     let span = b.span();
     if p[0] < -2.0 || p[1] < -2.0 || p[0] > span[0] + 2.0 || p[1] > span[1] + 2.0 {

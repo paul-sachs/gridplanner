@@ -23,12 +23,23 @@ struct VOut { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @locat
 }
 @fragment fn fs(i: VOut) -> @location(0) vec4<f32> {
     var c = i.c.rgb;
-    if i.c.a > 0.5 {
+    // Alpha: 0 unlit, 1 lit; 2 and 3 the same but fading toward the background by u.light.w;
+    // 4 and 5 fading too, then dropping out halfway, as unlit ghosts (lines) always do.
+    let ghost = i.c.a > 1.5;
+    let drop = i.c.a > 3.5;
+    let a = i.c.a - select(0.0, select(2.0, 4.0, drop), ghost);
+    if ghost && (drop || a < 0.5) && u.light.w > 0.5 {
+        discard;
+    }
+    if a > 0.5 {
         let n = normalize(i.n);
         let key = abs(dot(n, normalize(u.light.xyz)));
         let fill = max(dot(n, normalize(vec3<f32>(-0.4, 0.3, -0.6))), 0.0);
         let sky = 0.5 + 0.5 * n.y;
         c = c * (0.22 + 0.55 * key + 0.15 * fill + 0.15 * sky);
+    }
+    if ghost {
+        c = mix(c, vec3<f32>(0.0045, 0.0051, 0.0063), u.light.w * 0.82);
     }
     return vec4<f32>(pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)), 1.0);
 }
@@ -278,6 +289,9 @@ fn upload<S>(f: &mut Frame<'_, S>, slot: &mut Option<Buf>, verts: &[Vertex]) {
 pub struct Viewport3d {
     /// Background colour behind the scene (linear RGB).
     pub clear: [f64; 3],
+    /// How far geometry marked as ghostable (see `Scene::ghostable`) fades into the background:
+    /// 0 drawn normally, 1 a faint ghost.
+    pub ghost: f32,
     gpu: Option<Gpu>,
     slot_px: Option<[u32; 2]>,
     resized: bool,
@@ -285,7 +299,7 @@ pub struct Viewport3d {
 
 impl Default for Viewport3d {
     fn default() -> Self {
-        Viewport3d { clear: [0.08, 0.085, 0.10], gpu: None, slot_px: None, resized: false }
+        Viewport3d { clear: [0.08, 0.085, 0.10], ghost: 0.0, gpu: None, slot_px: None, resized: false }
     }
 }
 
@@ -318,7 +332,7 @@ impl Viewport3d {
         let vp = view_proj(size[0] as f32 / size[1] as f32);
         let mut u = [0f32; 20];
         u[..16].copy_from_slice(&vp.to_cols_array());
-        u[16..19].copy_from_slice(&[0.45, 0.9, 0.3]);
+        u[16..20].copy_from_slice(&[0.45, 0.9, 0.3, self.ghost.clamp(0.0, 1.0)]);
         let clear = self.clear;
         let gpu = self.gpu.as_mut().unwrap();
         f.write_buffer(&gpu.uniforms, 0, bytemuck::cast_slice(&u));

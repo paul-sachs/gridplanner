@@ -1,7 +1,8 @@
 use glam::{Mat4, Vec3, Vec4};
 use gridplanner_geom::Mesh;
 
-/// One vertex: position (Y up, mm), normal, and colour. Alpha 0 draws unlit (lines, overlays).
+/// One vertex: position (Y up, mm), normal, and colour. Alpha 0 draws unlit (lines, overlays),
+/// 1 lit; 2 to 5 likewise, fading with the viewport's ghost amount (see `Scene::ghostable`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex {
@@ -187,6 +188,16 @@ impl Scene {
             v.nrm[2] = -v.nrm[2];
         }
         self.verts
+    }
+
+    /// Marks everything added since vertex `from` as fading with the viewport's ghost amount;
+    /// with `drop`, it disappears once the fade is halfway, so it can't hide what's in focus.
+    pub fn ghostable(&mut self, from: usize, drop: bool) {
+        for v in &mut self.verts[from..] {
+            if v.col[3] < 1.5 {
+                v.col[3] += if drop { 4.0 } else { 2.0 };
+            }
+        }
     }
 
     pub fn mesh(&mut self, m: &FlatMesh, at: Vec3, col: [f32; 4]) {

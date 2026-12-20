@@ -27,88 +27,135 @@
   },
   {
    "t": 4.6,
-   "type": "click",
+   "type": "mark",
+   "name": "enter"
+  },
+  {
+   "type": "double-click",
    "x": 751,
-   "y": 556
+   "y": 556,
+   "t": 4.6
   },
   {
-   "t": 5.5,
-   "type": "click",
-   "key": "dividers-edit"
+   "t": 6.1,
+   "type": "mark",
+   "name": "draw"
   },
   {
-   "t": 6.9,
+   "t": 6.1,
    "type": "drag",
-   "x": 472,
+   "x": 370,
    "y": 424,
-   "dx": 336,
+   "dx": 540,
    "dy": 0,
    "dur": 0.8
   },
   {
-   "t": 8.2,
+   "t": 7.4,
    "type": "drag",
    "x": 640,
-   "y": 592,
+   "y": 695,
    "dx": 0,
-   "dy": -160,
-   "dur": 0.7
+   "dy": -257,
+   "dur": 0.8
   },
   {
-   "t": 9.4,
+   "t": 8.7,
    "type": "drag",
    "x": 640,
-   "y": 517,
-   "dx": 88,
+   "y": 573,
+   "dx": 142,
    "dy": 0,
    "dur": 0.7
   },
   {
-   "t": 10.7,
    "type": "click",
-   "key": "grid-10.5"
+   "key": "grid-10.5",
+   "t": 10.0
   },
   {
-   "t": 11.5,
+   "t": 10.3,
    "type": "drag",
-   "x": 596,
-   "y": 256,
+   "x": 569,
+   "y": 155,
    "dx": 0,
-   "dy": 160,
+   "dy": 255,
+   "dur": 0.8
+  },
+  {
+   "t": 11.6,
+   "type": "drag",
+   "x": 853,
+   "y": 155,
+   "dx": 0,
+   "dy": 255,
    "dur": 0.7
   },
   {
-   "t": 12.7,
+   "type": "click",
+   "x": 853,
+   "y": 303,
+   "t": 12.8
+  },
+  {
+   "t": 13.3,
+   "type": "key",
+   "name": "z",
+   "cmd": true
+  },
+  {
+   "t": 13.9,
+   "type": "key",
+   "name": "z",
+   "cmd": true,
+   "shift": true
+  },
+  {
+   "type": "click",
+   "key": "label-tab",
+   "t": 14.5
+  },
+  {
+   "type": "click",
+   "key": "scoop",
+   "t": 14.9
+  },
+  {
+   "t": 15.5,
+   "type": "mark",
+   "name": "orbit"
+  },
+  {
+   "type": "click",
+   "key": "view-3d",
+   "t": 15.5
+  },
+  {
+   "t": 16.9,
    "type": "drag",
-   "x": 772,
-   "y": 256,
-   "dx": 0,
-   "dy": 160,
-   "dur": 0.7
+   "x": 330,
+   "y": 760,
+   "dx": 270,
+   "dy": -20,
+   "dur": 1.6
   },
   {
-   "t": 14.0,
    "type": "click",
-   "x": 772,
-   "y": 348
+   "key": "view-top",
+   "t": 19.1
   },
   {
-   "t": 15.0,
+   "t": 20.5,
+   "type": "mark",
+   "name": "exit"
+  },
+  {
    "type": "click",
-   "key": "label-tab"
+   "key": "editor-done",
+   "t": 20.5
   },
   {
-   "t": 15.9,
-   "type": "click",
-   "key": "scoop"
-  },
-  {
-   "t": 17.1,
-   "type": "click",
-   "key": "dividers-done"
-  },
-  {
-   "t": 19.3,
+   "t": 22.3,
    "type": "mark",
    "name": "end"
   }

@@ -7,6 +7,7 @@ use gridplanner_core::{
     Axis, BASEPLATE_H, Bin, DIVIDER_MARGIN, Divider, Drawer, Edge, Inside, PITCH, Plan, PlateLayout,
 };
 use gridplanner_render3d::{Camera, FlatMesh, Scene, Vec3, Vertex, Viewport3d};
+use rune::Spring;
 use rune::compose::{Compositor, Frame};
 
 use crate::{COLORS, SLOT, State, bin_box, bin_origin, grid_lines, inside_plane, shown_dividers};
@@ -29,7 +30,48 @@ pub struct View3d {
     /// Where each bin is drawn, easing toward where the plan puts it.
     shown: HashMap<u32, Vec3>,
     cam: Option<Camera>,
+    fly: Fly,
+    /// The ghost amount and its velocity.
+    ghost: [f32; 2],
     moving: bool,
+}
+
+/// The spring the camera flies on (into and out of the bin editor, to presets) and the drawer
+/// fades on.
+const FLY: Spring = Spring::smooth(0.6, 0.0);
+
+/// A camera flight: each of yaw, pitch, distance and target follows `FLY` with its own velocity.
+#[derive(Default)]
+struct Fly {
+    seen: u32,
+    on: bool,
+    vel: [f32; 6],
+}
+
+impl Fly {
+    /// Advances `cam` toward `to` by `dt`; false once it has arrived.
+    fn step(&mut self, cam: &mut Camera, to: &Camera, dt: f32) -> bool {
+        let tau = std::f32::consts::TAU;
+        // Take the short way round in yaw.
+        cam.yaw = to.yaw + ((cam.yaw - to.yaw + std::f32::consts::PI).rem_euclid(tau) - std::f32::consts::PI);
+        let mut x = [cam.yaw, cam.pitch, cam.dist, cam.target.x, cam.target.y, cam.target.z];
+        let goal = [to.yaw, to.pitch, to.dist, to.target.x, to.target.y, to.target.z];
+        // Settle within 0.001 rad for angles, 0.05 mm for lengths.
+        let eps = [1e-3, 1e-3, 0.05, 0.05, 0.05, 0.05];
+        let mut moving = false;
+        for k in 0..6 {
+            let (p, v) = FLY.sample(x[k], self.vel[k], goal[k], dt);
+            (x[k], self.vel[k]) = (p, v);
+            moving |= (p - goal[k]).abs() > eps[k] || v.abs() > eps[k] * 10.0;
+        }
+        *cam = if moving {
+            Camera { yaw: x[0], pitch: x[1], dist: x[2], target: Vec3::new(x[3], x[4], x[5]) }
+        } else {
+            self.vel = [0.0; 6];
+            *to
+        };
+        moving
+    }
 }
 
 /// The drawer, its walls and the baseplate preview: rebuilt only when the drawer changes.
@@ -88,10 +130,11 @@ fn fixed(plan: &Plan) -> Vec<Vertex> {
             sc.cuboid(Vec3::new(rx0, top - 0.2, ry1 - 0.7), Vec3::new(rx1, top + 0.3, ry1 + 0.7), seam);
         }
     }
+    sc.ghostable(0, false);
     sc.into_world()
 }
 
-/// A bin's dividers as boxes, with the bin drawn at \`at\` (its footprint's centre, at its bottom).
+/// A bin's dividers as boxes, with the bin drawn at `at` (its footprint's centre, at its bottom).
 fn dividers(sc: &mut Scene, b: &Bin, inside: &Inside, at: Vec3, col: [f32; 4]) {
     for [x0, y0, z0, x1, y1, z1] in gridplanner_geom::divider_boxes(b.w as u32, b.d as u32, b.h, inside) {
         let lo = at + Vec3::new(x0 as f32, z0 as f32, y0 as f32);
@@ -104,10 +147,11 @@ fn dividers(sc: &mut Scene, b: &Bin, inside: &Inside, at: Vec3, col: [f32; 4]) {
 /// faint, and the margin by the walls left bare.
 fn edit_grid(sc: &mut Scene, plan: &Plan, b: &Bin) {
     let o = bin_origin(plan, b);
-    let y = inside_plane(plan, b) + 0.25;
+    // Just under the divider tops, so walls hide the lines they stand on.
+    let y = inside_plane(plan, b) - 0.3;
     let [w, d] = b.span();
     let line = |sc: &mut Scene, axis: Axis, at: f64, len: f64, col: [f32; 4], t: f32| {
-        let d = Divider { axis, at, from: 0.0, to: len };
+        let d = Divider { axis, at, from: 1.5, to: len - 1.5 };
         let [p, q] = d.ends();
         let (p, q) = (
             Vec3::new((o[0] + p[0]) as f32, y, (o[1] + p[1]) as f32),
@@ -137,13 +181,17 @@ impl View3d {
         self.shown.retain(|id, _| plan.bin(*id).is_some());
         let editing = s.editing.and_then(|id| plan.bin(id));
         for b in &plan.bins {
+            // In the bin editor everything but the edited bin fades out: the baseplate to a ghost.
+            let from = sc.verts.len();
+            let ghost = editing.is_some_and(|e| e.id != b.id);
             if let Some(e) = editing
                 && b.z >= e.top()
                 && b.overlaps(e.x, e.y, e.w, e.d)
             {
-                // Bins stacked over the one being edited would hide it from above: outline them.
+                // Bins stacked over the one being edited would hide it: outline them.
                 let (lo, hi) = bin_box(plan, b);
                 sc.outline(lo, hi, 0.3, [0.55, 0.58, 0.65, 0.0]);
+                sc.ghostable(from, true);
                 continue;
             }
             let held = s.held == Some(b.id);
@@ -187,19 +235,23 @@ impl View3d {
             let (inside, live) = shown_dividers(s, b);
             // Divider tops are level with each other and lit alike: draw them a shade darker so the
             // compartments read from above.
-            let k = if s.editing == Some(b.id) { 0.72 } else { 0.86 };
+            let k = if s.editing == Some(b.id) { 0.62 } else { 0.86 };
             dividers(&mut sc, b, &inside, at, [col[0] * k, col[1] * k, col[2] * k, 1.0]);
             if let Some(d) = live {
                 let one = Inside { dividers: vec![d], ..Inside::default() };
                 dividers(&mut sc, b, &one, at, [0.20, 0.90, 1.0, 1.0]);
             }
-            if s.editing == Some(b.id) {
+            if s.editing == Some(b.id) && room {
                 edit_grid(&mut sc, plan, b);
             }
-            if selected && !held {
+            if selected && !held && editing.is_none() {
                 let off = at - centre;
                 let c = if bad { [1.0, 0.45, 0.4, 0.0] } else { [0.95, 0.95, 1.0, 0.0] };
                 sc.outline(lo + off - Vec3::splat(0.6), hi + off + Vec3::splat(0.6), 0.45, c);
+            }
+            // Other bins fade and then leave, so none stands in front of the bin being edited.
+            if ghost {
+                sc.ghostable(from, true);
             }
         }
         sc.into_world()
@@ -210,12 +262,23 @@ impl Compositor<State> for View3d {
     fn render(&mut self, f: &mut Frame<'_, State>) {
         let dt = (f.dt as f32).clamp(0.0, 0.1);
         self.moving = false;
-        let target = f.rt.state.cam;
+        let st = &f.rt.state;
+        let target = st.cam;
         let cam = self.cam.get_or_insert(target);
-        if cam.ease(&target, 1.0 - (-dt * 14.0).exp()) {
-            self.moving = true;
+        if st.fly != self.fly.seen {
+            self.fly.seen = st.fly;
+            self.fly.on = true;
         }
+        let moving =
+            if self.fly.on { self.fly.step(cam, &target, dt) } else { cam.ease(&target, 1.0 - (-dt * 14.0).exp()) };
+        self.fly.on &= moving;
         let cam = *cam;
+        // The rest of the drawer fades out while a bin is being edited, and back in after.
+        let goal = if st.editing.is_some() { 1.0 } else { 0.0 };
+        let (g, v) = FLY.sample(self.ghost[0], self.ghost[1], goal, dt);
+        self.ghost = if (g - goal).abs() < 1e-3 && v.abs() < 1e-2 { [goal, 0.0] } else { [g, v] };
+        self.viewport.ghost = self.ghost[0];
+        self.moving |= moving || self.ghost[0] != goal;
         let live = self.live(&f.rt.state, dt);
         let plan = f.rt.state.ed.plan.clone();
         let key = drawer_key(&plan.drawer);

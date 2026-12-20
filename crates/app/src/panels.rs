@@ -98,11 +98,43 @@ fn field(s: &State, t: Theme, f: Field, label: &str) -> El {
         .child(text(f.units(s.plan().drawer.units).suffix()).font(type_::LABEL).color(t.text_secondary).w(20.0))
 }
 
-/// The top bar; \`inset\` is the room the macOS window buttons need at its left (0 elsewhere).
+/// The top bar; `inset` is the room the macOS window buttons need at its left (0 elsewhere).
 pub fn toolbar(s: &State, inset: f32) -> El {
     let t = tok::theme(true);
     let ed = &s.ed;
     let status = s.status.clone().unwrap_or_default();
+    // The camera buttons: the drawer's presets, or in the bin editor top-down / 3D and Done.
+    let views = if s.editing.is_some() {
+        let top = s.top_down();
+        row()
+            .key("bin-views")
+            .gap(8.0)
+            .child(
+                chip(t, "view-top", "Top-down", top)
+                    .h(28.0)
+                    .help("Look straight down to draw walls")
+                    .on_press(|s: &mut State| s.bin_view(true)),
+            )
+            .child(
+                chip(t, "view-3d", "3D", !top)
+                    .h(28.0)
+                    .help("Look at the bin from an angle; drag around it to orbit")
+                    .on_press(|s: &mut State| s.bin_view(false)),
+            )
+            .child(
+                button(t, "editor-done", "Done", true)
+                    .fill(tok::accent(0, true))
+                    .help("Back to the drawer (Esc)")
+                    .on_press(|s: &mut State| s.stop_editing()),
+            )
+    } else {
+        row()
+            .key("views")
+            .gap(8.0)
+            .child(button(t, "cam-iso", "3D", true).on_press(|s: &mut State| s.camera(Preset::Iso)))
+            .child(button(t, "cam-top", "Top", true).on_press(|s: &mut State| s.camera(Preset::Top)))
+            .child(button(t, "cam-side", "Side", true).on_press(|s: &mut State| s.camera(Preset::Side)))
+    };
     row()
         .key("toolbar")
         .w_full()
@@ -117,9 +149,7 @@ pub fn toolbar(s: &State, inset: f32) -> El {
         .child(button(t, "undo", "Undo", ed.can_undo()).help("Undo (⌘Z)").on_press(|s: &mut State| s.undo()))
         .child(button(t, "redo", "Redo", ed.can_redo()).help("Redo (⇧⌘Z)").on_press(|s: &mut State| s.redo()))
         .child(el().w(12.0))
-        .child(button(t, "cam-iso", "3D", true).on_press(|s: &mut State| s.camera(Preset::Iso)))
-        .child(button(t, "cam-top", "Top", true).on_press(|s: &mut State| s.camera(Preset::Top)))
-        .child(button(t, "cam-side", "Side", true).on_press(|s: &mut State| s.camera(Preset::Side)))
+        .child(views)
         .child(text(status).key("status").font(type_::LABEL).color(t.text_secondary).grow(1.0).ml(12.0))
         .child(button(t, "open", "Open…", true).on_press(open_plan))
         .child(button(t, "save", "Save…", true).on_press(save_plan))
@@ -133,6 +163,9 @@ pub fn toolbar(s: &State, inset: f32) -> El {
 
 pub fn left(s: &State, viewport: Option<[f32; 4]>) -> El {
     let t = tok::theme(true);
+    if let Some(b) = s.editing.and_then(|id| s.plan().bin(id)) {
+        return bin_editor(s, t, b);
+    }
     let d = s.plan().drawer;
     let units = row()
         .key("units")
@@ -342,25 +375,27 @@ pub fn right(s: &State) -> El {
     let t = tok::theme(true);
     let plan = s.plan();
     let issues = plan.issues();
-    let mut inspector = section(t, "inspector", "Selected bin");
+    let editing = s.editing.is_some();
+    let mut inspector = section(t, "inspector", if editing { "Editing bin" } else { "Selected bin" });
     match s.selected.and_then(|id| plan.bin(id)) {
         None => inspector = inspector.child(note(t, "Click a bin to select it. Drag bins to move them; they drop onto whatever is below. Drag empty space to orbit, scroll to zoom.")),
         Some(b) => {
             let d = plan.drawer;
             let top = plan.top_mm(b);
+            let id = b.id;
+            inspector = inspector.child(bin_title(t, b));
+            if editing {
+                inspector = inspector.child(note(t, "Drag across the bin to draw a wall; it snaps to the grid and runs to a wall when it ends near one. Drag a wall to move it; click it, or drag it off the bin, to delete it. Drag beside the bin to orbit around it."));
+            } else {
+                inspector = inspector
+                    .child(stepper(t, "w", "Width", plural(b.w, "cell"), |s| s.resize_selected(-1, 0, 0), |s| s.resize_selected(1, 0, 0)))
+                    .child(stepper(t, "d", "Depth", plural(b.d, "cell"), |s| s.resize_selected(0, -1, 0), |s| s.resize_selected(0, 1, 0)))
+                    .child(stepper(t, "h", "Height", format!("{}u", b.h), |s| s.resize_selected(0, 0, -1), |s| s.resize_selected(0, 0, 1)));
+            }
+            if !editing {
+                inspector = inspector.child(note(t, &format!("{} × {} × {} mm body + {} mm lip", fmt_len(b.w as f64 * PITCH - 0.5, d.units), fmt_len(b.d as f64 * PITCH - 0.5, d.units), fmt_len(b.h as f64 * UNIT, d.units), fmt_len(gridplanner_core::LIP, d.units))));
+            }
             inspector = inspector
-                .child(
-                    row()
-                        .key("bin-title")
-                        .gap(8.0)
-                        .center_y()
-                        .child(el().size(14.0, 14.0).radius(3.0).fill(swatch(b.color)))
-                        .child(text(format!("Bin {} · {}", b.id, b.label())).font(type_::TITLE).color(t.text)),
-                )
-                .child(stepper(t, "w", "Width", plural(b.w, "cell"), |s| s.resize_selected(-1, 0, 0), |s| s.resize_selected(1, 0, 0)))
-                .child(stepper(t, "d", "Depth", plural(b.d, "cell"), |s| s.resize_selected(0, -1, 0), |s| s.resize_selected(0, 1, 0)))
-                .child(stepper(t, "h", "Height", format!("{}u", b.h), |s| s.resize_selected(0, 0, -1), |s| s.resize_selected(0, 0, 1)))
-                .child(note(t, &format!("{} × {} × {} mm body + {} mm lip", fmt_len(b.w as f64 * PITCH - 0.5, d.units), fmt_len(b.d as f64 * PITCH - 0.5, d.units), fmt_len(b.h as f64 * UNIT, d.units), fmt_len(gridplanner_core::LIP, d.units))))
                 .child(note(t, &if b.z == 0 { "Rests on the baseplate.".to_string() } else { format!("Stacked at level {}u.", b.z) }))
                 .child(note(t, &format!("Lip top {} of {} {} usable.", fmt_len(top, d.units), fmt_len(d.usable_height(), d.units), d.units.suffix())));
             let mine: Vec<&Issue> = issues.iter().filter(|i| i.id() == b.id).collect();
@@ -370,7 +405,14 @@ pub fn right(s: &State) -> El {
             for (k, i) in mine.iter().enumerate() {
                 inspector = inspector.child(text(i.message(plan)).key(format!("issue-{k}")).font(type_::LABEL).color(red()).wrap());
             }
-            inspector = inspector.child(inside(s, t, b));
+            if !editing {
+                inspector = inspector.child(note(t, &inside_summary(b))).child(
+                    button(t, "edit-bin", "Edit bin", true)
+                        .fill(tok::accent(0, true))
+                        .help("Zoom in on the bin to draw dividers and set its tab and scoop (or double-click it)")
+                        .on_press(move |s: &mut State| s.edit_bin(id)),
+                );
+            }
             inspector = inspector.child(
                 button(t, "delete", "Delete bin", true).border(1.0, red()).help("Delete (⌫)").on_press(|s: &mut State| s.delete_selected()),
             );
@@ -438,77 +480,135 @@ pub fn right(s: &State) -> El {
     )
 }
 
-/// The selected bin's insides: label tab, scoop, and divider drawing.
-fn inside(s: &State, t: Theme, b: &Bin) -> El {
-    let mut c = col()
-        .key("inside")
-        .w_full()
+fn bin_title(t: Theme, b: &Bin) -> El {
+    row()
+        .key("bin-title")
         .gap(8.0)
-        .mt(6.0)
-        .child(text("INSIDE").key("inside-title").font(type_::SECTION).color(t.text_secondary));
+        .center_y()
+        .child(el().size(14.0, 14.0).radius(3.0).fill(swatch(b.color)))
+        .child(text(format!("Bin {} · {}", b.id, b.label())).font(type_::TITLE).color(t.text))
+}
+
+/// One line saying what is inside a bin.
+fn inside_summary(b: &Bin) -> String {
+    let i = &b.inside;
+    let mut parts = Vec::new();
+    if !i.dividers.is_empty() {
+        parts.push(plural(i.dividers.len() as i32, "divider"));
+    }
+    if i.label {
+        parts.push("label tab".to_string());
+    }
+    if i.scoop {
+        parts.push("scoop".to_string());
+    }
+    let mut out = if parts.is_empty() { "Empty inside.".to_string() } else { format!("Inside: {}.", parts.join(", ")) };
+    if !b.has_room_inside() && !i.is_plain() {
+        out.push_str(" Built plain until it's 2u or taller.");
+    }
+    out
+}
+
+/// The left panel in the bin editor: the bin's size and what's inside it.
+fn bin_editor(s: &State, t: Theme, b: &Bin) -> El {
+    let d = s.plan().drawer;
+    let size = section(t, "bin-size", "Bin")
+        .child(bin_title(t, b))
+        .child(stepper(
+            t,
+            "w",
+            "Width",
+            plural(b.w, "cell"),
+            |s| s.resize_edited(-1, 0, 0),
+            |s| s.resize_edited(1, 0, 0),
+        ))
+        .child(stepper(
+            t,
+            "d",
+            "Depth",
+            plural(b.d, "cell"),
+            |s| s.resize_edited(0, -1, 0),
+            |s| s.resize_edited(0, 1, 0),
+        ))
+        .child(stepper(
+            t,
+            "h",
+            "Height",
+            format!("{}u", b.h),
+            |s| s.resize_edited(0, 0, -1),
+            |s| s.resize_edited(0, 0, 1),
+        ))
+        .child(note(
+            t,
+            &format!(
+                "{} × {} × {} {} body + {} lip",
+                fmt_len(b.w as f64 * PITCH - 0.5, d.units),
+                fmt_len(b.d as f64 * PITCH - 0.5, d.units),
+                fmt_len(b.h as f64 * UNIT, d.units),
+                d.units.suffix(),
+                fmt_len(gridplanner_core::LIP, d.units)
+            ),
+        ));
+    let mut inside = section(t, "inside", "Inside");
     if !b.has_room_inside() {
         let mut msg = "Dividers, a label tab and a scoop need a bin 2u or taller.".to_string();
         if !b.inside.is_plain() {
             msg.push_str(" This bin keeps its settings, but is built plain until it's taller.");
         }
-        return c.child(note(t, &msg));
-    }
-    let i = &b.inside;
-    c = c.child(
-        row()
-            .key("features")
-            .gap(6.0)
-            .child(
-                chip(t, "label-tab", "Label tab", i.label)
-                    .help("A Gridfinity-style tab along the back wall")
-                    .on_press(|s: &mut State| s.edit_inside(|i, _| i.label = !i.label)),
-            )
-            .child(
-                chip(t, "scoop", "Scoop", i.scoop)
-                    .help("A finger scoop along the front wall")
-                    .on_press(|s: &mut State| s.edit_inside(|i, _| i.scoop = !i.scoop)),
-            ),
-    );
-    let mut grid =
-        row().key("divider-grid").gap(6.0).center_y().child(text("Snap").font(type_::BODY).color(t.text).w(44.0));
-    for g in DividerGrid::ALL {
-        grid = grid.child(
-            chip(t, &format!("grid-{}", g.step()), g.name(), i.grid == g)
-                .on_press(move |s: &mut State| s.edit_inside(|i, _| i.grid = g)),
-        );
-    }
-    let editing = s.editing == Some(b.id);
-    let id = b.id;
-    let n = i.dividers.len() as i32;
-    let draw = if editing {
-        button(t, "dividers-done", "Done", true)
-            .fill(tok::accent(0, true))
-            .help("Back to the drawer (Esc)")
-            .on_press(|s: &mut State| s.stop_editing())
+        inside = inside.child(note(t, &msg));
     } else {
-        button(t, "dividers-edit", "Draw dividers", true)
-            .help("Look into the bin from above and draw walls")
-            .on_press(move |s: &mut State| s.edit_dividers(id))
-    };
-    c = c.child(grid).child(
-        row()
-            .key("divider-actions")
-            .gap(6.0)
-            .center_y()
-            .child(draw)
+        let i = &b.inside;
+        let n = i.dividers.len() as i32;
+        let mut grid = row().key("divider-grid").gap(6.0);
+        for g in DividerGrid::ALL {
+            grid = grid.child(
+                chip(t, &format!("grid-{}", g.step()), g.name(), i.grid == g)
+                    .on_press(move |s: &mut State| s.edit_inside(|i, _| i.grid = g)),
+            );
+        }
+        inside = inside
             .child(
-                button(t, "dividers-clear", "Clear", n > 0)
-                    .on_press(|s: &mut State| s.edit_inside(|i, _| i.dividers.clear())),
+                row()
+                    .key("features")
+                    .gap(6.0)
+                    .child(
+                        chip(t, "label-tab", "Label tab", i.label)
+                            .help("A Gridfinity-style tab along the back wall")
+                            .on_press(|s: &mut State| s.edit_inside(|i, _| i.label = !i.label)),
+                    )
+                    .child(
+                        chip(t, "scoop", "Scoop", i.scoop)
+                            .help("A finger scoop along the front wall")
+                            .on_press(|s: &mut State| s.edit_inside(|i, _| i.scoop = !i.scoop)),
+                    ),
             )
-            .child(text(plural(n, "divider")).font(type_::LABEL).color(t.text_secondary)),
-    );
-    if editing {
-        c = c.child(note(
-            t,
-            "Drag across the bin to draw a wall; it snaps to the grid and runs to a wall when it ends near one. Drag a wall to move it; click it, or drag it off the bin, to delete it.",
-        ));
+            .child(text("Divider snap").font(type_::BODY).color(t.text))
+            .child(grid)
+            .child(
+                row()
+                    .key("divider-actions")
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        button(t, "dividers-clear", "Clear dividers", n > 0)
+                            .on_press(|s: &mut State| s.edit_inside(|i, _| i.dividers.clear())),
+                    )
+                    .child(text(plural(n, "divider")).key("divider-count").font(type_::LABEL).color(t.text_secondary)),
+            )
+            .child(note(t, "Walls keep 5 mm from the outer walls and 4 mm from parallel walls; dividers and the tab stop 1 mm under the stacking lip."));
     }
-    c
+    col().key("left").w(PANEL_W).h_full().fill(t.bg).child(
+        col()
+            .key("left-scroll")
+            .w_full()
+            .padding(14.0)
+            .gap(18.0)
+            .child(size)
+            .child(inside)
+            .scroll(ScrollSpec::default())
+            .grow(1.0)
+            .min_h(0.0),
+    )
 }
 
 fn options(title: &str, name: &str, kind: &str, ext: &str) -> FileDialogOptions {

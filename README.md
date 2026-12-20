@@ -13,12 +13,15 @@ Status: early development (slice 2: dividers, label tabs and scoops).
   whatever is under them, mixed heights included. Select a bin to change its size or delete it.
 - Checks: a stacked bin is supported only when every cell under it has the same top height; stacks
   taller than the drawer minus headroom turn red, with a message saying how to fix it.
-- Inside a bin: a label tab along the back wall, a finger scoop along the front wall, and divider
-  walls on a grid finer than a cell (½ cell, ¼ cell or 1 mm). "Draw dividers" looks straight down
-  into the bin: drag across it to draw a wall (it runs to the outer wall when it ends within 5 mm of
-  one), drag a wall to move it, click it or drag it off the bin to delete it. Walls keep 5 mm from
-  the outer walls and 4 mm from parallel walls they overlap. Dividers and the tab stop 1 mm below
-  the stacking lip, so bins still stack; bins under 2u are built plain.
+- The bin editor: double-click a bin (or "Edit bin") and the view flies in to frame it while the
+  rest of the drawer fades out; the left panel shows the bin's size and insides. Inside a bin: a
+  label tab along the back wall, a finger scoop along the front wall, and divider walls on a grid
+  finer than a cell (½ cell, ¼ cell or 1 mm). Drag across the bin to draw a wall (it runs to the
+  outer wall when it ends within 5 mm of one), drag a wall to move it, click it or drag it off the
+  bin to delete it; drag beside the bin to orbit, and switch between Top-down and 3D in the
+  toolbar. Done or Esc flies back to the drawer. Walls keep 5 mm from the outer walls and 4 mm
+  from parallel walls they overlap. Dividers and the tab stop 1 mm below the stacking lip, so bins
+  still stack; bins under 2u are built plain.
 - Undo / redo (⌘Z / ⇧⌘Z), save and open plans (versioned JSON; format 2 adds bin insides, and
   format 1 plans still open).
 - Export kit: a zip of STLs for every baseplate piece and every bin size, a pin-fit test, plus `parts-list.txt` with the pin count.

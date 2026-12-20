@@ -184,6 +184,9 @@ pub struct State {
     /// The bin whose dividers are being drawn, seen from above; and the camera to go back to.
     pub editing: Option<u32>,
     pub cam_before: Option<Camera>,
+    /// Bumped when the camera should fly to `cam` on a spring (entering or leaving the bin
+    /// editor, a preset) instead of following it closely.
+    pub fly: u32,
     pub fields: [TextEdit; 10],
     pub bad_fields: [bool; 10],
     pub status: Option<String>,
@@ -209,6 +212,7 @@ impl State {
             held: None,
             editing: None,
             cam_before: None,
+            fly: 0,
             fields,
             bad_fields: [false; 10],
             status: None,
@@ -281,7 +285,7 @@ impl State {
         if self.selected.is_some_and(|id| self.ed.plan.bin(id).is_none()) {
             self.selected = None;
         }
-        if self.editing.is_some_and(|id| self.ed.plan.bin(id).is_none_or(|b| !b.has_room_inside())) {
+        if self.editing.is_some_and(|id| self.ed.plan.bin(id).is_none()) {
             self.stop_editing();
         }
         self.sync_fields();
@@ -322,40 +326,70 @@ impl State {
     }
 
     pub fn camera(&mut self, preset: Preset) {
-        self.cam = Camera::framing(preset, drawer_size(&self.ed.plan.drawer));
-        self.cam_before = None;
+        self.fly_to(Camera::framing(preset, drawer_size(&self.ed.plan.drawer)));
+    }
+
+    /// Moves the camera with a spring rather than the quick ease used while orbiting.
+    pub fn fly_to(&mut self, cam: Camera) {
+        self.cam = cam;
+        self.fly = self.fly.wrapping_add(1);
         self.bump();
     }
 
-    /// Starts drawing dividers in a bin: selects it and looks straight down into it.
-    pub fn edit_dividers(&mut self, id: u32) {
-        let Some(b) = self.ed.plan.bin(id).cloned() else { return };
-        if !b.has_room_inside() {
+    /// Opens the bin editor on a bin: the camera flies in to frame it from above, the rest of the
+    /// drawer fades to a ghost, and the left panel shows the bin's settings.
+    pub fn edit_bin(&mut self, id: u32) {
+        if self.ed.plan.bin(id).is_none() {
             return;
         }
-        let o = bin_origin(self.plan(), &b);
-        let [w, d] = b.span();
         if self.editing.is_none() {
             self.cam_before = Some(self.cam);
         }
-        self.cam = Camera {
-            yaw: 0.0,
-            pitch: MAX_PITCH,
-            dist: (w.max(d * 1.3) as f32 * 2.6).max(260.0),
-            target: Vec3::new((o[0] + w / 2.0) as f32, inside_plane(self.plan(), &b), -((o[1] + d / 2.0) as f32)),
-        };
         self.selected = Some(id);
         self.editing = Some(id);
-        self.bump();
+        self.bin_view(true);
     }
 
-    /// Leaves divider drawing, going back to the camera from before it.
+    /// In the bin editor, looks into the bin straight down (`top`) or from a three-quarter view.
+    pub fn bin_view(&mut self, top: bool) {
+        let Some(b) = self.editing.and_then(|id| self.ed.plan.bin(id)).cloned() else { return };
+        let o = bin_origin(self.plan(), &b);
+        let [w, d] = b.span();
+        let span = w.max(d) as f32;
+        let y = inside_plane(self.plan(), &b);
+        let centre = Vec3::new((o[0] + w / 2.0) as f32, y, -((o[1] + d / 2.0) as f32));
+        self.fly_to(if top {
+            Camera { yaw: 0.0, pitch: MAX_PITCH, dist: (span * 2.1).max(150.0), target: centre }
+        } else {
+            let h = (b.h as f64 * UNIT + LIP) as f32;
+            Camera {
+                yaw: 0.55,
+                pitch: 0.72,
+                dist: ((span + h) * 2.0).max(170.0),
+                target: centre - Vec3::Y * (h * 0.35),
+            }
+        });
+    }
+
+    /// Whether the bin editor is looking straight down.
+    pub fn top_down(&self) -> bool {
+        self.cam.pitch > 1.4
+    }
+
+    /// Leaves the bin editor, flying back to the drawer camera from before it.
     pub fn stop_editing(&mut self) {
         self.editing = None;
-        if let Some(c) = self.cam_before.take() {
-            self.cam = c;
+        match self.cam_before.take() {
+            Some(c) => self.fly_to(c),
+            None => self.bump(),
         }
-        self.bump();
+    }
+
+    /// Resizes the bin being edited and reframes it.
+    pub fn resize_edited(&mut self, dw: i32, dd: i32, dh: i32) {
+        let top = self.top_down();
+        self.resize_selected(dw, dd, dh);
+        self.bin_view(top);
     }
 
     /// Edits the selected bin's insides as one undoable step.
@@ -533,8 +567,13 @@ fn scene_empty(s: &mut State) {
     *s = State::new(Plan::new(Drawer { width: 520.0, depth: 400.0, height: 60.0, ..Drawer::default() }));
 }
 
-fn scene_dividers(s: &mut State) {
-    s.edit_dividers(6);
+fn scene_editor(s: &mut State) {
+    s.edit_bin(6);
+}
+
+fn scene_editor_3d(s: &mut State) {
+    s.edit_bin(6);
+    s.bin_view(false);
 }
 
 fn scene_inside(s: &mut State) {
@@ -616,7 +655,8 @@ pub fn start() {
             ("side", scene_side),
             ("empty", scene_empty),
             ("inches", scene_inches),
-            ("dividers", scene_dividers),
+            ("editor", scene_editor),
+            ("editor-3d", scene_editor_3d),
             ("inside", scene_inside),
             ("padding", scene_padding),
         ],
