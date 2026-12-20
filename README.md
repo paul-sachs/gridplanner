@@ -6,10 +6,16 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
 
 ## What works
 
-- Drawer setup: inner width × depth × height and headroom (mm or inches), printer bed preset
-  (Bambu A1 mini, A1 / P1 / X1, Prusa MK4, custom).
-- A 3D drawer with 3D / Top / Side presets, and the same camera in the bin editor (listed under
-  View in the right panel):
+- The layout: the drawing fills the window under a slim title bar, with the bin tray, the
+  inspector (only while a bin is selected) and a title block of kit totals floating over it in the
+  Blueprint theme. Every command is in the menu bar on macOS (File, Edit, View, Bin, Help), in the
+  ≡ menu on the web and other platforms, and in the ⌘K command palette, which also adds bins from a
+  typed size (`2x3`, `2x1x4`, `L 3x2`). Right-click a bin, or its ⋯ button, for its menu; ? lists
+  the controls; the checks pill opens any problems.
+- Drawer setup (click the drawer's name, or ⌘,): inner width × depth × height and headroom (mm or
+  inches), printer bed preset, baseplate (print one, or already have one), where leftover space
+  goes (a 3 × 3 anchor), wall gap, and pin holes under Advanced.
+- A 3D drawer with 3D / Top / Side presets (⌘1–⌘3), and the same camera in the bin editor:
   - Orbit: drag empty space, or right-drag.
   - Pan: middle-drag, or ⇧-drag anywhere (⌥ still means resize, so ⌥⇧-drag resizes); two-finger
     trackpad scroll; ⇧-wheel pans sideways; arrow keys or WASD (⇧ for bigger steps).
@@ -23,7 +29,7 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
     notched wheel (line steps, or pixels in the legacy 120-per-notch steps) zooms; a trackpad
     pinch arrives as Ctrl-scroll and zooms. A free-spinning precise wheel pans there.
 - Drag bins in from the palette (or click to add), drag to move with grid snapping; bins fall onto
-  whatever is under them, mixed heights included. Select a bin to change its size or delete it.
+  whatever is under them, mixed heights included. Select a bin to change its size, height or colour, or delete it (⌫, its menu, or Bin → Delete).
 - Shaped bins (KrissGrab's "Crazy Grid"): the palette has an L and a U, and in the bin editor
   "Paint cells" turns cells of the bin's box off or back on (click, or drag over several). A bin
   stays in one piece with no holes; turning off a whole edge row or column shrinks its box. Walls,
@@ -36,27 +42,27 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
   list.
 - Checks: a stacked bin is supported only when every cell under it has the same top height; stacks
   taller than the drawer minus headroom turn red, with a message saying how to fix it.
-- The bin editor: double-click a bin (or "Edit bin") and the view flies in to frame it while the
-  rest of the drawer fades out; the left panel shows the bin's size and insides. Inside a bin: a
+- The bin editor: double-click a bin (or "Edit inside", or ↵) and the view flies in to frame it while the
+  rest of the drawer fades out; the inspector shows the bin's size and insides, and a tool strip holds Wall / Paint cells, the snap, Label tab, Scoop and Clear. Inside a bin: a
   label tab along the back wall, a finger scoop along the front wall, and divider walls on a grid
   finer than a cell (½ cell, ¼ cell or 1 mm). Drag across the bin to draw a wall (it runs to the
   outer wall when it ends within 5 mm of one), drag a wall to move it, click it or drag it off the
-  bin to delete it; drag beside the bin to orbit, and switch between Top-down and 3D in the
-  toolbar. Done or Esc flies back to the drawer. Walls keep 5 mm from the outer walls and 4 mm
+  bin to delete it; drag beside the bin to orbit, and switch between Top and 3D in the
+  title bar. Done or Esc flies back to the drawer. Walls keep 5 mm from the outer walls and 4 mm
   from parallel walls they overlap. Dividers and the tab stop 1 mm below the stacking lip, so bins
   still stack; bins under 2u are built plain.
-- Share links: **Copy link** puts a link on the clipboard that opens the whole plan in the web
+- Share links: **Copy Share Link** (⌥⌘C) puts a link on the clipboard that opens the whole plan in the web
   build, with no server: the plan file's compact JSON, deflated and base64url-encoded, in the
   URL's fragment (`#plan=1.…`, where `1` is the link format; the plan inside keeps its own format
   version, so links from older builds open through the same migration as old files). A busy
   drawer makes a link of about 1–2 thousand characters; past 8,000 the app warns that chat apps
   may cut it and suggests sending the plan file. Opening a link (in the web build, or with
-  **Open link…** and a pasted link on the desktop) replaces the plan as one undoable step, so Undo
+  **Open Share Link…** and a pasted link on the desktop) replaces the plan as one undoable step, so Undo
   brings back the plan you had. The web build then drops the fragment from the address bar, and
   your edits autosave as usual.
 - Undo / redo (⌘Z / ⇧⌘Z), save and open plans (versioned JSON; format 2 adds bin insides, 3 extensions
   into partial cells, 4 shaped bins, 5 print settings; older plans still open).
-- Export kit: pick **STL zip**, **3MF project** or **Both** in the Kit panel.
+- Export kit (⇧⌘E): pick **STL zip**, **3MF project** or **Both** in the Kit panel.
   - The STL zip has one STL per baseplate piece and per bin size, a pin-fit test, and `parts-list.txt`.
   - The 3MF is a Bambu Studio / OrcaSlicer project with every part, in its quantity, packed onto named
     plates the size of your printer's bed (5 mm between parts, quarter turns allowed, fewest plates,
@@ -186,7 +192,7 @@ rune dev --mode restart   # always rebuild and relaunch
 ```
 
 - **Hot mode** (macOS/Linux with dx 0.7.10): edits to function bodies in the files listed in
-  [`crates/app/rune.toml`](crates/app/rune.toml) (`lib.rs`, `panels.rs`, `input.rs`, `view3d.rs`) patch into
+  [`crates/app/rune.toml`](crates/app/rune.toml) (`lib.rs`, `panels.rs`, `input.rs`, `view3d.rs`, `commands.rs`, `theme.rs`) patch into
   the running window in about a second, keeping the plan, selection and camera. Changes to types, `State`
   fields, signatures, `main.rs`, other crates or `Cargo.toml` trigger a rebuild and relaunch automatically.
   The first hot build takes a couple of minutes; it uses its own `rune-hot` profile and the `hot` feature.
