@@ -372,8 +372,8 @@ impl View3d {
             Gesture::Resize { id, handle, .. } => Some((id, handle)),
             _ => None,
         };
-        // The drawer's dimensions along its front and right side, on the floor.
-        {
+        // The drawer's dimensions along its front and right side, on the floor (not in the editor).
+        if editing.is_none() {
             let d = plan.drawer;
             let (w, dd) = (d.width as f32, d.depth as f32);
             let from = sc.mark();

@@ -1,0 +1,346 @@
+//! Every command the app has, in one table: the native menu bar, the ≡ menu, the ⌘K palette
+//! and the keyboard all run them from here.
+
+use gridplanner_render3d::Preset;
+use rune::{App, KeyEvent, MenuItem, Tx};
+
+use crate::{Overlay, State, panels};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cmd {
+    Open,
+    Save,
+    CopyLink,
+    OpenLink,
+    Setup,
+    Export,
+    Undo,
+    Redo,
+    Duplicate,
+    Rotate,
+    Delete,
+    EditInside,
+    View3d,
+    ViewTop,
+    ViewSide,
+    Frame,
+    Reset,
+    Palette,
+    Shortcuts,
+}
+
+impl Cmd {
+    pub const ALL: [Cmd; 19] = [
+        Cmd::Open,
+        Cmd::Save,
+        Cmd::CopyLink,
+        Cmd::OpenLink,
+        Cmd::Setup,
+        Cmd::Export,
+        Cmd::Undo,
+        Cmd::Redo,
+        Cmd::Duplicate,
+        Cmd::Rotate,
+        Cmd::Delete,
+        Cmd::EditInside,
+        Cmd::View3d,
+        Cmd::ViewTop,
+        Cmd::ViewSide,
+        Cmd::Frame,
+        Cmd::Reset,
+        Cmd::Palette,
+        Cmd::Shortcuts,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Cmd::Open => "Open…",
+            Cmd::Save => "Save…",
+            Cmd::CopyLink => "Copy Share Link",
+            Cmd::OpenLink => "Open Share Link…",
+            Cmd::Setup => "Drawer Setup…",
+            Cmd::Export => "Export Kit…",
+            Cmd::Undo => "Undo",
+            Cmd::Redo => "Redo",
+            Cmd::Duplicate => "Duplicate Bin",
+            Cmd::Rotate => "Rotate Bin",
+            Cmd::Delete => "Delete Bin",
+            Cmd::EditInside => "Edit Inside",
+            Cmd::View3d => "View: 3D",
+            Cmd::ViewTop => "View: Top",
+            Cmd::ViewSide => "View: Side",
+            Cmd::Frame => "Frame Selection",
+            Cmd::Reset => "Reset View",
+            Cmd::Palette => "Command Palette…",
+            Cmd::Shortcuts => "Keyboard Shortcuts",
+        }
+    }
+
+    /// The shortcut as shown beside it.
+    pub fn keys(self) -> &'static str {
+        match self {
+            Cmd::Open => "⌘O",
+            Cmd::Save => "⌘S",
+            Cmd::CopyLink => "⌥⌘C",
+            Cmd::OpenLink => "",
+            Cmd::Setup => "⌘,",
+            Cmd::Export => "⇧⌘E",
+            Cmd::Undo => "⌘Z",
+            Cmd::Redo => "⇧⌘Z",
+            Cmd::Duplicate => "⌘D",
+            Cmd::Rotate => "R",
+            Cmd::Delete => "⌫",
+            Cmd::EditInside => "↵",
+            Cmd::View3d => "⌘1",
+            Cmd::ViewTop => "⌘2",
+            Cmd::ViewSide => "⌘3",
+            Cmd::Frame => "F",
+            Cmd::Reset => "0",
+            Cmd::Palette => "⌘K",
+            Cmd::Shortcuts => "?",
+        }
+    }
+
+    /// The native menu's key equivalent.
+    fn accel(self) -> Option<&'static str> {
+        Some(match self {
+            Cmd::Open => "cmd+o",
+            Cmd::Save => "cmd+s",
+            Cmd::CopyLink => "alt+cmd+c",
+            Cmd::Setup => "cmd+comma",
+            Cmd::Export => "shift+cmd+e",
+            Cmd::Undo => "cmd+z",
+            Cmd::Redo => "shift+cmd+z",
+            Cmd::Duplicate => "cmd+d",
+            Cmd::View3d => "cmd+1",
+            Cmd::ViewTop => "cmd+2",
+            Cmd::ViewSide => "cmd+3",
+            Cmd::Palette => "cmd+k",
+            _ => return None,
+        })
+    }
+
+    /// The menu it lives in.
+    pub fn menu(self) -> &'static str {
+        match self {
+            Cmd::Open | Cmd::Save | Cmd::CopyLink | Cmd::OpenLink | Cmd::Setup | Cmd::Export => "File",
+            Cmd::Undo | Cmd::Redo => "Edit",
+            Cmd::Duplicate | Cmd::Rotate | Cmd::Delete | Cmd::EditInside => "Bin",
+            Cmd::View3d | Cmd::ViewTop | Cmd::ViewSide | Cmd::Frame | Cmd::Reset | Cmd::Palette => "View",
+            Cmd::Shortcuts => "Help",
+        }
+    }
+
+    pub fn enabled(self, s: &State) -> bool {
+        let bin = s.selected.is_some_and(|id| s.plan().bin(id).is_some());
+        match self {
+            Cmd::Undo => s.ed.can_undo(),
+            Cmd::Redo => s.ed.can_redo(),
+            Cmd::Duplicate | Cmd::Delete => bin,
+            Cmd::Rotate | Cmd::EditInside => bin && s.editing.is_none(),
+            Cmd::ViewSide => s.editing.is_none(),
+            _ => true,
+        }
+    }
+
+    pub fn run(self, s: &mut State, tx: &mut Tx) {
+        if !self.enabled(s) {
+            return;
+        }
+        s.overlay = Overlay::None;
+        match self {
+            Cmd::Open => panels::open_plan(s, tx),
+            Cmd::Save => panels::save_plan(s, tx),
+            Cmd::CopyLink => s.copy_share_link(tx),
+            Cmd::OpenLink => s.link = Some(rune::TextEdit::new(String::new())),
+            Cmd::Setup => s.overlay = Overlay::Setup,
+            Cmd::Export => s.overlay = Overlay::Export,
+            Cmd::Undo => s.undo(),
+            Cmd::Redo => s.redo(),
+            Cmd::Duplicate => s.duplicate_selected(),
+            Cmd::Rotate => s.rotate_selected(),
+            Cmd::Delete => s.delete_selected(),
+            Cmd::EditInside => {
+                if let Some(id) = s.selected {
+                    s.edit_bin(id)
+                }
+            }
+            Cmd::View3d if s.editing.is_some() => s.bin_view(false),
+            Cmd::ViewTop if s.editing.is_some() => s.bin_view(true),
+            Cmd::View3d => s.camera(Preset::Iso),
+            Cmd::ViewTop => s.camera(Preset::Top),
+            Cmd::ViewSide => s.camera(Preset::Side),
+            Cmd::Frame => s.frame(),
+            Cmd::Reset => s.reset_view(),
+            Cmd::Palette => s.open_palette(),
+            Cmd::Shortcuts => s.overlay = Overlay::Shortcuts,
+        }
+        s.bump();
+    }
+
+    /// The command a key press with ⌘ (or Ctrl) runs.
+    pub fn for_key(e: &KeyEvent) -> Option<Cmd> {
+        let c = |ch| e.is_command(ch);
+        Some(match () {
+            _ if c('z') && e.mods.shift => Cmd::Redo,
+            _ if c('z') => Cmd::Undo,
+            _ if c('y') => Cmd::Redo,
+            _ if c('o') => Cmd::Open,
+            _ if c('s') => Cmd::Save,
+            _ if c('c') && e.mods.alt => Cmd::CopyLink,
+            _ if c(',') => Cmd::Setup,
+            _ if c('e') && e.mods.shift => Cmd::Export,
+            _ if c('d') => Cmd::Duplicate,
+            _ if c('k') => Cmd::Palette,
+            _ if c('1') => Cmd::View3d,
+            _ if c('2') => Cmd::ViewTop,
+            _ if c('3') => Cmd::ViewSide,
+            _ => return None,
+        })
+    }
+}
+
+/// The native menu bar (macOS): File, Edit, View, Bin and Help. Its key equivalents go to the
+/// window first, where `on_key` runs the same commands, so text fields keep ⌘Z and friends.
+pub fn native_menus(mut app: App<State>) -> App<State> {
+    for menu in ["File", "Edit", "View", "Bin", "Help"] {
+        for cmd in Cmd::ALL.into_iter().filter(|c| c.menu() == menu) {
+            let mut item = MenuItem::with_action(cmd.title(), move |s: &mut State, tx: &mut Tx| cmd.run(s, tx))
+                .id(format!("cmd-{cmd:?}").to_lowercase())
+                .menu(menu)
+                .keys_first();
+            if let Some(sc) = cmd.accel().and_then(|a| a.parse().ok()) {
+                item = item.key_equivalent(sc);
+            }
+            app = app.menu_item(item);
+        }
+    }
+    app
+}
+
+/// What a palette row does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    Cmd(Cmd),
+    /// Add a bin: width, depth, height and the cells turned off.
+    Add(i32, i32, u32, Vec<[i32; 2]>),
+    Taller,
+    Shorter,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub group: &'static str,
+    pub title: String,
+    pub keys: &'static str,
+    pub act: Act,
+}
+
+/// Whether every character of `query` appears in `text` in order (case-insensitive).
+fn fuzzy(query: &str, text: &str) -> bool {
+    let mut t = text.chars().flat_map(char::to_lowercase);
+    query.chars().flat_map(char::to_lowercase).filter(|c| !c.is_whitespace()).all(|q| t.any(|c| c == q))
+}
+
+/// A bin from "2x", "2x1", "2x1x3", "L 3x2" or "u3x2": its shape letter and sizes.
+fn parse_bin(q: &str) -> Option<(Option<char>, Vec<i32>)> {
+    let q = q.trim().to_lowercase();
+    let (shape, rest) = match q.chars().next()? {
+        c @ ('l' | 'u') => (Some(c.to_ascii_uppercase()), q[1..].trim_start().to_string()),
+        _ => (None, q),
+    };
+    let rest = rest.replace(['×', '*', ' '], "x");
+    if !rest.contains('x') {
+        return None;
+    }
+    let nums: Vec<i32> = rest.split('x').filter(|p| !p.is_empty()).map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    (!nums.is_empty() && nums.len() <= 3 && nums.iter().all(|n| (1..=10).contains(n))).then_some((shape, nums))
+}
+
+/// The cells an L or a U of `w` × `d` leaves out.
+fn shape_off(shape: Option<char>, w: i32, d: i32) -> Option<Vec<[i32; 2]>> {
+    match shape {
+        None => Some(vec![]),
+        Some('L') if w >= 2 && d >= 2 => Some(vec![[w - 1, d - 1]]),
+        Some('U') if w >= 3 && d >= 2 => Some((1..w - 1).map(|x| [x, d - 1]).collect()),
+        _ => None,
+    }
+}
+
+/// The palette's rows for `query`: bins to add, then what the selected bin can do, then commands.
+pub fn palette_items(s: &State, query: &str) -> Vec<Item> {
+    let mut out = Vec::new();
+    if let Some((shape, nums)) = parse_bin(query) {
+        let sizes: Vec<(i32, i32, u32)> = match nums.as_slice() {
+            [w] => (1..=3).map(|d| (*w, d, 3)).collect(),
+            [w, d] => vec![(*w, *d, 3), (*w, *d, 6)],
+            [w, d, h] => vec![(*w, *d, *h as u32)],
+            _ => vec![],
+        };
+        for (w, d, h) in sizes {
+            if let Some(off) = shape_off(shape, w, d) {
+                let name = shape.map_or(String::new(), |c| format!("{c} "));
+                out.push(Item {
+                    group: "Add bin",
+                    title: format!("Add {name}{w} × {d} × {h} bin"),
+                    keys: "",
+                    act: Act::Add(w, d, h, off),
+                });
+            }
+        }
+    }
+    if let Some(b) = s.selected.and_then(|id| s.plan().bin(id))
+        && s.editing.is_none()
+    {
+        let n = b.id;
+        let rows = [
+            (format!("Edit inside Bin {n}"), "↵", Act::Cmd(Cmd::EditInside)),
+            (format!("Duplicate Bin {n}"), "⌘D", Act::Cmd(Cmd::Duplicate)),
+            (format!("Rotate Bin {n}"), "R", Act::Cmd(Cmd::Rotate)),
+            (format!("Make Bin {n} taller ({}u)", b.h + 1), "", Act::Taller),
+            (format!("Make Bin {n} shorter ({}u)", b.h.saturating_sub(1).max(1)), "", Act::Shorter),
+            (format!("Delete Bin {n}"), "⌫", Act::Cmd(Cmd::Delete)),
+        ];
+        for (title, keys, act) in rows {
+            if fuzzy(query, &title) {
+                out.push(Item { group: "Selected", title, keys, act });
+            }
+        }
+    }
+    for cmd in Cmd::ALL {
+        if cmd != Cmd::Palette && cmd.enabled(s) && fuzzy(query, cmd.title()) {
+            out.push(Item { group: "Commands", title: cmd.title().to_string(), keys: cmd.keys(), act: Act::Cmd(cmd) });
+        }
+    }
+    out
+}
+
+pub fn run_item(s: &mut State, act: &Act, tx: &mut Tx) {
+    s.overlay = Overlay::None;
+    match act {
+        Act::Cmd(c) => c.run(s, tx),
+        Act::Add(w, d, h, off) => s.add_bin(*w, *d, *h, off),
+        Act::Taller => s.resize_selected(0, 0, 1),
+        Act::Shorter => s.resize_selected(0, 0, -1),
+    }
+    s.bump();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_palette_reads_bin_sizes() {
+        let s = State::default();
+        let titles = |q: &str| {
+            palette_items(&s, q).into_iter().filter(|i| i.group == "Add bin").map(|i| i.title).collect::<Vec<_>>()
+        };
+        assert_eq!(titles("2x"), ["Add 2 × 1 × 3 bin", "Add 2 × 2 × 3 bin", "Add 2 × 3 × 3 bin"]);
+        assert_eq!(titles("2x1x4"), ["Add 2 × 1 × 4 bin"]);
+        assert_eq!(titles("L 3x2"), ["Add L 3 × 2 × 3 bin", "Add L 3 × 2 × 6 bin"]);
+        assert!(titles("U 2x2").is_empty(), "a U needs three columns");
+        assert!(titles("export").is_empty());
+        assert!(palette_items(&s, "expo").iter().any(|i| i.act == Act::Cmd(Cmd::Export)));
+    }
+}

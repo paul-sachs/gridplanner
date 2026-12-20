@@ -75,7 +75,14 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                     s.ed.begin();
                     Gesture::Move { id, plane_y: p.y, grab: [p.x - corner[0] as f32, p.z - corner[1] as f32], cell }
                 }
-                None => Gesture::Orbit { yaw: s.cam.yaw, pitch: s.cam.pitch, moved: false },
+                None => {
+                    let menu = (tx.button() == PointerButton::Secondary)
+                        .then(|| pick(s, d.x, d.y, d.w, d.h, None))
+                        .flatten()
+                        .map(|(id, _)| id)
+                        .filter(|id| s.editing.is_none_or(|e| e == *id));
+                    Gesture::Orbit { yaw: s.cam.yaw, pitch: s.cam.pitch, moved: false, menu }
+                }
             };
         }
         Phase::Move => match s.gesture {
@@ -83,10 +90,13 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 let h = d.h.max(1.0);
                 s.cam = s.clamped(Camera { target: from.target, ..s.cam }.panned(-d.dx / h, d.dy / h));
             }
-            Gesture::Orbit { yaw, pitch, .. } => {
-                s.cam.yaw = yaw - d.dx * 0.008;
-                s.cam.pitch = (pitch + d.dy * 0.008).clamp(MIN_PITCH, MAX_PITCH);
-                s.gesture = Gesture::Orbit { yaw, pitch, moved: d.dx.abs() + d.dy.abs() > 3.0 };
+            Gesture::Orbit { yaw, pitch, moved, menu } => {
+                let moved = moved || d.dx.abs() + d.dy.abs() > 3.0;
+                if moved {
+                    s.cam.yaw = yaw - d.dx * 0.008;
+                    s.cam.pitch = (pitch + d.dy * 0.008).clamp(MIN_PITCH, MAX_PITCH);
+                }
+                s.gesture = Gesture::Orbit { yaw, pitch, moved, menu };
             }
             Gesture::Move { id, plane_y, grab, cell } => {
                 let (o, dir) = crate::ray(s, d.x, d.y, d.w, d.h);
@@ -199,6 +209,10 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                     s.ed.plan.settle(None);
                     s.ed.end();
                 }
+                Gesture::Orbit { moved: false, menu: Some(id), .. } if !d.cancelled => {
+                    s.selected = Some(id);
+                    s.overlay = crate::Overlay::Context { id, x: d.x, y: d.y };
+                }
                 // A click beside the bin in the editor does nothing; Done or Esc leaves it.
                 Gesture::Orbit { moved: false, .. } if !d.cancelled && s.editing.is_none() => s.selected = None,
                 _ => {}
@@ -305,9 +319,7 @@ pub fn viewport(s: &State, rect: Option<[f32; 4]>) -> El {
     let h = rect.map_or(600.0, |r| r[3]).max(1.0);
     rune::effect(SLOT)
         .key("viewport")
-        .grow(1.0)
-        .h_full()
-        .min_w(200.0)
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .effect_data([s.epoch as f32, 0.0, 0.0, 0.0])
         .pointer_buttons([PointerButton::Secondary, PointerButton::Middle])
         .touch_drags_at_once()
