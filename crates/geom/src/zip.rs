@@ -42,7 +42,8 @@ pub fn zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
             h.extend((name.len() as u16).to_le_bytes());
             h.extend(0u16.to_le_bytes());
             if central {
-                h.extend([0u8; 8]);
+                // Comment length, disk number, internal and external attributes.
+                h.extend([0u8; 10]);
                 h.extend(offset.to_le_bytes());
             }
             h.extend(name.as_bytes());

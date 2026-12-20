@@ -717,6 +717,7 @@ fn shaped_bins_extend_and_export_with_their_shape_in_the_name() {
     assert!(list.contains("2 × bin-2x2x3-L.stl") && list.contains("L-shaped, 3 of 4 cells"), "{list}");
     assert!(list.contains("■■·\n      ·■■"), "{list}");
 }
+
 #[test]
 fn extended_bins_keep_every_wall() {
     // The cavity sits inside the extended outline: 1.2 mm walls all round, whichever sides extend.
@@ -733,4 +734,205 @@ fn extended_bins_keep_every_wall() {
             assert!(close(s[1][1], hi - 0.25, 1e-6) && close(s[1][1] - s[1][0], 1.2, 1e-6), "{ext:?}: {s:?}");
         }
     }
+}
+
+/// Reads a stored zip through its central directory, as unzip and slicers do: (name, data).
+fn unzip(z: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let u16_at = |i: usize| u16::from_le_bytes([z[i], z[i + 1]]) as usize;
+    let u32_at = |i: usize| u32::from_le_bytes(z[i..i + 4].try_into().unwrap()) as usize;
+    let eocd = z.len() - 22;
+    assert_eq!(&z[eocd..eocd + 4], b"PK\x05\x06");
+    let (n, mut at) = (u16_at(eocd + 10), u32_at(eocd + 16));
+    let mut out = Vec::new();
+    for _ in 0..n {
+        assert_eq!(&z[at..at + 4], b"PK\x01\x02", "central header {}", out.len());
+        let (size, name_len, extra, comment) = (u32_at(at + 20), u16_at(at + 28), u16_at(at + 30), u16_at(at + 32));
+        let name = String::from_utf8(z[at + 46..at + 46 + name_len].to_vec()).unwrap();
+        let local = u32_at(at + 42);
+        assert_eq!(&z[local..local + 4], b"PK\x03\x04", "{name}");
+        let data = local + 30 + u16_at(local + 26) + u16_at(local + 28);
+        assert_eq!(crate::zip::crc(&z[data..data + size]) as usize, u32_at(at + 16), "{name}");
+        out.push((name, z[data..data + size].to_vec()));
+        at += 46 + name_len + extra + comment;
+    }
+    out
+}
+
+#[test]
+fn zips_read_back_through_their_central_directory() {
+    let files = vec![("a.txt".to_string(), b"hello".to_vec()), ("dir/b.bin".to_string(), vec![0u8, 1, 2, 3])];
+    assert_eq!(unzip(&zip(&files)), files);
+}
+
+/// Paul's 472 × 363 drawer with a few bins, as the kit example builds it.
+fn sample_kit_plan(printer: Printer) -> Plan {
+    let mut p = Plan::new(Drawer {
+        width: 472.0,
+        depth: 363.0,
+        height: 100.0,
+        printer,
+        pad: [Pad::End, Pad::End],
+        ..Drawer::default()
+    });
+    for x in 0..4 {
+        p.add(x, 0, 1, 1, 3, 0);
+    }
+    p.add(0, 1, 2, 1, 3, 1);
+    p.add(5, 3, 2, 2, 6, 3);
+    p
+}
+
+fn overlaps(a: [f64; 4], b: [f64; 4], gap: f64) -> bool {
+    a[0] < b[2] + gap && b[0] < a[2] + gap && a[1] < b[3] + gap && b[1] < a[3] + gap
+}
+
+#[test]
+fn every_part_is_packed_once_on_the_bed_with_gaps_and_clear_of_the_exclusion_zone() {
+    let k = kit(&sample_kit_plan(Printer::BambuLarge));
+    let s = &k.summary;
+    let bed = Printer::BambuLarge.bed();
+    let mut seen = std::collections::HashSet::new();
+    for plate in &s.plates {
+        let boxes: Vec<[f64; 4]> = plate.items.iter().map(|i| footprint(i, &s.stats[i.part])).collect();
+        for (i, b) in boxes.iter().enumerate() {
+            assert!(seen.insert((plate.items[i].part, plate.items[i].copy)), "placed twice");
+            let e = PLATE_EDGE - 1e-6;
+            assert!(
+                b[0] >= e && b[1] >= e && b[2] <= bed[0] - e && b[3] <= bed[1] - e,
+                "{} off the bed: {b:?}",
+                plate.name
+            );
+            for c in &boxes[i + 1..] {
+                assert!(!overlaps(*b, *c, PART_GAP - 1e-6), "{}: {b:?} and {c:?} closer than the gap", plate.name);
+            }
+            if !plate.in_exclusion {
+                assert!(!overlaps(*b, [0.0, 0.0, 18.0, 28.0], 0.0), "{} in the exclusion zone: {b:?}", plate.name);
+            }
+        }
+    }
+    assert_eq!(seen.len(), s.part_count());
+    assert_eq!(s.part_count(), 4 + 1 + 6, "4 pieces, the pin test and 6 bins");
+    // Only the full 252 × 252 piece can't clear the P1/X1 exclusion zone.
+    let blocked: Vec<&str> = s.plates.iter().filter(|p| p.in_exclusion).map(|p| p.name.as_str()).collect();
+    assert_eq!(blocked, ["Baseplate 1/2"]);
+    // Two 252 × 110 and 219 × 110 pieces share a plate; the pin test comes first.
+    assert_eq!(s.plates.len(), 4, "{:?}", s.plates.iter().map(|p| &p.name).collect::<Vec<_>>());
+    assert!(s.plates[0].name.contains("pin-fit test"), "{}", s.plates[0].name);
+    assert_eq!(s.pins, 15);
+}
+
+#[test]
+fn packing_uses_fewest_plates_and_turns_parts_to_fit() {
+    let plan_of = |n: i32, printer: Printer| {
+        let mut p =
+            Plan::new(Drawer { width: 600.0, depth: 600.0, printer, have_baseplate: true, ..Drawer::default() });
+        for i in 0..n {
+            p.add(i % 14, i / 14, 1, 1, 3, 0);
+        }
+        p
+    };
+    // 41.5 mm bins at 46.5 mm pitch: 5 × 5 fit a 256 mm bed.
+    let mut cache = StatsCache::default();
+    assert_eq!(summary(&plan_of(25, Printer::BambuLarge), &mut cache).plates.len(), 1);
+    assert_eq!(summary(&plan_of(26, Printer::BambuLarge), &mut cache).plates.len(), 2);
+    // A 4 × 1 bin (167.5 mm) only fits a 100 × 250 bed turned a quarter.
+    let mut p = Plan::new(Drawer {
+        width: 600.0,
+        depth: 600.0,
+        printer: Printer::Custom { width: 100.0, depth: 250.0 },
+        have_baseplate: true,
+        ..Drawer::default()
+    });
+    p.add(0, 0, 4, 1, 3, 0);
+    let s = summary(&p, &mut cache);
+    assert_eq!(s.plates.len(), 1);
+    assert!(s.plates[0].items[0].rotated && !s.plates[0].oversize);
+    assert_eq!(s.minutes(), None, "no time model for a custom printer");
+}
+
+#[test]
+fn tall_parts_share_plates() {
+    // Eight 2 × 2 bins, four 9u and four 2u, alternating: four fit a plate, and grouping puts the
+    // tall ones together so the other plate prints quickly.
+    let mut p = Plan::new(Drawer { width: 600.0, depth: 600.0, have_baseplate: true, ..Drawer::default() });
+    for i in 0..8 {
+        p.add((i % 4) * 2, (i / 4) * 2, 2, 2, if i % 2 == 0 { 9 } else { 2 }, 0);
+    }
+    let s = summary(&p, &mut StatsCache::default());
+    assert_eq!(s.plates.len(), 2);
+    let tall: Vec<bool> =
+        s.plates.iter().map(|pl| pl.items.iter().all(|i| s.parts[i.part].units() == Some(9))).collect();
+    assert!(tall.contains(&true), "{:?}", s.plates.iter().map(|p| &p.name).collect::<Vec<_>>());
+}
+
+/// The filament estimate against OrcaSlicer 2.4.2's sliced weights (Bambu A1, 0.20 mm Standard,
+/// PLA, 15% infill, 2 walls) for single parts.
+#[test]
+fn filament_estimates_track_orcaslicer() {
+    let print = Print::default();
+    let grams = |m: &Mesh| filament_weight(PartStats::of(m).filament(&print), &print).0;
+    for (name, m, orca) in [
+        ("bin-2x1x3", bin(2, 1, 3), 18.23),
+        ("bin-2x2x6", bin(2, 2, 6), 40.73),
+        ("bin-3x1x2", bin(3, 1, 2), 23.13),
+        ("bin-1x1x6", bin(1, 1, 6), 14.69),
+    ] {
+        let g = grams(&m);
+        assert!((g / orca - 1.0).abs() < 0.08, "{name}: {g:.2} g vs Orca's {orca} g");
+    }
+    // More infill and more walls cost more.
+    let st = PartStats::of(&bin(2, 2, 6));
+    let more = Print { infill: 0.4, walls: 4, ..print };
+    assert!(st.filament(&more) > st.filament(&print));
+    // The layers add up to the mesh's volume.
+    let layered: f64 = st.layers.iter().map(|l| l.area * Print::LAYER).sum();
+    assert!((layered / st.volume - 1.0).abs() < 0.02, "{layered} vs {}", st.volume);
+}
+
+#[test]
+fn three_mf_puts_named_objects_on_named_plates() {
+    let k = kit(&sample_kit_plan(Printer::BambuLarge));
+    let files = unzip(&k.three_mf());
+    let text = |name: &str| {
+        String::from_utf8(files.iter().find(|f| f.0 == name).unwrap_or_else(|| panic!("no {name}")).1.clone()).unwrap()
+    };
+    let settings = text("Metadata/model_settings.config");
+    let model = text("3D/3dmodel.model");
+    let s = &k.summary;
+    assert_eq!(settings.matches("<plate>").count(), s.plates.len());
+    for plate in &s.plates {
+        assert!(settings.contains(&format!("key=\"plater_name\" value=\"{}\"", plate.name)), "{}", plate.name);
+    }
+    // Every object is named as in the parts list, and has one build item per copy.
+    for (i, p) in s.parts.iter().enumerate() {
+        assert!(settings.contains(&format!("key=\"name\" value=\"{}\"", p.name)));
+        assert!(k.parts_list().contains(&p.name), "{} missing from the parts list", p.name);
+        let id = 2 * i + 2;
+        assert_eq!(model.matches(&format!("<item objectid=\"{id}\" ")).count(), p.count, "{}", p.name);
+        assert_eq!(settings.matches(&format!("key=\"object_id\" value=\"{id}\"")).count(), p.count);
+        let mesh = text(&format!("3D/Objects/object_{}.model", i + 1));
+        assert_eq!(mesh.matches("<triangle ").count(), k.meshes[i].tri.len());
+    }
+    assert_eq!(model.matches("<item ").count(), s.part_count());
+    // Plates sit where Bambu Studio puts them: 4 plates in 2 columns, 20% apart.
+    assert_eq!(plate_origin(1, 4, [256.0, 256.0]), [307.2, 0.0]);
+    assert_eq!(plate_origin(2, 4, [256.0, 256.0]), [0.0, -307.2]);
+    // The project rides along in the combined zip.
+    let both = unzip(&k.zip_with_project());
+    assert_eq!(both.len(), k.files.len() + 1);
+    assert!(both.iter().any(|f| f.0 == PROJECT_NAME));
+}
+
+#[test]
+fn parts_list_reports_plates_and_totals() {
+    let k = kit(&sample_kit_plan(Printer::BambuLarge));
+    let list = k.parts_list();
+    assert!(list.contains("Plates: 4 plates of 256 × 256 mm"), "{list}");
+    assert!(list.contains("Parts: 11 printed (4 baseplate pieces, 6 bins, the pin-fit test), plus 15 pins"), "{list}");
+    assert!(list.contains("Filament: about ") && list.contains("Print time: roughly"), "{list}");
+    assert!(list.contains("Assumes PLA at 1.24 g/cm³, 15% infill, 2 walls"), "{list}");
+    let (g, m) = k.summary.weight();
+    assert!(g > 100.0 && g < 400.0 && m > 30.0, "{g} g, {m} m");
+    let t = k.summary.minutes().unwrap();
+    assert!(t > 4.0 * 60.0 && t < 12.0 * 60.0, "{t} min");
 }

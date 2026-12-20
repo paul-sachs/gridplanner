@@ -3,8 +3,10 @@
 use std::io::{Read, Write};
 
 use gridplanner_core::{
-    Bin, DividerGrid, Issue, PITCH, Pad, Plan, PlateLayout, Printer, UNIT, Units, from_json, to_json,
+    Bin, DividerGrid, ExportFormat, Issue, Material, PITCH, Pad, Plan, PlateLayout, Print, Printer, UNIT, Units,
+    from_json, to_json,
 };
+use gridplanner_geom::{PartKind, Plate, PrintSummary, filament_weight, fmt_minutes, footprint};
 use gridplanner_render3d::Preset;
 use rune::tok::{self, Theme, radius, type_};
 use rune::{
@@ -156,7 +158,7 @@ pub fn toolbar(s: &State, inset: f32) -> El {
         .child(
             button(t, "export", "Export kit…", true)
                 .fill(tok::accent(0, true))
-                .help("Save a zip of STLs for every baseplate piece and bin, with a parts list")
+                .help(export_help(s.plan().print.export))
                 .on_press(export_kit),
         )
 }
@@ -459,20 +461,7 @@ pub fn right(s: &State) -> El {
                 .child(text(i.message(plan)).font(type_::LABEL).color(t.text).wrap().grow(1.0)),
         );
     }
-    let count = plan.bins.len();
-    let kit_note = if plan.drawer.have_baseplate {
-        format!(
-            "{count} bin{}. Export writes one STL per bin size, plus parts-list.txt.",
-            if count == 1 { "" } else { "s" }
-        )
-    } else {
-        format!(
-            "{count} bin{} · {} baseplate piece(s). Export writes one STL per piece and per bin size, a pin-fit test, plus parts-list.txt.",
-            if count == 1 { "" } else { "s" },
-            PlateLayout::new(&plan.drawer).pieces.len()
-        )
-    };
-    let bins = section(t, "kit", "Kit").child(note(t, &kit_note));
+    let bins = kit_section(s, t);
     let controls = view_controls(t);
 
     col().key("right").w(PANEL_W).h_full().fill(t.bg).child(
@@ -695,24 +684,211 @@ fn write_all(r: FileHandleResult, bytes: impl FnOnce() -> Vec<u8>) -> Result<Opt
     Ok(Some(h.name().to_string()))
 }
 
-pub fn export_kit(_: &mut State, tx: &mut Tx) {
-    tx.pick_save_file(
-        options("Export printable kit", "gridplanner-kit.zip", "Zip archive", "zip"),
-        |s: &mut State, r: FileHandleResult, _: &mut Tx| {
-            let plan = s.plan().clone();
-            let mut parts = 0;
-            let result = write_all(r, || {
-                let kit = gridplanner_geom::kit(&plan);
-                parts = kit.files.len() - 1;
-                kit.zip()
-            });
-            s.status = match result {
-                Ok(Some(name)) => Some(format!("Exported {parts} STLs + parts list to {name}")),
-                Ok(None) => None,
-                Err(e) => Some(format!("Export failed: {e}")),
-            };
-        },
-    );
+fn export_help(f: ExportFormat) -> &'static str {
+    match f {
+        ExportFormat::Stl => "Save a zip of STLs for every baseplate piece and bin, with a parts list",
+        ExportFormat::ThreeMf => "Save a Bambu Studio / OrcaSlicer project with every part laid out on plates",
+        ExportFormat::Both => {
+            "Save a zip of STLs, the parts list and a Bambu Studio / OrcaSlicer project with every part on plates"
+        }
+    }
+}
+
+pub fn export_kit(s: &mut State, tx: &mut Tx) {
+    let format = s.plan().print.export;
+    let dialog = match format {
+        ExportFormat::ThreeMf => options("Export print project", gridplanner_geom::PROJECT_NAME, "3MF project", "3mf"),
+        _ => options("Export printable kit", "gridplanner-kit.zip", "Zip archive", "zip"),
+    };
+    tx.pick_save_file(dialog, move |s: &mut State, r: FileHandleResult, _: &mut Tx| {
+        let plan = s.plan().clone();
+        let mut what = String::new();
+        let result = write_all(r, || {
+            let kit = gridplanner_geom::kit(&plan);
+            let stls = kit.files.len() - 1;
+            let plates = kit.summary.plates.len();
+            let on = format!("{plates} plate{}", if plates == 1 { "" } else { "s" });
+            match format {
+                ExportFormat::Stl => {
+                    what = format!("{stls} STLs + parts list");
+                    kit.zip()
+                }
+                ExportFormat::ThreeMf => {
+                    what = format!("a 3MF project on {on}");
+                    kit.three_mf()
+                }
+                ExportFormat::Both => {
+                    what = format!("{stls} STLs, parts list and a 3MF project on {on}");
+                    kit.zip_with_project()
+                }
+            }
+        });
+        s.status = match result {
+            Ok(Some(name)) => Some(format!("Exported {what} to {name}")),
+            Ok(None) => None,
+            Err(e) => Some(format!("Export failed: {e}")),
+        };
+    });
+}
+
+/// The kit: what an export writes, the plates it lays out with their filament and time, and the
+/// print settings behind the estimates.
+fn kit_section(s: &State, t: Theme) -> El {
+    let plan = s.plan();
+    let print = plan.print;
+    let mut formats = row().key("export-format").gap(6.0);
+    for f in ExportFormat::ALL {
+        formats = formats.child(
+            chip(t, &format!("export-{}", f.name()), f.name(), print.export == f)
+                .help(export_help(f))
+                .on_press(move |s: &mut State| s.set_print(|p| p.export = f)),
+        );
+    }
+    let mut sec = section(t, "kit", "Kit").child(formats);
+    sec = match &s.estimate.summary {
+        None => sec.child(note(t, "Laying out plates…")),
+        Some(sum) => {
+            let mut sec = sec.child(totals_card(t, sum, s.estimate.stale(plan)));
+            for (i, plate) in sum.plates.iter().enumerate() {
+                sec = sec.child(plate_row(t, sum, i, plate));
+            }
+            sec
+        }
+    };
+    let pick = |key: &str, label: &str, on: bool| chip(t, key, label, on).h(24.0).px(8.0);
+    let mut materials = row().key("material").gap(4.0);
+    for m in Material::ALL {
+        materials = materials.child(
+            pick(&format!("material-{}", m.name()), m.name(), print.material == m)
+                .help(format!("{} at {:.2} g/cm³", m.name(), m.density()))
+                .on_press(move |s: &mut State| s.set_print(|p| p.material = m)),
+        );
+    }
+    let mut infills = row().key("infill").gap(4.0);
+    for v in Print::INFILLS {
+        let on = (print.infill - v).abs() < 1e-6;
+        infills = infills.child(
+            pick(&format!("infill-{}", (v * 100.0).round()), &format!("{:.0}%", v * 100.0), on)
+                .on_press(move |s: &mut State| s.set_print(|p| p.infill = v)),
+        );
+    }
+    let mut walls = row().key("walls").gap(4.0);
+    for w in Print::WALLS {
+        walls = walls.child(
+            pick(&format!("walls-{w}"), &w.to_string(), print.walls == w)
+                .on_press(move |s: &mut State| s.set_print(|p| p.walls = w)),
+        );
+    }
+    let labelled = |key: &str, label: &str, control: El| {
+        row()
+            .key(key.to_string())
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(text(label.to_string()).font(type_::LABEL).color(t.text).w(52.0))
+            .child(control)
+    };
+    sec.child(labelled("row-material", "Material", materials))
+        .child(labelled("row-infill", "Infill", infills))
+        .child(labelled("row-walls", "Walls", walls))
+        .child(note(
+            t,
+            &format!(
+                "Estimates assume {:.2} mm lines and {} mm layers with {} top and {} bottom skin layers, and are fitted to OrcaSlicer's 0.20 mm Standard profiles. Your slicer has the real numbers.",
+                Print::LINE_WIDTH,
+                Print::LAYER,
+                Print::TOP_LAYERS,
+                Print::BOTTOM_LAYERS
+            ),
+        ))
+}
+
+/// Parts, plates, filament and time in one card.
+fn totals_card(t: Theme, sum: &PrintSummary, stale: bool) -> El {
+    let n = sum.plates.len();
+    let (g, m) = sum.weight();
+    let time = match sum.minutes() {
+        Some(t) => format!("~{}", fmt_minutes(t)),
+        None => "time unknown (custom printer)".to_string(),
+    };
+    let mut card = col()
+        .key("totals")
+        .w_full()
+        .gap(4.0)
+        .padding(10.0)
+        .radius(radius::MD)
+        .fill(t.card)
+        .child(
+            text(format!(
+                "{} part{} on {n} plate{}",
+                sum.part_count(),
+                if sum.part_count() == 1 { "" } else { "s" },
+                if n == 1 { "" } else { "s" }
+            ))
+            .key("totals-title")
+            .font(type_::TITLE)
+            .color(t.text),
+        )
+        .child(note(t, &format!("{g:.0} g · {m:.1} m of {} · {time}", sum.print.material.name())));
+    let pieces = sum.count_of(PartKind::Baseplate);
+    let bins = sum.count_of(PartKind::Bin);
+    let mut counts = format!("{bins} bin{}", if bins == 1 { "" } else { "s" });
+    if pieces > 0 {
+        counts.push_str(&format!(", {pieces} baseplate piece{}", if pieces == 1 { "" } else { "s" }));
+    }
+    if sum.count_of(PartKind::PinTest) > 0 {
+        counts.push_str(", pin-fit test");
+    }
+    card = card.child(note(t, &counts));
+    if sum.pins > 0 {
+        card =
+            card.child(note(t, &format!("Plus {} pins cut from filament, {:.0} mm each.", sum.pins, sum.pin_length)));
+    }
+    if stale {
+        card = card.child(text("Updating…").key("updating").font(type_::LABEL).color(t.text_secondary));
+    }
+    card
+}
+
+/// One plate: a small top view of the bed with its parts, its name, what's on it, and its
+/// filament and time.
+fn plate_row(t: Theme, sum: &PrintSummary, i: usize, plate: &Plate) -> El {
+    const SIZE: f32 = 56.0;
+    let bed = sum.printer.bed();
+    let k = SIZE / bed[0].max(bed[1]) as f32;
+    let (bw, bh) = (bed[0] as f32 * k, bed[1] as f32 * k);
+    let mut thumb = el().key("thumb").size(bw, bh).radius(3.0).fill(t.bg).border(1.0, t.card_border);
+    for (j, it) in plate.items.iter().enumerate() {
+        let [x0, y0, x1, y1] = footprint(it, &sum.stats[it.part]);
+        let colour = match sum.parts[it.part].kind {
+            PartKind::Baseplate => Color { r: 0.62, g: 0.65, b: 0.70, a: 1.0 },
+            PartKind::PinTest => Color { r: 0.93, g: 0.55, b: 0.20, a: 1.0 },
+            PartKind::Bin => swatch((it.part % crate::COLORS.len()) as u8),
+        };
+        // The bed's front edge is at the bottom of the thumbnail.
+        thumb = thumb.child(
+            el().key(format!("part-{j}"))
+                .absolute(x0 as f32 * k, bh - y1 as f32 * k)
+                .size(((x1 - x0) as f32 * k).max(1.0), ((y1 - y0) as f32 * k).max(1.0))
+                .radius(1.0)
+                .fill(colour),
+        );
+    }
+    let (g, _) = filament_weight(plate.filament_mm3, &sum.print);
+    let time = plate.minutes.map_or("time unknown".to_string(), |m| format!("~{}", fmt_minutes(m)));
+    let mut info = col()
+        .key("info")
+        .gap(2.0)
+        .grow(1.0)
+        .child(text(format!("{}. {}", i + 1, plate.name)).key("name").font(type_::LABEL).color(t.text).wrap())
+        .child(note(t, &sum.plate_contents(plate)))
+        .child(note(t, &format!("{g:.0} g · {time} · {} mm tall", gridplanner_core::fmt_mm(plate.height))));
+    if plate.oversize {
+        info = info.child(text("A part is larger than the bed.").font(type_::LABEL).color(red()).wrap());
+    } else if plate.in_exclusion {
+        info = info.child(note(t, "Can't clear the P1/X1 front-left exclusion zone; fine on an A1."));
+    }
+    row().key(format!("plate-{i}")).w_full().gap(10.0).child(thumb).child(info)
 }
 
 pub fn save_plan(_: &mut State, tx: &mut Tx) {
@@ -741,7 +917,7 @@ pub fn open_plan(_: &mut State, tx: &mut Tx) {
             };
             match read(r) {
                 Ok(Some((name, plan))) => {
-                    *s = State::new(plan);
+                    s.replace_plan(plan);
                     s.status = Some(format!("Opened {name}"));
                 }
                 Ok(None) => {}

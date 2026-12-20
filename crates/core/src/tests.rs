@@ -962,3 +962,49 @@ fn shaped_bins_round_trip_and_version_3_plans_still_load() {
     let session = Session { plan: p.clone(), view: None };
     assert_eq!(session_from_json(&session_to_json(&session)).unwrap().plan, p);
 }
+
+#[test]
+fn print_settings_round_trip_and_version_1_to_4_plans_get_defaults() {
+    let mut p = plan();
+    p.print = Print { material: Material::Petg, infill: 0.25, walls: 3, export: ExportFormat::ThreeMf };
+    let json = to_json(&p);
+    assert!(json.contains("\"material\": \"petg\"") && json.contains("\"export\": \"three_mf\""), "{json}");
+    assert_eq!(from_json(&json).unwrap(), p);
+
+    let v3 = r#"{"format":"gridplanner","version":3,"plan":{"drawer":{"width":220,"depth":178,"height":70,
+        "clearance":2,"printer":{"kind":"a1_mini"},"units":"mm"},"bins":[{"id":1,"x":0,"y":0,"w":2,"d":1,"h":3,"z":0,"color":1}],"next_id":2}}"#;
+    let old = from_json(v3).expect("version 3 plans load");
+    assert_eq!(old.print, Print::default());
+    assert_eq!(old.print.export, ExportFormat::Both);
+    // A partial print block fills in the rest.
+    for v in 1..=2 {
+        let old = from_json(&v3.replace("\"version\":3", &format!("\"version\":{v}"))).expect("old plans load");
+        assert_eq!(old.print, Print::default());
+    }
+    // A version 4 plan with a shaped bin keeps its shape and gets the default print settings,
+    // from a file and from an autosave.
+    let mut shaped = plan();
+    shaped.add_shaped(0, 0, 2, 2, &L, 3, 0);
+    let v4 = to_json(&shaped).replace(&format!("\"version\": {PLAN_VERSION}"), "\"version\": 4");
+    let v4: String = {
+        let mut v: serde_json::Value = serde_json::from_str(&v4).unwrap();
+        v["plan"].as_object_mut().unwrap().remove("print");
+        serde_json::to_string(&v).unwrap()
+    };
+    assert!(v4.contains("\"version\":4") && v4.contains("\"off\"") && !v4.contains("\"print\""), "{v4}");
+    let old = from_json(&v4).expect("version 4 plans load");
+    assert_eq!(old.bins[0].off, shaped.bins[0].off);
+    assert_eq!(old.print, Print::default());
+    let session = format!("{{\"format\":\"gridplanner-session\",\"version\":{SESSION_VERSION},\"plan\":{v4}}}");
+    let restored = session_from_json(&session).expect("autosaves holding a v4 plan load");
+    assert_eq!(
+        (restored.plan.bins[0].off.clone(), restored.plan.print),
+        (shaped.bins[0].off.clone(), Print::default())
+    );
+    // A partial print block fills in the rest.
+    let partial = v3
+        .replace("\"next_id\":2}", "\"next_id\":2,\"print\":{\"infill\":0.4}}")
+        .replace("\"version\":3", &format!("\"version\":{PLAN_VERSION}"));
+    let p = from_json(&partial).unwrap();
+    assert_eq!((p.print.infill, p.print.walls), (0.4, 2));
+}

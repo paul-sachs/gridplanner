@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::shape::{self, Footprint, ShapeError};
-use crate::{BIN_REST_Z, Drawer, GridLayout, INSIDE_MIN_UNITS, Inside, LIP, UNIT};
+use crate::{BIN_REST_Z, Drawer, GridLayout, INSIDE_MIN_UNITS, Inside, LIP, Print, UNIT};
 
 fn no_ext(e: &[bool; 4]) -> bool {
     !e.iter().any(|v| *v)
@@ -200,6 +200,9 @@ pub struct Plan {
     pub drawer: Drawer,
     pub bins: Vec<Bin>,
     pub next_id: u32,
+    /// Material, slicer assumptions and export choice (plan format 4; defaults in older plans).
+    #[serde(default)]
+    pub print: Print,
 }
 
 impl Default for Plan {
@@ -210,7 +213,7 @@ impl Default for Plan {
 
 impl Plan {
     pub fn new(drawer: Drawer) -> Plan {
-        Plan { drawer, bins: Vec::new(), next_id: 1 }
+        Plan { drawer, bins: Vec::new(), next_id: 1, print: Print::default() }
     }
 
     pub fn grid(&self) -> GridLayout {

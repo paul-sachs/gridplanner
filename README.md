@@ -44,8 +44,20 @@ Status: early development (slice 2: dividers, label tabs and scoops).
   from parallel walls they overlap. Dividers and the tab stop 1 mm below the stacking lip, so bins
   still stack; bins under 2u are built plain.
 - Undo / redo (⌘Z / ⇧⌘Z), save and open plans (versioned JSON; format 2 adds bin insides, 3 extensions
-  into partial cells, 4 shaped bins; older plans still open).
-- Export kit: a zip of STLs for every baseplate piece and every bin size, a pin-fit test, plus `parts-list.txt` with the pin count.
+  into partial cells, 4 shaped bins, 5 print settings; older plans still open).
+- Export kit: pick **STL zip**, **3MF project** or **Both** in the Kit panel.
+  - The STL zip has one STL per baseplate piece and per bin size, a pin-fit test, and `parts-list.txt`.
+  - The 3MF is a Bambu Studio / OrcaSlicer project with every part, in its quantity, packed onto named
+    plates the size of your printer's bed (5 mm between parts, quarter turns allowed, fewest plates,
+    tall parts grouped). Objects are named as in the parts list. On the A1/P1/X1 preset parts keep clear
+    of the P1/X1 front-left exclusion zone when they can; a full 252 × 252 baseplate piece can't.
+  - "Both" is one zip holding the STLs, the parts list and `gridplanner-kit.3mf`.
+- Print totals: the Kit panel and `parts-list.txt` list each plate with its parts, filament and rough
+  print time, plus totals (parts, grams, metres, pins to cut). Material (PLA/PETG/ABS/ASA density),
+  infill and wall count are settings saved with the plan. Filament is estimated by slicing each mesh
+  into 0.2 mm layers (walls, 4 top / 3 bottom skin layers, sparse infill); time by a model fitted to
+  OrcaSlicer 2.4's estimates for each preset printer's 0.20 mm Standard profile (typically within
+  10%). A custom printer shows time as unknown. Your slicer has the real numbers.
 
 ## The baseplate
 
@@ -93,7 +105,7 @@ height.
 ## Layout
 
 - `crates/core` — drawer + plan model, grid placement, gravity stacking, support/height validation, undo/redo. No UI.
-- `crates/geom` — Gridfinity part generators (baseplate, bins) and STL export.
+- `crates/geom` — Gridfinity part generators (baseplate, bins), STL and 3MF export, plate packing and print estimates.
 - `crates/render3d` — the 3D scene hosted inside the [Rune](https://github.com/anomalyco/rune) UI.
 - `crates/app` — the Rune desktop (and later web) app.
 

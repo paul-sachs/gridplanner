@@ -8,6 +8,7 @@ mod file;
 mod inside;
 mod layout;
 mod plan;
+mod print;
 mod session;
 mod shape;
 
@@ -20,6 +21,7 @@ pub use inside::{
 };
 pub use layout::{EXT_MIN, Edge, GridLayout, Piece, PlateLayout};
 pub use plan::{Bin, Issue, Plan, Span, fmt_mm};
+pub use print::{ExportFormat, Material, Print};
 pub use session::{SESSION_VERSION, Session, View, session_from_json, session_to_json};
 pub use shape::{Footprint, ShapeError, check as check_shape, kind as shape_kind, rotate_cw};
 

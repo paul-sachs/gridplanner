@@ -47,6 +47,7 @@ fn main() {
         std::fs::write(out.join(name), bytes).expect("write part");
     }
     std::fs::write(out.with_extension("zip"), kit.zip()).expect("write zip");
+    std::fs::write(out.with_extension("3mf"), kit.three_mf()).expect("write 3mf");
     println!("{}", kit.parts_list());
     println!("built {} files in {ms:.0} ms -> {}", kit.files.len(), out.display());
 }
