@@ -209,6 +209,28 @@ Caveats:
 - Selection and undo history aren't saved across a plain relaunch, only the plan and camera.
 - `--features hot` and the `rune-hot` profile are dev-only; `cargo build --release` doesn't use them.
 
+### Build cache
+
+Worktrees keep their own `target/`, and a machine-wide [sccache](https://github.com/mozilla/sccache) shares
+compiled dependencies across all of them, so a fresh worktree's first `cargo build -p gridplanner` takes about
+15 s instead of about a minute. The setup is user-level, not part of this repo:
+
+```sh
+brew install sccache
+printf '[build]\nrustc-wrapper = "/opt/homebrew/bin/sccache"\n' >> ~/.cargo/config.toml
+```
+
+- The cache cap (20 GiB, oldest entries evicted first) is set in `~/Library/Application Support/Mozilla.sccache/config`.
+  `sccache -s` shows hits and size.
+- `rune dev` hot builds already bypass sccache (`RUSTC_WRAPPER=""`). If you run `dx` directly, or want to skip
+  the cache for one command, use `RUSTC_WRAPPER= cargo …`.
+- Don't point several worktrees at one shared `CARGO_TARGET_DIR` or `build.build-dir`. Cargo keys workspace
+  crates by their path relative to the workspace and checks freshness by mtime, so another branch's build can be
+  reported as fresh and you get a stale binary.
+- Delete `target/` when you finish with a worktree. `~/.local/bin/cargo-target-sweep [--dry-run] [--days N]`
+  removes `target/` dirs under `~/.capy/worktrees` whose worktree hasn't changed in N days (default 3, or 1 day when
+  less than 30 GB is free). A LaunchAgent (`com.psachs.cargo-target-sweep`) runs it twice a day.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
