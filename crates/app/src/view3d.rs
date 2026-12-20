@@ -104,11 +104,15 @@ pub struct View3d {
 /// fades on.
 const FLY: Spring = Spring::smooth(0.6, 0.0);
 
+/// The quicker spring for key presses that pan or zoom, so held keys glide instead of stepping.
+const NUDGE: Spring = Spring::smooth(0.22, 0.0);
+
 /// A camera flight: each of yaw, pitch, distance and target follows `FLY` with its own velocity.
 #[derive(Default)]
 struct Fly {
     seen: u32,
     on: bool,
+    quick: bool,
     vel: [f32; 6],
 }
 
@@ -123,8 +127,9 @@ impl Fly {
         // Settle within 0.001 rad for angles, 0.05 mm for lengths.
         let eps = [1e-3, 1e-3, 0.05, 0.05, 0.05, 0.05];
         let mut moving = false;
+        let spring = if self.quick { NUDGE } else { FLY };
         for k in 0..6 {
-            let (p, v) = FLY.sample(x[k], self.vel[k], goal[k], dt);
+            let (p, v) = spring.sample(x[k], self.vel[k], goal[k], dt);
             (x[k], self.vel[k]) = (p, v);
             moving |= (p - goal[k]).abs() > eps[k] || v.abs() > eps[k] * 10.0;
         }
@@ -368,6 +373,7 @@ impl Compositor<State> for View3d {
         if st.fly != self.fly.seen {
             self.fly.seen = st.fly;
             self.fly.on = true;
+            self.fly.quick = st.fly_quick;
         }
         let moving =
             if self.fly.on { self.fly.step(cam, &target, dt) } else { cam.ease(&target, 1.0 - (-dt * 14.0).exp()) };

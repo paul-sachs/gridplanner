@@ -15,6 +15,10 @@ use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, TextEdit, Tx, col, row};
 
 pub const SLOT: u32 = 7;
 
+/// How close and how far the camera may get, mm.
+pub const MIN_DIST: f32 = 80.0;
+pub const MAX_DIST: f32 = 6000.0;
+
 /// Bin colours (linear RGB), indexed by `Bin::color`.
 pub const COLORS: [[f32; 3]; 8] = [
     [0.93, 0.50, 0.14],
@@ -46,6 +50,10 @@ pub enum Gesture {
         yaw: f32,
         pitch: f32,
         moved: bool,
+    },
+    /// Sliding the view with the middle button or Shift-drag, from the camera at the press.
+    Pan {
+        from: Camera,
     },
     /// Moving a bin: `grab` is the pointer's offset from the bin's corner on the extended grid
     /// (`Bin::corner`), `cell` that corner.
@@ -210,6 +218,10 @@ pub struct State {
     pub fly: u32,
     /// The bin part under the pointer while ⌥ is held: what an ⌥-drag would resize.
     pub hover: Option<(u32, Handle)>,
+    /// The flight is a short one (a key press panning or zooming), on a quicker spring.
+    pub fly_quick: bool,
+    /// Two-finger trackpad scrolling is under way, so scrolls pan rather than zoom.
+    pub trackpad: bool,
     pub fields: [TextEdit; 10],
     pub bad_fields: [bool; 10],
     pub status: Option<String>,
@@ -239,6 +251,8 @@ impl State {
             cam_before: None,
             fly: 0,
             hover: None,
+            fly_quick: false,
+            trackpad: false,
             fields,
             bad_fields: [false; 10],
             status: None,
@@ -366,7 +380,58 @@ impl State {
     pub fn fly_to(&mut self, cam: Camera) {
         self.cam = cam;
         self.fly = self.fly.wrapping_add(1);
+        self.fly_quick = false;
         self.bump();
+    }
+
+    /// Moves the camera on a quick spring that keeps its speed across repeated key presses.
+    pub fn glide_to(&mut self, cam: Camera) {
+        self.fly_to(cam);
+        self.fly_quick = true;
+    }
+
+    /// `cam` with its target kept near the drawer, so panning can't lose it, and its distance in
+    /// range.
+    pub fn clamped(&self, mut cam: Camera) -> Camera {
+        let d = drawer_size(&self.ed.plan.drawer);
+        let m = 40.0 + 0.25 * d.x.max(d.z);
+        cam.target = cam.target.clamp(Vec3::new(-m, -20.0, -(d.z + m)), Vec3::new(d.x + m, d.y + m, m));
+        cam.dist = cam.dist.clamp(MIN_DIST, MAX_DIST);
+        cam
+    }
+
+    /// Slides the view by `right` and `up` view heights, following the pointer closely.
+    pub fn pan(&mut self, right: f32, up: f32) {
+        self.cam = self.clamped(self.cam.panned(right, up));
+        self.bump();
+    }
+
+    /// Zooms by moving the camera `factor` times as far away, following closely.
+    pub fn zoom(&mut self, factor: f32) {
+        self.cam.dist = (self.cam.dist * factor).clamp(MIN_DIST, MAX_DIST);
+        self.bump();
+    }
+
+    /// Frames the selected bin, or the whole drawer when nothing is selected, from the current
+    /// angle.
+    pub fn frame(&mut self) {
+        let (lo, hi) = match self.selected.and_then(|id| self.ed.plan.bin(id)) {
+            Some(b) => bin_box(self.plan(), b),
+            None => (Vec3::ZERO, drawer_size(&self.ed.plan.drawer)),
+        };
+        let c = (lo + hi) / 2.0;
+        let r = ((hi - lo).length() / 2.0).max(20.0);
+        let cam = Camera { target: Vec3::new(c.x, c.y, -c.z), dist: Camera::fit_dist(r) * 1.05, ..self.cam };
+        self.fly_to(self.clamped(cam));
+    }
+
+    /// Back to the starting view: the 3D preset, or in the bin editor the view into the bin.
+    pub fn reset_view(&mut self) {
+        if self.editing.is_some() {
+            self.bin_view(true);
+        } else {
+            self.camera(Preset::Iso);
+        }
     }
 
     /// Opens the bin editor on a bin: the camera flies in to frame it from above, the rest of the
@@ -695,6 +760,9 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.redo();
         return true;
     }
+    if !(e.mods.cmd || e.mods.ctrl || e.mods.alt) && camera_key(s, e) {
+        return true;
+    }
     match e.key {
         Key::Backspace | Key::Delete if s.selected.is_some() => {
             s.delete_selected();
@@ -713,6 +781,30 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
+/// The camera keys: arrows or WASD pan (Shift for bigger steps), + and − zoom, F frames the
+/// selection or the drawer, 0 or Home resets the view.
+fn camera_key(s: &mut State, e: &KeyEvent) -> bool {
+    let step = if e.mods.shift { 0.25 } else { 0.08 };
+    let text = match &e.key {
+        Key::Text(t) => t.to_lowercase(),
+        _ => String::new(),
+    };
+    let nudge = |s: &mut State, right: f32, up: f32| s.glide_to(s.clamped(s.cam.panned(right, up)));
+    let zoom = |s: &mut State, k: f32| s.glide_to(s.clamped(Camera { dist: s.cam.dist * k, ..s.cam }));
+    match (&e.key, text.as_str()) {
+        (Key::Left, _) | (_, "a") => nudge(s, -step, 0.0),
+        (Key::Right, _) | (_, "d") => nudge(s, step, 0.0),
+        (Key::Up, _) | (_, "w") => nudge(s, 0.0, step),
+        (Key::Down, _) | (_, "s") => nudge(s, 0.0, -step),
+        (_, "+" | "=") => zoom(s, 0.8),
+        (_, "-" | "_") => zoom(s, 1.25),
+        (_, "f") => s.frame(),
+        (Key::Home, _) | (_, "0") => s.reset_view(),
+        _ => return false,
+    }
+    true
+}
+
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok::theme(true);
     let viewport_rect = cx.layout_with("viewport", |r| r);
@@ -721,7 +813,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(panels::left(s, viewport_rect))
-        .child(input::viewport(s))
+        .child(input::viewport(s, viewport_rect))
         .child(panels::right(s));
     col().w_full().h_full().fill(t.bg).child(panels::toolbar(s, cx.titlebar_inset())).child(body)
 }
