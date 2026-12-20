@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  core:
+    name: fmt, clippy, test, wasm (core + geom)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p gridplanner-core -p gridplanner-geom --all-targets -- -D warnings
+      - run: cargo test -p gridplanner-core -p gridplanner-geom
+      - run: cargo check -p gridplanner-core -p gridplanner-geom --target wasm32-unknown-unknown
+
+  app:
+    name: clippy (app, macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p gridplanner-render3d -p gridplanner --all-targets -- -D warnings
