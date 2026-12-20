@@ -22,6 +22,16 @@ Status: early development (slice 2: dividers, label tabs and scoops).
     phases, so two-finger scrolling zooms there; ⇧-drag and the keys still pan.
 - Drag bins in from the palette (or click to add), drag to move with grid snapping; bins fall onto
   whatever is under them, mixed heights included. Select a bin to change its size or delete it.
+- Shaped bins (KrissGrab's "Crazy Grid"): the palette has an L and a U, and in the bin editor
+  "Paint cells" turns cells of the bin's box off or back on (click, or drag over several). A bin
+  stays in one piece with no holes; turning off a whole edge row or column shrinks its box. Walls,
+  cavity and stacking lip follow the outline (outside corners rounded, inside corners square), every
+  cell gets a standard foot, dividers are cut to the cells, and the label tab and scoop go on the
+  longest straight back and front walls. An extended side grows the cells along it that are on.
+  Stacking, the support check and the drop-in spot all go cell by cell. R turns the selected bin a
+  quarter clockwise (its shape, extensions and dividers). Shaped bins export as their own STLs,
+  named by shape (`bin-2x2x3-L.stl`, `bin-3x2x3-Z.stl`, or `-shaped`), with a cell map in the parts
+  list.
 - Checks: a stacked bin is supported only when every cell under it has the same top height; stacks
   taller than the drawer minus headroom turn red, with a message saying how to fix it.
 - The bin editor: double-click a bin (or "Edit bin") and the view flies in to frame it while the
@@ -33,8 +43,8 @@ Status: early development (slice 2: dividers, label tabs and scoops).
   toolbar. Done or Esc flies back to the drawer. Walls keep 5 mm from the outer walls and 4 mm
   from parallel walls they overlap. Dividers and the tab stop 1 mm below the stacking lip, so bins
   still stack; bins under 2u are built plain.
-- Undo / redo (⌘Z / ⇧⌘Z), save and open plans (versioned JSON; format 2 adds bin insides, and
-  format 1 plans still open).
+- Undo / redo (⌘Z / ⇧⌘Z), save and open plans (versioned JSON; format 2 adds bin insides, 3 extensions
+  into partial cells, 4 shaped bins; older plans still open).
 - Export kit: a zip of STLs for every baseplate piece and every bin size, a pin-fit test, plus `parts-list.txt` with the pin count.
 
 ## The baseplate

@@ -319,7 +319,7 @@ fn free_spot_and_add_clamp_into_the_grid() {
 #[test]
 fn dividers_snap_to_the_sub_cell_grid_and_reach_the_walls() {
     let mut inside = Inside::default();
-    let span = [84.0, 42.0];
+    let span = &Footprint::rect([84.0, 42.0]);
     // A stroke across a 2 × 1 bin on the ½-cell grid: the line snaps to 21 mm, the ends to the walls.
     let d = inside.stroke(span, [3.0, 19.0], [80.0, 22.0]);
     assert_eq!(d, Divider { axis: Axis::X, at: 21.0, from: 0.0, to: 84.0 });
@@ -338,7 +338,7 @@ fn dividers_snap_to_the_sub_cell_grid_and_reach_the_walls() {
 
 #[test]
 fn divider_rules_keep_walls_apart_and_merge_lines() {
-    let span = [42.0, 84.0];
+    let span = &Footprint::rect([42.0, 84.0]);
     let mut inside = Inside::default();
     let line = |at, from, to| Divider { axis: Axis::X, at, from, to };
     assert_eq!(inside.add(span, line(3.0, 0.0, 42.0)), Err(DividerError::AtWall));
@@ -402,8 +402,9 @@ fn plans_round_trip_insides_and_version_1_plans_still_load() {
     let old = from_json(v1).expect("version 1 plans load");
     assert_eq!(old.bins.len(), 1);
     assert!(old.bins[0].inside.is_plain());
-    let newer = to_json(&p).replace(&format!("\"version\": {PLAN_VERSION}"), "\"version\": 4");
-    assert!(matches!(from_json(&newer), Err(FileError::NewerVersion(4))));
+    let next = PLAN_VERSION + 1;
+    let newer = to_json(&p).replace(&format!("\"version\": {PLAN_VERSION}"), &format!("\"version\": {next}"));
+    assert!(matches!(from_json(&newer), Err(FileError::NewerVersion(v)) if v == next));
 }
 
 /// Paul's drawer: 11 × 8 cells with 9 mm of padding on the right and 26 mm at the back.
@@ -725,4 +726,239 @@ fn sessions_keep_extended_bins_and_migrate_version_2_plans() {
     let old = session_from_json(v2).expect("sessions holding version 2 plans load");
     assert_eq!(old.plan.bins[0].ext, [false; 4]);
     assert!(old.plan.bins[0].inside.label);
+}
+
+/// The L: a 2 × 2 box without its back-right cell.
+const L: [[i32; 2]; 1] = [[1, 1]];
+/// The U: a 3 × 2 box without the middle of its back row.
+const U: [[i32; 2]; 1] = [[1, 1]];
+
+#[test]
+fn shapes_stay_in_one_piece_without_holes_and_have_names() {
+    assert_eq!(check_shape(2, 2, &L), Ok(()));
+    assert_eq!(shape_kind(2, 2, &L), Some("L"));
+    assert_eq!(shape_kind(3, 2, &U), Some("U"));
+    assert_eq!(shape_kind(3, 2, &[[0, 1], [2, 1]]), Some("T"));
+    assert_eq!(shape_kind(3, 2, &[[2, 1], [0, 0]]), Some("Z"));
+    assert_eq!(shape_kind(3, 2, &[[0, 1], [2, 0]]), Some("S"));
+    assert_eq!(shape_kind(2, 2, &[]), None);
+    // Turned any way round, an L is still an L.
+    let mut off = L.to_vec();
+    for _ in 0..4 {
+        off = rotate_cw(2, 2, &off);
+        assert_eq!(shape_kind(2, 2, &off), Some("L"));
+    }
+    assert_eq!(rotate_cw(3, 2, &U), [[1, 1]].to_vec(), "a U turned is open to the right: 2 × 3, missing [1, 1]");
+    assert_eq!(shape_kind(2, 3, &rotate_cw(3, 2, &U)), Some("U"));
+    // A staircase is just "shaped".
+    assert_eq!(shape_kind(3, 3, &[[1, 2], [2, 2], [2, 1]]), Some("shaped"));
+
+    assert_eq!(check_shape(2, 2, &[[0, 0], [1, 0], [0, 1], [1, 1]]), Err(ShapeError::Empty));
+    assert_eq!(check_shape(3, 1, &[[1, 0]]), Err(ShapeError::Split));
+    // Cells meeting only at a corner are two pieces.
+    assert_eq!(check_shape(2, 2, &[[1, 0], [0, 1]]), Err(ShapeError::Split));
+    assert_eq!(check_shape(3, 3, &[[1, 1]]), Err(ShapeError::Hole));
+}
+
+#[test]
+fn shaped_bins_place_and_stack_cell_by_cell() {
+    let mut p = plan();
+    let l = p.add_shaped(0, 0, 2, 2, &L, 3, 0);
+    assert_eq!(p.bin(l).unwrap().cell_list(), [(0, 0), (1, 0), (0, 1)]);
+    assert_eq!(p.label(p.bin(l).unwrap()), "2×2×3 L");
+
+    // The notch is free floor: a bin dropped there rests on the baseplate, and nothing overhangs.
+    let notch = p.add(1, 1, 1, 1, 6, 1);
+    assert_eq!(p.bin(notch).unwrap().z, 0);
+    assert!(p.issues().is_empty(), "{:?}", p.issues());
+    assert_eq!(p.free_spot(1, 1), Some((2, 0)));
+    // Moving the L slides it under nothing else: it is still on the floor beside the tall bin.
+    p.place(l, 0, 0);
+    assert_eq!(p.bin(l).unwrap().z, 0);
+
+    // A bin on the L's cells is held; one reaching over its notch onto the tall bin is not.
+    let on_l = p.add(0, 0, 1, 2, 2, 2);
+    assert_eq!(p.bin(on_l).unwrap().z, 3);
+    assert!(p.issues().is_empty(), "{:?}", p.issues());
+    p.remove(on_l);
+    let over = p.add(0, 1, 2, 1, 2, 2);
+    assert_eq!(p.bin(over).unwrap().z, 6, "it rests on the tallest thing under it");
+    let issues = p.issues();
+    assert!(
+        matches!(&issues[..], [Issue::Unsupported { id, under, .. }] if *id == over && under == &vec![Some(3), Some(6)]),
+        "{issues:?}"
+    );
+    p.remove(over);
+    p.remove(notch);
+
+    // An L on an L is held cell for cell, and its empty corner over the floor needs nothing.
+    let top = p.add_shaped(0, 0, 2, 2, &L, 2, 3);
+    assert_eq!(p.bin(top).unwrap().z, 3);
+    assert!(p.issues().is_empty(), "{:?}", p.issues());
+    // Over a full 2 × 2 an L is held too; a 2 × 2 over an L overhangs the notch.
+    let mut q = plan();
+    q.add(0, 0, 2, 2, 3, 0);
+    q.add_shaped(0, 0, 2, 2, &L, 2, 1);
+    assert!(q.issues().is_empty());
+    let mut q = plan();
+    q.add_shaped(0, 0, 2, 2, &L, 3, 0);
+    let full = q.add(0, 0, 2, 2, 2, 1);
+    assert!(matches!(&q.issues()[..], [Issue::Unsupported { id, under, .. }] if *id == full && under.contains(&None)));
+
+    // The height check reads the shaped bin's own height.
+    let mut q = plan();
+    q.add_shaped(0, 0, 3, 2, &U, 10, 0);
+    assert!(matches!(&q.issues()[..], [Issue::TooTall { .. }]), "{:?}", q.issues());
+    // A shaped bin fits around another in a free-spot search.
+    let mut q = plan();
+    q.add(1, 1, 1, 1, 3, 0);
+    assert_eq!(q.free_spot_shaped(3, 2, &U), Some((0, 0)), "the U wraps the bin in its notch");
+}
+
+#[test]
+fn painting_cells_keeps_bins_whole_and_shrinks_the_box() {
+    let mut p = plan();
+    let id = p.add(1, 0, 3, 2, 3, 0);
+    // Off and back on.
+    assert_eq!(p.paint(id, 2, 1, false), Ok(true));
+    assert_eq!(p.bin(id).unwrap().off, [[1, 1]]);
+    assert_eq!(p.paint(id, 2, 1, false), Ok(false), "already off");
+    assert_eq!(p.paint(id, 2, 1, true), Ok(true));
+    assert!(!p.bin(id).unwrap().is_shaped());
+    // Splitting it, or a cell outside its box, is refused.
+    assert_eq!(p.paint(id, 2, 0, false), Ok(true));
+    assert_eq!(p.paint(id, 2, 1, false), Err(ShapeError::Split));
+    assert_eq!(p.paint(id, 4, 0, false), Err(ShapeError::Outside));
+    p.paint(id, 2, 0, true).unwrap();
+    // Turning off a whole edge column shrinks the box and moves its corner.
+    p.paint(id, 1, 0, false).unwrap();
+    p.paint(id, 1, 1, false).unwrap();
+    let b = p.bin(id).unwrap();
+    assert_eq!((b.x, b.y, b.w, b.d, b.off.len()), (2, 0, 2, 2, 0));
+    // Holes are refused.
+    let big = p.add(0, 2, 3, 2, 3, 0);
+    p.resize(big, 3, 2, 3);
+    let mut q = plan();
+    let ring = q.add(0, 0, 3, 3, 3, 0);
+    assert_eq!(q.paint(ring, 1, 1, false), Err(ShapeError::Hole));
+    q.paint(ring, 1, 2, false).unwrap();
+    assert_eq!(q.paint(ring, 1, 1, false), Ok(true), "open to the back it's a U");
+    assert_eq!(q.label(q.bin(ring).unwrap()), "3×3×3 U");
+}
+
+#[test]
+fn dividers_clip_to_the_cells_that_are_on() {
+    let mut p = plan();
+    let id = p.add(0, 0, 3, 2, 3, 0);
+    // Front to back at 63 mm, and left to right across the back row.
+    p.edit_inside(id, |i, fp| {
+        i.add(fp, Divider { axis: Axis::Y, at: 63.0, from: 0.0, to: 84.0 }).unwrap();
+        i.add(fp, Divider { axis: Axis::X, at: 63.0, from: 0.0, to: 126.0 }).unwrap();
+    });
+    // Making it a U: the first divider stops at the notch's wall, the second splits round it.
+    p.paint(id, 1, 1, false).unwrap();
+    let ds = &p.bin(id).unwrap().inside.dividers;
+    assert!(ds.contains(&Divider { axis: Axis::Y, at: 63.0, from: 0.0, to: 42.0 }), "{ds:?}");
+    assert!(ds.contains(&Divider { axis: Axis::X, at: 63.0, from: 0.0, to: 42.0 }), "{ds:?}");
+    assert!(ds.contains(&Divider { axis: Axis::X, at: 63.0, from: 84.0, to: 126.0 }), "{ds:?}");
+    assert_eq!(ds.len(), 3);
+
+    // Drawn across the notch, a wall becomes two; one along the notch's wall is refused.
+    p.edit_inside(id, |i, fp| {
+        i.dividers.clear();
+        i.add(fp, Divider { axis: Axis::X, at: 70.0, from: 0.0, to: 126.0 }).unwrap();
+        assert_eq!(i.dividers.len(), 2);
+        assert_eq!(i.add(fp, Divider { axis: Axis::Y, at: 43.0, from: 45.0, to: 84.0 }), Err(DividerError::AtWall));
+        // Ending within 5 mm of the notch's wall, it runs to it.
+        i.dividers.clear();
+        i.add(fp, Divider { axis: Axis::X, at: 21.0, from: 0.0, to: 126.0 }).unwrap();
+        i.add(fp, Divider { axis: Axis::X, at: 63.0, from: 0.0, to: 40.0 }).unwrap();
+        assert!(i.dividers.contains(&Divider { axis: Axis::X, at: 63.0, from: 0.0, to: 42.0 }), "{:?}", i.dividers);
+        i.add(fp, Divider { axis: Axis::Y, at: 105.0, from: 0.0, to: 39.0 }).unwrap();
+        assert!(
+            i.dividers.contains(&Divider { axis: Axis::Y, at: 105.0, from: 0.0, to: 39.0 }),
+            "the far wall is the box's"
+        );
+    });
+    let fp = p.footprint(p.bin(id).unwrap());
+    assert_eq!(
+        fp.outline(),
+        [[0.0, 0.0], [126.0, 0.0], [126.0, 84.0], [84.0, 84.0], [84.0, 42.0], [42.0, 42.0], [42.0, 84.0], [0.0, 84.0]]
+    );
+}
+
+#[test]
+fn shaped_bins_extend_along_their_edge_cells_only() {
+    let mut p = pauls_plan();
+    // An L at the back-right: its two cells along the right edge, and the back edge's one cell,
+    // grow into the partial cells there.
+    let id = p.add_shaped(9, 6, 2, 2, &[[0, 1]], 3, 0);
+    p.place(id, 10, 7);
+    let b = p.bin(id).unwrap().clone();
+    assert_eq!(b.ext, [false, false, true, true]);
+    assert_eq!(b.cell_list(), [(9, 6), (10, 6), (11, 6), (10, 7), (11, 7), (10, 8), (11, 8)]);
+    let fp = p.footprint(&b);
+    assert_eq!(fp.span, [93.0, 110.0]);
+    assert_eq!(fp.on, [true, true, true, false, true, true, false, true, true]);
+    assert!(p.issues().is_empty());
+
+    // A bin over its partial cells needs them held: a 1 × 1 extended right on the corner is.
+    let cap = p.add(10, 6, 1, 1, 2, 1);
+    p.place(cap, 11, 6);
+    assert_eq!(p.bin(cap).unwrap().z, 3);
+    assert!(p.issues().is_empty(), "{:?}", p.issues());
+}
+
+#[test]
+fn rotating_turns_the_shape_extensions_and_dividers() {
+    let mut p = plan();
+    let id = p.add_shaped(1, 1, 3, 2, &U, 3, 0);
+    p.edit_inside(id, |i, fp| {
+        i.add(fp, Divider { axis: Axis::Y, at: 21.0, from: 0.0, to: 84.0 }).unwrap();
+    });
+    p.rotate(id);
+    let b = p.bin(id).unwrap().clone();
+    // 3 × 2 about (2.5, 2) turns to 2 × 3 at (1.5, 0.5) → (1, 0) after rounding down.
+    assert_eq!((b.x, b.y, b.w, b.d), (1, 0, 2, 3));
+    assert_eq!(b.off, [[1, 1]]);
+    assert_eq!(p.label(&b), "2×3×3 U");
+    // The wall 21 mm in from the left now runs left to right 21 mm in from the back.
+    assert_eq!(b.inside.dividers, [Divider { axis: Axis::X, at: 105.0, from: 0.0, to: 84.0 }]);
+    for _ in 0..3 {
+        p.rotate(id);
+    }
+    let b = p.bin(id).unwrap();
+    assert_eq!((b.w, b.d, &b.off), (3, 2, &U.to_vec()));
+    assert_eq!(b.inside.dividers, [Divider { axis: Axis::Y, at: 21.0, from: 0.0, to: 84.0 }]);
+
+    // Extensions turn with it while the turned side still meets a partial cell.
+    let mut p = pauls_plan();
+    let id = p.add(9, 7, 2, 1, 3, 0);
+    p.place(id, 10, 8);
+    assert_eq!(p.bin(id).unwrap().ext, [false, false, true, true]);
+    p.rotate(id);
+    let b = p.bin(id).unwrap();
+    // It stays in the corner: the back's extension turns to the right; the right's turns to the
+    // front, where there is no padding, and goes.
+    assert_eq!((b.x, b.y, b.w, b.d), (10, 6, 1, 2));
+    assert_eq!(b.ext, [false, false, true, false]);
+}
+
+#[test]
+fn shaped_bins_round_trip_and_version_3_plans_still_load() {
+    let mut p = plan();
+    p.add_shaped(0, 0, 3, 2, &U, 3, 0);
+    p.add(3, 0, 1, 1, 3, 1);
+    let s = to_json(&p);
+    assert_eq!(s.matches("\"off\"").count(), 1, "rectangles write no `off`");
+    assert_eq!(from_json(&s).unwrap(), p);
+
+    let v3 = r#"{"format":"gridplanner","version":3,"plan":{"drawer":{"width":472,"depth":363,"height":100,
+        "clearance":2,"printer":{"kind":"bambu_large"},"units":"mm","pad":["end","end"]},
+        "bins":[{"id":1,"x":10,"y":7,"w":1,"d":1,"h":3,"z":0,"color":1,"ext":[false,false,true,true]}],"next_id":2}}"#;
+    let old = from_json(v3).expect("version 3 plans load");
+    assert!(old.bins[0].off.is_empty() && old.bins[0].ext[2]);
+    // Shaped bins survive the autosave too.
+    let session = Session { plan: p.clone(), view: None };
+    assert_eq!(session_from_json(&session_to_json(&session)).unwrap().plan, p);
 }

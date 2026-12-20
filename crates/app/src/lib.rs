@@ -6,8 +6,8 @@ pub mod persist;
 mod view3d;
 
 use gridplanner_core::{
-    Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, LIP, PITCH, Pad, Plan, Printer, UNIT, Units,
-    session_from_json, session_to_json,
+    Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, Footprint, LIP, PITCH, Pad, Plan, Printer, UNIT,
+    Units, session_from_json, session_to_json,
 };
 use gridplanner_render3d::{Camera, MAX_PITCH, Preset, Vec3, ray_plane_y};
 use rune::tok;
@@ -31,9 +31,43 @@ pub const COLORS: [[f32; 3]; 8] = [
     [0.50, 0.56, 0.64],
 ];
 
-/// Bin presets in the palette: (w, d, h).
-pub const PRESETS: [(i32, i32, u32); 8] =
-    [(1, 1, 3), (2, 1, 3), (2, 2, 3), (3, 1, 3), (1, 1, 6), (2, 1, 6), (2, 2, 6), (3, 2, 2)];
+/// A bin in the palette: a `w` × `d` box, `h` units tall, with the `off` cells turned off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BinPreset {
+    pub w: i32,
+    pub d: i32,
+    pub h: u32,
+    pub off: &'static [[i32; 2]],
+}
+
+impl BinPreset {
+    const fn rect(w: i32, d: i32, h: u32) -> BinPreset {
+        BinPreset { w, d, h, off: &[] }
+    }
+
+    /// "2×1×3", or "L 2×2×3" for a shape.
+    pub fn name(&self) -> String {
+        let size = format!("{}×{}×{}", self.w, self.d, self.h);
+        match gridplanner_core::shape_kind(self.w, self.d, self.off) {
+            Some(k) => format!("{k} {size}"),
+            None => size,
+        }
+    }
+}
+
+/// Bin presets in the palette: rectangles, then an L and a U.
+pub const PRESETS: [BinPreset; 10] = [
+    BinPreset::rect(1, 1, 3),
+    BinPreset::rect(2, 1, 3),
+    BinPreset::rect(2, 2, 3),
+    BinPreset::rect(3, 1, 3),
+    BinPreset::rect(1, 1, 6),
+    BinPreset::rect(2, 1, 6),
+    BinPreset::rect(2, 2, 6),
+    BinPreset::rect(3, 2, 2),
+    BinPreset { w: 2, d: 2, h: 3, off: &[[1, 1]] },
+    BinPreset { w: 3, d: 2, h: 3, off: &[[1, 1]] },
+];
 
 /// Which part of a bin an ⌥-drag resizes: a side (0 left, 1 front, 2 right, 3 back) or the top.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,10 +109,15 @@ pub enum Gesture {
     },
     New {
         id: Option<u32>,
-        w: i32,
-        d: i32,
-        h: u32,
+        preset: BinPreset,
         moved: bool,
+    },
+    /// Painting a bin's cells in the bin editor: each cell the pointer crosses is turned `on`
+    /// (or off), when that keeps the bin in one piece.
+    Paint {
+        id: u32,
+        on: bool,
+        last: Option<(i32, i32)>,
     },
     /// Drawing a divider inside the bin being edited, from `a` to `b` (bin mm).
     DividerDraw {
@@ -212,6 +251,8 @@ pub struct State {
     pub held: Option<u32>,
     /// The bin whose dividers are being drawn, seen from above; and the camera to go back to.
     pub editing: Option<u32>,
+    /// In the bin editor, drags paint the bin's cells on and off instead of drawing walls.
+    pub paint: bool,
     pub cam_before: Option<Camera>,
     /// Bumped when the camera should fly to `cam` on a spring (entering or leaving the bin
     /// editor, a preset) instead of following it closely.
@@ -248,6 +289,7 @@ impl State {
             selected: None,
             held: None,
             editing: None,
+            paint: false,
             cam_before: None,
             fly: 0,
             hover: None,
@@ -334,12 +376,33 @@ impl State {
     }
 
     /// Adds a bin from the palette at the first free floor spot (or on top at the origin).
-    pub fn add_preset(&mut self, w: i32, d: i32, h: u32) {
+    pub fn add_preset(&mut self, p: BinPreset) {
         let color = self.take_color();
-        let (x, y) = self.ed.plan.free_spot(w, d).unwrap_or((0, 0));
+        let (x, y) = self.ed.plan.free_spot_shaped(p.w, p.d, p.off).unwrap_or((0, 0));
         let mut id = 0;
-        self.ed.edit(|p| id = p.add(x, y, w, d, h, color));
+        self.ed.edit(|plan| id = plan.add_shaped(x, y, p.w, p.d, p.off, p.h, color));
         self.selected = Some(id);
+        self.bump();
+    }
+
+    /// Turns the selected bin a quarter clockwise, seen from above (the R key).
+    pub fn rotate_selected(&mut self) {
+        let Some(id) = self.selected else { return };
+        if self.ed.in_gesture() {
+            self.ed.plan.rotate(id);
+        } else {
+            self.ed.edit(|p| p.rotate(id));
+        }
+        self.bump();
+    }
+
+    /// Paints one cell of a bin (extended grid) on or off; says why not in the status line.
+    pub fn paint_cell(&mut self, id: u32, cell: (i32, i32), on: bool) {
+        self.status = match self.ed.plan.paint(id, cell.0, cell.1, on) {
+            Ok(_) => None,
+            Err(gridplanner_core::ShapeError::Outside) => self.status.take(),
+            Err(e) => Some(e.message().to_string()),
+        };
         self.bump();
     }
 
@@ -446,6 +509,7 @@ impl State {
         }
         self.selected = Some(id);
         self.editing = Some(id);
+        self.paint = false;
         self.bin_view(true);
     }
 
@@ -492,7 +556,7 @@ impl State {
     }
 
     /// Edits the selected bin's insides as one undoable step.
-    pub fn edit_inside(&mut self, f: impl FnOnce(&mut gridplanner_core::Inside, [f64; 2])) {
+    pub fn edit_inside(&mut self, f: impl FnOnce(&mut gridplanner_core::Inside, &Footprint)) {
         let Some(id) = self.selected else { return };
         self.ed.edit(|p| {
             p.edit_inside(id, f);
@@ -526,7 +590,7 @@ pub fn shown_dividers(s: &State, b: &Bin) -> (gridplanner_core::Inside, Option<D
     let mut inside = b.inside.clone();
     let live = match s.gesture {
         Gesture::DividerDraw { id, a, b: to } if id == b.id => {
-            let d = inside.stroke(s.plan().inside_span(b), a, to);
+            let d = inside.stroke(&s.plan().footprint(b), a, to);
             (d.to - d.from >= 1.0).then_some(d)
         }
         Gesture::DividerMove { id, index, at, off, moved: true } if id == b.id && index < inside.dividers.len() => {
@@ -603,7 +667,29 @@ pub fn ray(s: &State, x: f32, y: f32, w: f32, h: f32) -> (Vec3, Vec3) {
     (o, d)
 }
 
-/// The nearest bin under a viewport point (ignoring `except`), and where the ray meets it.
+/// The world-space boxes of a bin's cells (just its box, for a rectangle), lip included.
+pub fn cell_boxes(plan: &Plan, b: &Bin) -> Vec<(Vec3, Vec3)> {
+    let (lo, hi) = bin_box(plan, b);
+    if !b.is_shaped() {
+        return vec![(lo, hi)];
+    }
+    let fp = plan.footprint(b);
+    let o = bin_origin(plan, b);
+    let mut out = Vec::new();
+    for j in 0..fp.rows() {
+        for i in 0..fp.cols() {
+            if fp.cell(i as i64, j as i64) {
+                let (x0, x1) = ((o[0] + fp.xs[i]) as f32, (o[0] + fp.xs[i + 1]) as f32);
+                let (z0, z1) = ((o[1] + fp.ys[j]) as f32, (o[1] + fp.ys[j + 1]) as f32);
+                out.push((Vec3::new(x0.max(lo.x), lo.y, z0.max(lo.z)), Vec3::new(x1.min(hi.x), hi.y, z1.min(hi.z))));
+            }
+        }
+    }
+    out
+}
+
+/// The nearest bin under a viewport point (ignoring `except`), and where the ray meets it. A
+/// shaped bin is hit only on its cells.
 pub fn pick(s: &State, x: f32, y: f32, w: f32, h: f32, except: Option<u32>) -> Option<(u32, Vec3)> {
     let (o, d) = ray(s, x, y, w, h);
     let plan = s.plan();
@@ -611,8 +697,11 @@ pub fn pick(s: &State, x: f32, y: f32, w: f32, h: f32, except: Option<u32>) -> O
         .iter()
         .filter(|b| Some(b.id) != except)
         .filter_map(|b| {
-            let (lo, hi) = bin_box(plan, b);
-            gridplanner_render3d::ray_box(o, d, lo, hi).map(|t| (t, b.id))
+            cell_boxes(plan, b)
+                .into_iter()
+                .filter_map(|(lo, hi)| gridplanner_render3d::ray_box(o, d, lo, hi))
+                .min_by(|a, b| a.total_cmp(b))
+                .map(|t| (t, b.id))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(t, id)| (id, o + d * t))
@@ -741,6 +830,72 @@ fn scene_padding(s: &mut State) {
     };
 }
 
+/// The sample drawer with shaped bins: an L, a U holding a 1 × 1 in its notch, a zig-zag with
+/// dividers, label tab and scoop extended into the back-right partial cells, and an L stacked on
+/// a T.
+pub fn shaped_plan() -> Plan {
+    let mut p = sample_plan();
+    p.add_shaped(4, 3, 2, 2, &[[1, 1]], 4, 3);
+    let u = p.add_shaped(5, 0, 3, 2, &[[1, 1]], 3, 6);
+    p.add(6, 1, 1, 1, 6, 2);
+    let z = p.add_shaped(8, 6, 3, 2, &[[0, 0], [2, 1]], 4, 5);
+    p.place(z, 9, 7);
+    let line = |axis, at, from, to| Divider { axis, at, from, to };
+    p.edit_inside(z, |i, fp| {
+        i.label = true;
+        i.scoop = true;
+        let _ = i.add(fp, line(Axis::Y, 63.0, 0.0, fp[1]));
+        let _ = i.add(fp, line(Axis::Y, 105.0, 0.0, fp[1]));
+    });
+    p.edit_inside(u, |i, fp| {
+        i.scoop = true;
+        let _ = i.add(fp, line(Axis::X, 63.0, 0.0, fp[0]));
+    });
+    p.add_shaped(8, 3, 3, 2, &[[0, 1], [2, 1]], 2, 1);
+    p.add_shaped(9, 3, 2, 2, &[[1, 1]], 2, 4);
+    p
+}
+
+fn scene_shaped(s: &mut State) {
+    *s = State::new(shaped_plan());
+}
+
+fn scene_shaped_top(s: &mut State) {
+    scene_shaped(s);
+    s.camera(Preset::Top);
+}
+
+fn scene_shaped_rotated(s: &mut State) {
+    scene_shaped(s);
+    for b in s.ed.plan.bins.clone().iter().filter(|b| b.is_shaped()) {
+        s.selected = Some(b.id);
+        s.rotate_selected();
+    }
+    s.camera(Preset::Top);
+}
+
+fn scene_editor_shaped(s: &mut State) {
+    scene_shaped(s);
+    let id = s.plan().bins.iter().find(|b| b.w == 3 && b.d == 2 && b.off.len() == 2 && b.z == 0).map(|b| b.id);
+    if let Some(id) = id {
+        s.edit_bin(id);
+    }
+}
+
+fn scene_editor_shaped_3d(s: &mut State) {
+    scene_editor_shaped(s);
+    s.bin_view(false);
+}
+
+fn scene_editor_paint(s: &mut State) {
+    scene_shaped(s);
+    let id = s.plan().bins.iter().find(|b| b.w == 3 && b.d == 2 && b.off == [[1, 1]] && b.z == 0).map(|b| b.id);
+    if let Some(id) = id {
+        s.edit_bin(id);
+        s.paint = true;
+    }
+}
+
 fn scene_inches(s: &mut State) {
     s.set_drawer(|d| d.units = Units::Inch);
 }
@@ -762,6 +917,11 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if !(e.mods.cmd || e.mods.ctrl || e.mods.alt) && camera_key(s, e) {
+        return true;
+    }
+    let r = matches!(&e.key, Key::Text(t) if t.eq_ignore_ascii_case("r"));
+    if r && !(e.mods.cmd || e.mods.ctrl || e.mods.alt) && s.selected.is_some() && s.editing.is_none() {
+        s.rotate_selected();
         return true;
     }
     match e.key {
@@ -838,6 +998,12 @@ pub fn start() {
             ("editor-extended", scene_editor_extended),
             ("editor-extended-3d", scene_editor_extended_3d),
             ("resize-hover", scene_resize_hover),
+            ("shaped", scene_shaped),
+            ("shaped-top", scene_shaped_top),
+            ("shaped-rotated", scene_shaped_rotated),
+            ("editor-shaped", scene_editor_shaped),
+            ("editor-shaped-3d", scene_editor_shaped_3d),
+            ("editor-paint", scene_editor_paint),
         ],
         ..AppSpec::new("GridPlanner", (1280.0, 800.0), State::default, view)
     };

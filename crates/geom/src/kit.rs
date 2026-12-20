@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use gridplanner_core::{Inside, LIP, PITCH, Plan, PlateLayout, UNIT, fmt_mm};
+use gridplanner_core::{Inside, LIP, PITCH, Plan, PlateLayout, UNIT, fmt_mm, shape_kind};
 
-use crate::{bin_ext_with, piece, pin_fit_test, pin_positions};
+use crate::{bin_shape_with, piece, pin_fit_test, pin_positions};
 
 /// The files of a kit, ready to zip.
 pub struct Kit {
@@ -52,14 +52,15 @@ pub fn kit(plan: &Plan) -> Kit {
         baseplate(plan, &layout, &mut list, &mut files);
     }
 
-    // Identical bins share a file: same size, extensions (to 0.01 mm) and insides (as built).
-    type Key = (i32, i32, u32, [i64; 4]);
+    // Identical bins share a file: same size, extensions (to 0.01 mm), shape and insides (as
+    // built).
+    type Key = (i32, i32, u32, [i64; 4], Vec<[i32; 2]>);
     let mut bins: Vec<(Key, Inside, usize)> = Vec::new();
     for b in &plan.bins {
         let inside = if b.has_room_inside() { b.inside.clone() } else { Inside::default() };
         let inside = Inside { grid: Default::default(), ..inside };
         let ext = plan.ext_mm(b).map(|e| (e * 100.0).round() as i64);
-        let key = (b.w, b.d, b.h, ext);
+        let key = (b.w, b.d, b.h, ext, b.off.clone());
         match bins.iter_mut().find(|(k, i, _)| *k == key && *i == inside) {
             Some(e) => e.2 += 1,
             None => bins.push((key, inside, 1)),
@@ -68,11 +69,20 @@ pub fn kit(plan: &Plan) -> Kit {
     bins.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.dividers.len().cmp(&b.1.dividers.len())));
     let _ = writeln!(list, "\nBins: {} total, {} distinct", plan.bins.len(), bins.len());
     let mut names: BTreeMap<String, usize> = BTreeMap::new();
-    for ((w, dd, h, ext), inside, n) in &bins {
+    for ((w, dd, h, ext, off), inside, n) in &bins {
         let (w, dd, h) = (*w, *dd, *h);
         let ext = ext.map(|e| e as f64 / 100.0);
         let mut tags = Vec::new();
         let mut words = Vec::new();
+        let kind = shape_kind(w, dd, off);
+        if let Some(k) = kind {
+            let cells = w * dd - off.len() as i32;
+            words.push(format!(
+                "{}, {cells} of {} cells",
+                if k == "shaped" { "shaped".to_string() } else { format!("{k}-shaped") },
+                w * dd
+            ));
+        }
         let grown: Vec<String> = ["left", "front", "right", "back"]
             .iter()
             .zip(ext)
@@ -96,6 +106,9 @@ pub fn kit(plan: &Plan) -> Kit {
             words.push("scoop".to_string());
         }
         let mut stem = bin_name(w, dd, h, ext);
+        if let Some(k) = kind {
+            stem = format!("{stem}-{k}");
+        }
         for t in &tags {
             stem = format!("{stem}-{t}");
         }
@@ -112,7 +125,10 @@ pub fn kit(plan: &Plan) -> Kit {
             "  {n} × {name:<20} {w} × {dd} cells, {h} units ({:.0} mm + {LIP} mm lip){extra}",
             h as f64 * UNIT
         );
-        let m = bin_ext_with(w as u32, dd as u32, h, ext, inside);
+        if kind.is_some() {
+            let _ = writeln!(list, "{}", shape_map(w, dd, off));
+        }
+        let m = bin_shape_with(w as u32, dd as u32, h, ext, off, inside);
         files.push((name, m.stl(&format!("bin {stem}"))));
     }
     if plan.bins.iter().any(|b| !b.has_room_inside() && !b.inside.is_plain()) {
@@ -128,6 +144,18 @@ pub fn kit(plan: &Plan) -> Kit {
     }
     files.insert(0, ("parts-list.txt".to_string(), list.into_bytes()));
     Kit { layout, files }
+}
+
+/// A shaped bin's cells as a little map, back row first: "##" over "#.".
+fn shape_map(w: i32, d: i32, off: &[[i32; 2]]) -> String {
+    (0..d)
+        .rev()
+        .map(|j| {
+            let row: String = (0..w).map(|i| if off.contains(&[i, j]) { '·' } else { '■' }).collect();
+            format!("      {row}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// A bin's file name without extension: "bin-2x1x3", or "bin-2x1x3-r9-b26" when it extends

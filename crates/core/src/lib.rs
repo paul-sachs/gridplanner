@@ -9,6 +9,7 @@ mod inside;
 mod layout;
 mod plan;
 mod session;
+mod shape;
 
 pub use drawer::{Drawer, Pad, Pins, Printer, Units};
 pub use editor::Editor;
@@ -20,6 +21,7 @@ pub use inside::{
 pub use layout::{EXT_MIN, Edge, GridLayout, Piece, PlateLayout};
 pub use plan::{Bin, Issue, Plan, Span, fmt_mm};
 pub use session::{SESSION_VERSION, Session, View, session_from_json, session_to_json};
+pub use shape::{Footprint, ShapeError, check as check_shape, kind as shape_kind, rotate_cw};
 
 /// Grid pitch in mm.
 pub const PITCH: f64 = 42.0;
