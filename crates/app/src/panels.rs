@@ -29,9 +29,8 @@ fn green() -> Color {
 }
 
 fn swatch(i: u8) -> Color {
-    let [r, g, b] = COLORS[i as usize % COLORS.len()];
-    // The 3D view shades in linear light; show the swatch roughly as it appears there.
-    Color { r: r.powf(1.0 / 2.2) * 0.85, g: g.powf(1.0 / 2.2) * 0.85, b: b.powf(1.0 / 2.2) * 0.85, a: 1.0 }
+    let [r, g, b, a] = COLORS[i as usize % COLORS.len()];
+    Color { r, g, b, a }
 }
 
 pub fn button(t: Theme, key: &str, label: &str, enabled: bool) -> El {

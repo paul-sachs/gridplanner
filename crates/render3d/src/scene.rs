@@ -1,5 +1,8 @@
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use gridplanner_geom::Mesh;
+
+use crate::edges::Edge;
+use crate::style::Stroke;
 
 /// One vertex: position (Y up, mm), normal, and colour. Alpha 0 draws unlit (lines, overlays),
 /// 1 lit; 2 to 5 likewise, fading with the viewport's ghost amount (see `Scene::ghostable`).
@@ -9,6 +12,57 @@ pub struct Vertex {
     pub pos: [f32; 3],
     pub nrm: [f32; 3],
     pub col: [f32; 4],
+}
+
+/// One line of the line-work pass, drawn as a screen-space quad `w` points wide with square
+/// caps. World lines are in drawer space until `Scene::into_world`; screen lines are in the
+/// viewport's points (top-left origin).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Line {
+    pub a: [f32; 3],
+    pub w: f32,
+    pub b: [f32; 3],
+    pub flags: u32,
+    pub na: [f32; 3],
+    pub dash_on: f32,
+    pub nb: [f32; 3],
+    pub dash_off: f32,
+    pub col: [f32; 4],
+}
+
+impl Line {
+    /// `a` and `b` are viewport points (z ignored); drawn over everything.
+    pub const SCREEN: u32 = 1;
+    /// Drawn only where one of the faces either side (normals `na`, `nb`) faces the camera
+    /// and the other faces away.
+    pub const SILHOUETTE: u32 = 2;
+    /// Fades with the viewport's ghost amount.
+    pub const GHOST: u32 = 4;
+    /// Disappears once the ghost fade is halfway.
+    pub const DROP: u32 = 8;
+}
+
+/// A soft-edged horizontal rectangle (contact shadows, marks on the floor), alpha-blended.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Soft {
+    pub pos: [f32; 3],
+    /// 0 drawn normally, 1 fades with the ghost amount, 2 also drops out halfway.
+    pub ghost: f32,
+    /// Where this corner is across the rectangle, -1 to 1 on each axis.
+    pub uv: [f32; 2],
+    /// The fraction of each half-width that fades out.
+    pub feather: [f32; 2],
+    pub col: [f32; 4],
+}
+
+/// What one frame draws: lit and unlit triangles, soft quads and lines.
+#[derive(Clone, Debug, Default)]
+pub struct SceneData {
+    pub tris: Vec<Vertex>,
+    pub soft: Vec<Soft>,
+    pub lines: Vec<Line>,
 }
 
 /// Camera presets.
@@ -103,6 +157,12 @@ impl Camera {
         (a, (b - a).normalize())
     }
 
+    /// Where a world point lands in a `w` × `h` point viewport, if in front of the camera.
+    pub fn project(&self, p: Vec3, w: f32, h: f32) -> Option<Vec2> {
+        let c = self.view_proj(w / h.max(1.0)) * p.extend(1.0);
+        (c.w > 1e-3).then(|| Vec2::new((c.x / c.w + 1.0) * w / 2.0, (1.0 - c.y / c.w) * h / 2.0))
+    }
+
     /// Eases toward `to` by fraction `k`, taking the short way round in yaw.
     pub fn ease(&mut self, to: &Camera, k: f32) -> bool {
         let mut dyaw = (to.yaw - self.yaw) % std::f32::consts::TAU;
@@ -165,13 +225,174 @@ impl FlatMesh {
     }
 }
 
-/// A list of triangles to draw this frame.
+/// Where a scene was when `Scene::mark` was called, to mark what came after as ghostable.
+#[derive(Clone, Copy, Debug)]
+pub struct Mark(usize, usize, usize);
+
+/// Triangles, soft quads and lines to draw, built in drawer space.
 #[derive(Default)]
 pub struct Scene {
     pub verts: Vec<Vertex>,
+    pub soft: Vec<Soft>,
+    pub lines: Vec<Line>,
 }
 
 impl Scene {
+    pub fn mark(&self) -> Mark {
+        Mark(self.verts.len(), self.soft.len(), self.lines.len())
+    }
+
+    /// A world line.
+    pub fn line(&mut self, a: Vec3, b: Vec3, s: Stroke) {
+        self.line_flags(a, b, s, 0);
+    }
+
+    pub fn line_flags(&mut self, a: Vec3, b: Vec3, s: Stroke, flags: u32) {
+        self.lines.push(Line {
+            a: a.into(),
+            w: s.width,
+            b: b.into(),
+            flags,
+            na: [0.0; 3],
+            dash_on: s.dash[0],
+            nb: [0.0; 3],
+            dash_off: s.dash[1],
+            col: s.col,
+        });
+    }
+
+    /// A line in viewport points, drawn over everything.
+    pub fn screen_line(&mut self, a: Vec2, b: Vec2, s: Stroke) {
+        self.line_flags(a.extend(0.0), b.extend(0.0), s, Line::SCREEN);
+    }
+
+    /// A filled rectangle in viewport points (a fat screen line).
+    pub fn screen_rect(&mut self, lo: Vec2, hi: Vec2, col: [f32; 4]) {
+        let h = (hi.y - lo.y).max(0.0);
+        let y = (lo.y + hi.y) / 2.0;
+        self.screen_line(
+            Vec2::new(lo.x + h / 2.0, y),
+            Vec2::new((hi.x - h / 2.0).max(lo.x + h / 2.0), y),
+            Stroke::solid(col, h),
+        );
+    }
+
+    /// The twelve edges of a box.
+    pub fn box_edges(&mut self, lo: Vec3, hi: Vec3, s: Stroke) {
+        let c = |x: bool, y: bool, z: bool| {
+            Vec3::new(if x { hi.x } else { lo.x }, if y { hi.y } else { lo.y }, if z { hi.z } else { lo.z })
+        };
+        for &(p, q) in &[
+            ((false, false, false), (true, false, false)),
+            ((false, true, false), (true, true, false)),
+            ((false, false, true), (true, false, true)),
+            ((false, true, true), (true, true, true)),
+            ((false, false, false), (false, true, false)),
+            ((true, false, false), (true, true, false)),
+            ((false, false, true), (false, true, true)),
+            ((true, false, true), (true, true, true)),
+            ((false, false, false), (false, false, true)),
+            ((true, false, false), (true, false, true)),
+            ((false, true, false), (false, true, true)),
+            ((true, true, false), (true, true, true)),
+        ] {
+            self.line(c(p.0, p.1, p.2), c(q.0, q.1, q.2), s);
+        }
+    }
+
+    /// A mesh's feature edges (see `edges::feature_edges`), placed as `Scene::mesh_scaled`
+    /// places its mesh.
+    pub fn edges(&mut self, edges: &[Edge], at: Vec3, scale: Vec3, s: Stroke) {
+        let n = |n: [f32; 3]| (Vec3::from(n) / scale).normalize_or_zero().into();
+        self.lines.extend(edges.iter().map(|e| Line {
+            a: (at + Vec3::from(e.a) * scale).into(),
+            w: s.width,
+            b: (at + Vec3::from(e.b) * scale).into(),
+            flags: if e.silhouette_only { Line::SILHOUETTE } else { 0 },
+            na: n(e.na),
+            dash_on: s.dash[0],
+            nb: n(e.nb),
+            dash_off: s.dash[1],
+            col: s.col,
+        }));
+    }
+
+    /// Lettering in the scene: `text` centred on `at`, running along `right` with its
+    /// letters standing along `up`, `size` mm tall.
+    pub fn text(&mut self, at: Vec3, right: Vec3, up: Vec3, size: f32, text: &str, s: Stroke) {
+        let w = crate::font::text_width(text) * size;
+        let o = at - right * (w / 2.0) - up * (size / 2.0);
+        crate::font::strokes(text, |p, q| {
+            let p = o + (right * p[0] + up * p[1]) * size;
+            let q = o + (right * q[0] + up * q[1]) * size;
+            self.line(p, q, s);
+        });
+    }
+
+    /// Lettering in viewport points, centred on `at`, `size` points tall.
+    pub fn screen_text(&mut self, at: Vec2, size: f32, text: &str, s: Stroke) {
+        let w = crate::font::text_width(text) * size;
+        let o = at + Vec2::new(-w / 2.0, size / 2.0);
+        crate::font::strokes(text, |p, q| {
+            let p = o + Vec2::new(p[0], -p[1]) * size;
+            let q = o + Vec2::new(q[0], -q[1]) * size;
+            self.screen_line(p, q, s);
+        });
+    }
+
+    /// Lettering in viewport points centred on `at`, running along `dir` (turned so it never
+    /// reads upside down), `size` points tall.
+    pub fn screen_text_along(&mut self, at: Vec2, dir: Vec2, size: f32, text: &str, s: Stroke) {
+        let mut r = dir.normalize_or(Vec2::X);
+        if r.x < -1e-3 || (r.x.abs() <= 1e-3 && r.y > 0.0) {
+            r = -r;
+        }
+        // Screen y runs down: the letters' up is the right direction turned a quarter anticlockwise
+        // on screen.
+        let up = Vec2::new(r.y, -r.x);
+        let w = crate::font::text_width(text) * size;
+        let o = at - r * (w / 2.0) - up * (size / 2.0);
+        crate::font::strokes(text, |p, q| {
+            let p = o + (r * p[0] + up * p[1]) * size;
+            let q = o + (r * q[0] + up * q[1]) * size;
+            self.screen_line(p, q, s);
+        });
+    }
+
+    /// A dimension line from `a` to `b`, drawn `off` mm out along `out` (a unit vector) with
+    /// extension lines and ticks. Returns where its label goes (`gap` mm further out) and its
+    /// direction, for `Scene::screen_text_along` once projected.
+    pub fn dimension(&mut self, a: Vec3, b: Vec3, out: Vec3, off: f32, gap: f32, s: Stroke) -> (Vec3, Vec3) {
+        let (a2, b2) = (a + out * off, b + out * off);
+        self.line(a + out * 2.0, a2 + out * 3.0, s.with_width(s.width * 0.8));
+        self.line(b + out * 2.0, b2 + out * 3.0, s.with_width(s.width * 0.8));
+        self.line(a2, b2, s);
+        let along = (b2 - a2).normalize_or_zero();
+        let tick = (along + out).normalize_or_zero() * 2.2;
+        for p in [a2, b2] {
+            self.line(p - tick, p + tick, s);
+        }
+        ((a2 + b2) / 2.0 + out * gap, along)
+    }
+
+    /// A soft-edged horizontal rectangle at height `y`, fading out over `spread` mm past
+    /// `lo`..`hi` (x, z).
+    pub fn soft_rect(&mut self, lo: Vec2, hi: Vec2, y: f32, spread: f32, col: [f32; 4]) {
+        let (lo, hi) = (lo - Vec2::splat(spread), hi + Vec2::splat(spread));
+        let half = ((hi - lo) / 2.0).max(Vec2::splat(1e-3));
+        let feather = [(spread * 2.0 / half.x).min(1.0), (spread * 2.0 / half.y).min(1.0)];
+        let corner = |u: f32, v: f32| Soft {
+            pos: [if u < 0.0 { lo.x } else { hi.x }, y, if v < 0.0 { lo.y } else { hi.y }],
+            ghost: 0.0,
+            uv: [u, v],
+            feather,
+            col,
+        };
+        for (u, v) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            self.soft.push(corner(u, v));
+        }
+    }
+
     pub fn quad(&mut self, p: [Vec3; 4], n: Vec3, col: [f32; 4]) {
         for i in [0, 1, 2, 0, 2, 3] {
             self.verts.push(Vertex { pos: p[i].into(), nrm: n.into(), col });
@@ -214,22 +435,50 @@ impl Scene {
     /// Mirrors everything built so far across z = 0: scenes are built in drawer space (x right,
     /// y up, z = depth away from the front), which the camera sees as world z = -depth so the
     /// drawer's front faces the viewer.
-    pub fn into_world(mut self) -> Vec<Vertex> {
+    pub fn into_world(mut self) -> SceneData {
         for v in &mut self.verts {
             v.pos[2] = -v.pos[2];
             v.nrm[2] = -v.nrm[2];
         }
-        self.verts
+        for v in &mut self.soft {
+            v.pos[2] = -v.pos[2];
+        }
+        for l in &mut self.lines {
+            if l.flags & Line::SCREEN == 0 {
+                l.a[2] = -l.a[2];
+                l.b[2] = -l.b[2];
+                l.na[2] = -l.na[2];
+                l.nb[2] = -l.nb[2];
+            }
+        }
+        SceneData { tris: self.verts, soft: self.soft, lines: self.lines }
     }
 
-    /// Marks everything added since vertex `from` as fading with the viewport's ghost amount;
-    /// with `drop`, it disappears once the fade is halfway, so it can't hide what's in focus.
-    pub fn ghostable(&mut self, from: usize, drop: bool) {
-        for v in &mut self.verts[from..] {
+    /// Marks everything added since `from` as fading with the viewport's ghost amount; with
+    /// `drop`, it disappears once the fade is halfway, so it can't hide what's in focus.
+    pub fn ghostable(&mut self, from: Mark, drop: bool) {
+        for v in &mut self.verts[from.0..] {
             if v.col[3] < 1.5 {
                 v.col[3] += if drop { 4.0 } else { 2.0 };
             }
         }
+        for v in &mut self.soft[from.1..] {
+            v.ghost = v.ghost.max(if drop { 2.0 } else { 1.0 });
+        }
+        for l in &mut self.lines[from.2..] {
+            if l.flags & Line::SCREEN == 0 {
+                l.flags |= Line::GHOST | if drop { Line::DROP } else { 0 };
+            }
+        }
+    }
+
+    /// A mesh with each triangle coloured by its normal (unlit), as a drafting fill.
+    pub fn mesh_by_normal(&mut self, m: &FlatMesh, at: Vec3, col: impl Fn(Vec3) -> [f32; 4]) {
+        self.verts.extend(m.0.iter().map(|&(p, n)| Vertex {
+            pos: [p[0] + at.x, p[1] + at.y, p[2] + at.z],
+            nrm: n,
+            col: col(Vec3::from(n).normalize_or_zero()),
+        }));
     }
 
     /// A mesh stretched by `scale` (per axis) about its origin, which lands at `at`: a bin
