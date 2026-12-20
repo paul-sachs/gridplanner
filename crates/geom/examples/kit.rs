@@ -1,7 +1,7 @@
 //! Writes the kit for a plan file (or a sample drawer) as a zip and loose STLs.
 //! `cargo run --release -p gridplanner-geom --example kit -- [plan.json] [out-dir]`
 
-use gridplanner_core::{Drawer, Pad, Plan, Printer, from_json};
+use gridplanner_core::{Axis, Divider, DividerGrid, Drawer, Pad, Plan, Printer, from_json};
 
 fn main() {
     let mut args = std::env::args().skip(1).peekable();
@@ -19,7 +19,22 @@ fn main() {
             p.add(0, 0, 2, 1, 3, 0);
             p.add(2, 0, 1, 1, 3, 1);
             p.add(0, 0, 3, 1, 2, 2);
-            p.add(5, 3, 2, 2, 6, 3);
+            let tall = p.add(5, 3, 2, 2, 6, 3);
+            let screws = p.add(8, 0, 1, 1, 3, 4);
+            let line = |axis, at, from, to| Divider { axis, at, from, to };
+            p.edit_inside(tall, |i, s| {
+                i.label = true;
+                i.scoop = true;
+                i.add(s, line(Axis::X, 42.0, 0.0, 84.0)).unwrap();
+                i.add(s, line(Axis::Y, 31.5, 0.0, 42.0)).unwrap();
+                i.add(s, line(Axis::Y, 63.0, 42.0, 84.0)).unwrap();
+            });
+            p.edit_inside(screws, |i, s| {
+                i.grid = DividerGrid::Quarter;
+                i.add(s, line(Axis::X, 21.0, 0.0, 42.0)).unwrap();
+                i.add(s, line(Axis::Y, 21.0, 0.0, 42.0)).unwrap();
+                i.scoop = true;
+            });
             p
         }
     };

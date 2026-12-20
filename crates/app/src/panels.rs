@@ -2,7 +2,9 @@
 
 use std::io::{Read, Write};
 
-use gridplanner_core::{Issue, PITCH, Pad, Plan, PlateLayout, Printer, UNIT, Units, from_json, to_json};
+use gridplanner_core::{
+    Bin, DividerGrid, Issue, PITCH, Pad, Plan, PlateLayout, Printer, UNIT, Units, from_json, to_json,
+};
 use gridplanner_render3d::Preset;
 use rune::tok::{self, Theme, radius, type_};
 use rune::{
@@ -96,7 +98,8 @@ fn field(s: &State, t: Theme, f: Field, label: &str) -> El {
         .child(text(f.units(s.plan().drawer.units).suffix()).font(type_::LABEL).color(t.text_secondary).w(20.0))
 }
 
-pub fn toolbar(s: &State) -> El {
+/// The top bar; \`inset\` is the room the macOS window buttons need at its left (0 elsewhere).
+pub fn toolbar(s: &State, inset: f32) -> El {
     let t = tok::theme(true);
     let ed = &s.ed;
     let status = s.status.clone().unwrap_or_default();
@@ -104,10 +107,12 @@ pub fn toolbar(s: &State) -> El {
         .key("toolbar")
         .w_full()
         .h(48.0)
-        .px(14.0)
+        .pl(if inset > 0.0 { inset + 14.0 } else { 14.0 })
+        .pr(14.0)
         .gap(8.0)
         .center_y()
         .fill(t.card)
+        .window_drag()
         .child(text("GridPlanner").font(type_::TITLE).color(t.text).mr(10.0))
         .child(button(t, "undo", "Undo", ed.can_undo()).help("Undo (⌘Z)").on_press(|s: &mut State| s.undo()))
         .child(button(t, "redo", "Redo", ed.can_redo()).help("Redo (⇧⌘Z)").on_press(|s: &mut State| s.redo()))
@@ -365,6 +370,7 @@ pub fn right(s: &State) -> El {
             for (k, i) in mine.iter().enumerate() {
                 inspector = inspector.child(text(i.message(plan)).key(format!("issue-{k}")).font(type_::LABEL).color(red()).wrap());
             }
+            inspector = inspector.child(inside(s, t, b));
             inspector = inspector.child(
                 button(t, "delete", "Delete bin", true).border(1.0, red()).help("Delete (⌫)").on_press(|s: &mut State| s.delete_selected()),
             );
@@ -430,6 +436,79 @@ pub fn right(s: &State) -> El {
             .grow(1.0)
             .min_h(0.0),
     )
+}
+
+/// The selected bin's insides: label tab, scoop, and divider drawing.
+fn inside(s: &State, t: Theme, b: &Bin) -> El {
+    let mut c = col()
+        .key("inside")
+        .w_full()
+        .gap(8.0)
+        .mt(6.0)
+        .child(text("INSIDE").key("inside-title").font(type_::SECTION).color(t.text_secondary));
+    if !b.has_room_inside() {
+        let mut msg = "Dividers, a label tab and a scoop need a bin 2u or taller.".to_string();
+        if !b.inside.is_plain() {
+            msg.push_str(" This bin keeps its settings, but is built plain until it's taller.");
+        }
+        return c.child(note(t, &msg));
+    }
+    let i = &b.inside;
+    c = c.child(
+        row()
+            .key("features")
+            .gap(6.0)
+            .child(
+                chip(t, "label-tab", "Label tab", i.label)
+                    .help("A Gridfinity-style tab along the back wall")
+                    .on_press(|s: &mut State| s.edit_inside(|i, _| i.label = !i.label)),
+            )
+            .child(
+                chip(t, "scoop", "Scoop", i.scoop)
+                    .help("A finger scoop along the front wall")
+                    .on_press(|s: &mut State| s.edit_inside(|i, _| i.scoop = !i.scoop)),
+            ),
+    );
+    let mut grid =
+        row().key("divider-grid").gap(6.0).center_y().child(text("Snap").font(type_::BODY).color(t.text).w(44.0));
+    for g in DividerGrid::ALL {
+        grid = grid.child(
+            chip(t, &format!("grid-{}", g.step()), g.name(), i.grid == g)
+                .on_press(move |s: &mut State| s.edit_inside(|i, _| i.grid = g)),
+        );
+    }
+    let editing = s.editing == Some(b.id);
+    let id = b.id;
+    let n = i.dividers.len() as i32;
+    let draw = if editing {
+        button(t, "dividers-done", "Done", true)
+            .fill(tok::accent(0, true))
+            .help("Back to the drawer (Esc)")
+            .on_press(|s: &mut State| s.stop_editing())
+    } else {
+        button(t, "dividers-edit", "Draw dividers", true)
+            .help("Look into the bin from above and draw walls")
+            .on_press(move |s: &mut State| s.edit_dividers(id))
+    };
+    c = c.child(grid).child(
+        row()
+            .key("divider-actions")
+            .gap(6.0)
+            .center_y()
+            .child(draw)
+            .child(
+                button(t, "dividers-clear", "Clear", n > 0)
+                    .on_press(|s: &mut State| s.edit_inside(|i, _| i.dividers.clear())),
+            )
+            .child(text(plural(n, "divider")).font(type_::LABEL).color(t.text_secondary)),
+    );
+    if editing {
+        c = c.child(note(
+            t,
+            "Drag across the bin to draw a wall; it snaps to the grid and runs to a wall when it ends near one. Drag a wall to move it; click it, or drag it off the bin, to delete it.",
+        ));
+    }
+    c
 }
 
 fn options(title: &str, name: &str, kind: &str, ext: &str) -> FileDialogOptions {

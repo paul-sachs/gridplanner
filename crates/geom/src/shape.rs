@@ -87,6 +87,16 @@ pub(crate) fn cuboid(x0: f64, y0: f64, x1: f64, y1: f64, z0: f64, z1: f64) -> Me
     prism(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]], z0, z1)
 }
 
+/// Turns a closed mesh's triangles outward if they wind inward.
+pub(crate) fn orient(mut m: Mesh) -> Mesh {
+    if crate::check(&m).volume_mm3 < 0.0 {
+        for t in &mut m.tri {
+            t.swap(1, 2);
+        }
+    }
+    m
+}
+
 pub(crate) fn solid(m: &Mesh) -> Manifold {
     let pos: Vec<f64> = m.pos.iter().flatten().copied().collect();
     let idx: Vec<usize> = m.tri.iter().flatten().copied().collect();

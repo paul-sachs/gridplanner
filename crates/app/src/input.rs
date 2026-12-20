@@ -4,7 +4,7 @@ use gridplanner_core::{BIN_REST_Z, PITCH};
 use gridplanner_render3d::{MAX_PITCH, MIN_PITCH, Vec3, ray_plane_y};
 use rune::{Drag, El, MagnifyEvent, Phase, PointerButton, Tx, WheelEvent};
 
-use crate::{Gesture, SLOT, State, pick};
+use crate::{DIVIDER_GRAB, Gesture, SLOT, State, bin_point, pick};
 
 /// The cell whose footprint (w × d) centres nearest a world point.
 fn cell_at(s: &State, p: Vec3, w: i32, d: i32) -> (i32, i32) {
@@ -17,8 +17,11 @@ fn cell_at(s: &State, p: Vec3, w: i32, d: i32) -> (i32, i32) {
 fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
     s.bump();
     match d.phase {
+        Phase::Down if divider_down(s, d, tx) => {}
         Phase::Down => {
-            let hit = if tx.button() == PointerButton::Primary { pick(s, d.x, d.y, d.w, d.h, None) } else { None };
+            let primary = tx.button() == PointerButton::Primary;
+            // While drawing dividers, drags off the bin only orbit.
+            let hit = if primary && s.editing.is_none() { pick(s, d.x, d.y, d.w, d.h, None) } else { None };
             s.gesture = match hit {
                 Some((id, p)) => {
                     let b = s.plan().bin(id).cloned().unwrap();
@@ -50,21 +53,100 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                     }
                 }
             }
+            Gesture::DividerDraw { id, a, .. } => {
+                if let Some(b) = s.plan().bin(id).cloned()
+                    && let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h)
+                {
+                    s.gesture = Gesture::DividerDraw { id, a, b: p };
+                }
+            }
+            Gesture::DividerMove { id, index, at, moved, .. } => {
+                let Some(b) = s.plan().bin(id).cloned() else { return };
+                let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return };
+                let Some(div) = b.inside.dividers.get(index).copied() else { return };
+                let span = b.span();
+                let snapped = b.inside.snap(span, p);
+                let (k, across) = match div.axis {
+                    gridplanner_core::Axis::X => (1, span[1]),
+                    gridplanner_core::Axis::Y => (0, span[0]),
+                };
+                let off = p[0] < -4.0 || p[1] < -4.0 || p[0] > span[0] + 4.0 || p[1] > span[1] + 4.0;
+                let to = snapped[k].clamp(gridplanner_core::DIVIDER_MARGIN, across - gridplanner_core::DIVIDER_MARGIN);
+                let moved = moved || d.dx.abs() + d.dy.abs() > 3.0;
+                s.gesture = Gesture::DividerMove { id, index, at: if moved { to } else { at }, moved, off };
+            }
             _ => {}
         },
         Phase::Up => {
             match s.gesture {
+                Gesture::DividerDraw { id, a, b } if !d.cancelled => {
+                    let mut result = Ok(());
+                    let mut drawn = false;
+                    s.ed.edit(|p| {
+                        p.edit_inside(id, |inside, span| {
+                            let div = inside.stroke(span, a, b);
+                            if div.to - div.from >= 1.0 && inside.snap(span, a) != inside.snap(span, b) {
+                                drawn = true;
+                                result = inside.add(span, div);
+                            }
+                        });
+                    });
+                    s.status = match result {
+                        Err(e) if drawn => Some(e.message().to_string()),
+                        _ => None,
+                    };
+                }
+                Gesture::DividerMove { id, index, at, moved, off } if !d.cancelled => {
+                    let mut result = Ok(());
+                    s.ed.edit(|p| {
+                        p.edit_inside(id, |inside, span| {
+                            if !moved || off {
+                                inside.remove(index);
+                            } else {
+                                result = inside.move_to(span, index, at);
+                            }
+                        });
+                    });
+                    s.status = result.err().map(|e| e.message().to_string());
+                }
                 Gesture::Move { .. } => {
                     s.held = None;
                     s.ed.plan.settle(None);
                     s.ed.end();
                 }
-                Gesture::Orbit { moved: false, .. } if !d.cancelled => s.selected = None,
+                Gesture::Orbit { moved: false, .. } if !d.cancelled => {
+                    if s.editing.is_some() {
+                        s.stop_editing();
+                    }
+                    s.selected = None;
+                }
                 _ => {}
             }
             s.gesture = Gesture::Idle;
         }
     }
+}
+
+/// A press while drawing dividers: on a divider it grabs it (drag to move, click or drag off the
+/// bin to delete), elsewhere on the bin it starts a new one. Returns false when the press is off
+/// the bin, so it orbits instead.
+fn divider_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
+    if tx.button() != PointerButton::Primary {
+        return false;
+    }
+    let Some(b) = s.editing.and_then(|id| s.plan().bin(id)).cloned() else { return false };
+    let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return false };
+    let span = b.span();
+    if p[0] < -2.0 || p[1] < -2.0 || p[0] > span[0] + 2.0 || p[1] > span[1] + 2.0 {
+        return false;
+    }
+    s.gesture = match b.inside.near(p, DIVIDER_GRAB) {
+        Some(index) => {
+            Gesture::DividerMove { id: b.id, index, at: b.inside.dividers[index].at, moved: false, off: false }
+        }
+        None => Gesture::DividerDraw { id: b.id, a: p, b: p },
+    };
+    true
 }
 
 /// The 3D viewport: drag a bin to move it, drag empty space (or right-drag) to orbit, scroll or

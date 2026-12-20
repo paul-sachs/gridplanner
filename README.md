@@ -2,7 +2,7 @@
 
 Plan a whole [Gridfinity](https://gridfinity.xyz) drawer in 3D: enter the drawer's inner size and your printer, drag bins in, stack them with mixed heights, and export a printable kit — a baseplate split for your bed plus every bin.
 
-Status: early development (slice 1: drawer in, printable kit out).
+Status: early development (slice 2: dividers, label tabs and scoops).
 
 ## What works
 
@@ -13,7 +13,14 @@ Status: early development (slice 1: drawer in, printable kit out).
   whatever is under them, mixed heights included. Select a bin to change its size or delete it.
 - Checks: a stacked bin is supported only when every cell under it has the same top height; stacks
   taller than the drawer minus headroom turn red, with a message saying how to fix it.
-- Undo / redo (⌘Z / ⇧⌘Z), save and open plans (versioned JSON).
+- Inside a bin: a label tab along the back wall, a finger scoop along the front wall, and divider
+  walls on a grid finer than a cell (½ cell, ¼ cell or 1 mm). "Draw dividers" looks straight down
+  into the bin: drag across it to draw a wall (it runs to the outer wall when it ends within 5 mm of
+  one), drag a wall to move it, click it or drag it off the bin to delete it. Walls keep 5 mm from
+  the outer walls and 4 mm from parallel walls they overlap. Dividers and the tab stop 1 mm below
+  the stacking lip, so bins still stack; bins under 2u are built plain.
+- Undo / redo (⌘Z / ⇧⌘Z), save and open plans (versioned JSON; format 2 adds bin insides, and
+  format 1 plans still open).
 - Export kit: a zip of STLs for every baseplate piece and every bin size, a pin-fit test, plus `parts-list.txt` with the pin count.
 
 ## The baseplate
@@ -42,8 +49,10 @@ pieces against it.
 If the drawer already has a baseplate, choose "I already have one": bins are still laid out on the
 same grid and padding, and the kit is bins only.
 
-Bins are plain gridfinity-rebuilt-style boxes: 41.5 mm per cell, 7 mm units, standard feet and a
-4.4 mm stacking lip.
+Bins are gridfinity-rebuilt-style boxes: 41.5 mm per cell, 7 mm units, standard feet and a
+4.4 mm stacking lip. Dividers are 1.2 mm walls; the label tab reaches 14 mm out from the back wall
+with a 45° underside (prints without supports); the scoop is a fillet of up to 12 mm radius. The
+kit names bins by their insides, e.g. `bin-2x2x6-3div-tab-scoop.stl`.
 
 ## Layout
 

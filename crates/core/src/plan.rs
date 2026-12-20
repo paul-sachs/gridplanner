@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{BIN_REST_Z, Drawer, GridLayout, LIP, UNIT};
+use crate::{BIN_REST_Z, Drawer, GridLayout, INSIDE_MIN_UNITS, Inside, LIP, PITCH, UNIT};
 
-/// A plain rectangular bin sitting in the drawer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A rectangular bin sitting in the drawer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bin {
     pub id: u32,
     /// Grid cell of the bin's front-left corner.
@@ -19,6 +19,9 @@ pub struct Bin {
     /// Index into the app's colour palette.
     #[serde(default)]
     pub color: u8,
+    /// Dividers, label tab and scoop (plan format 2; absent in older plans).
+    #[serde(default)]
+    pub inside: Inside,
 }
 
 impl Bin {
@@ -29,6 +32,16 @@ impl Bin {
 
     pub fn overlaps(&self, x: i32, y: i32, w: i32, d: i32) -> bool {
         self.x < x + w && x < self.x + self.w && self.y < y + d && y < self.y + self.d
+    }
+
+    /// The footprint on the grid in mm, the frame divider positions are measured in.
+    pub fn span(&self) -> [f64; 2] {
+        [self.w as f64 * PITCH, self.d as f64 * PITCH]
+    }
+
+    /// Whether the bin is tall enough for its dividers, tab and scoop to be built.
+    pub fn has_room_inside(&self) -> bool {
+        self.h >= INSIDE_MIN_UNITS
     }
 
     pub fn label(&self) -> String {
@@ -198,7 +211,7 @@ impl Plan {
         let (w, d) = (w.clamp(1, g.cols.max(1)), d.clamp(1, g.rows.max(1)));
         let (x, y) = self.clamp(x, y, w, d);
         let z = self.rest_level(x, y, w, d, None);
-        self.bins.push(Bin { id, x, y, w, d, h: h.max(1), z, color });
+        self.bins.push(Bin { id, x, y, w, d, h: h.max(1), z, color, inside: Inside::default() });
         id
     }
 
@@ -229,7 +242,17 @@ impl Plan {
         let (x, y) = self.clamp(self.bins[i].x, self.bins[i].y, w, d);
         let b = &mut self.bins[i];
         (b.x, b.y, b.w, b.d, b.h) = (x, y, w, d, h.max(1));
+        let span = b.span();
+        b.inside.fit(span);
         self.settle(None);
+    }
+
+    /// Edits a bin's insides, given its span; returns what `f` returns, or None for no such bin.
+    pub fn edit_inside<R>(&mut self, id: u32, f: impl FnOnce(&mut Inside, [f64; 2]) -> R) -> Option<R> {
+        let i = self.index(id)?;
+        let b = &mut self.bins[i];
+        let span = b.span();
+        Some(f(&mut b.inside, span))
     }
 
     pub fn remove(&mut self, id: u32) {

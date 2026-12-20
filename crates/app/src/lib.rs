@@ -4,10 +4,12 @@ mod input;
 mod panels;
 mod view3d;
 
-use gridplanner_core::{BIN_REST_Z, Bin, Drawer, Editor, LIP, PITCH, Pad, Plan, Printer, UNIT, Units};
-use gridplanner_render3d::{Camera, Preset, Vec3};
+use gridplanner_core::{
+    Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, LIP, PITCH, Pad, Plan, Printer, UNIT, Units,
+};
+use gridplanner_render3d::{Camera, MAX_PITCH, Preset, Vec3, ray_plane_y};
 use rune::tok;
-use rune::{App, AppSpec, Cx, El, Key, KeyEvent, TextEdit, Tx, col, row};
+use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, TextEdit, Tx, col, row};
 
 pub const SLOT: u32 = 7;
 
@@ -31,10 +33,42 @@ pub const PRESETS: [(i32, i32, u32); 8] =
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gesture {
     Idle,
-    Orbit { yaw: f32, pitch: f32, moved: bool },
-    Move { id: u32, plane_y: f32, grab: [f32; 2], cell: (i32, i32) },
-    New { id: Option<u32>, w: i32, d: i32, h: u32, moved: bool },
+    Orbit {
+        yaw: f32,
+        pitch: f32,
+        moved: bool,
+    },
+    Move {
+        id: u32,
+        plane_y: f32,
+        grab: [f32; 2],
+        cell: (i32, i32),
+    },
+    New {
+        id: Option<u32>,
+        w: i32,
+        d: i32,
+        h: u32,
+        moved: bool,
+    },
+    /// Drawing a divider inside the bin being edited, from `a` to `b` (bin mm).
+    DividerDraw {
+        id: u32,
+        a: [f64; 2],
+        b: [f64; 2],
+    },
+    /// Dragging divider `index` to the line `at`; `off` when the pointer left the bin (deletes).
+    DividerMove {
+        id: u32,
+        index: usize,
+        at: f64,
+        moved: bool,
+        off: bool,
+    },
 }
+
+/// How near (mm) a press must be to a divider to grab it.
+pub const DIVIDER_GRAB: f64 = 3.0;
 
 /// The drawer-setup text fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +181,9 @@ pub struct State {
     pub selected: Option<u32>,
     /// The bin being dragged: drawn lifted, with its landing spot marked.
     pub held: Option<u32>,
+    /// The bin whose dividers are being drawn, seen from above; and the camera to go back to.
+    pub editing: Option<u32>,
+    pub cam_before: Option<Camera>,
     pub fields: [TextEdit; 10],
     pub bad_fields: [bool; 10],
     pub status: Option<String>,
@@ -170,6 +207,8 @@ impl State {
             gesture: Gesture::Idle,
             selected: None,
             held: None,
+            editing: None,
+            cam_before: None,
             fields,
             bad_fields: [false; 10],
             status: None,
@@ -242,6 +281,9 @@ impl State {
         if self.selected.is_some_and(|id| self.ed.plan.bin(id).is_none()) {
             self.selected = None;
         }
+        if self.editing.is_some_and(|id| self.ed.plan.bin(id).is_none_or(|b| !b.has_room_inside())) {
+            self.stop_editing();
+        }
         self.sync_fields();
         self.bump();
     }
@@ -264,6 +306,9 @@ impl State {
 
     pub fn delete_selected(&mut self) {
         if let Some(id) = self.selected.take() {
+            if self.editing == Some(id) {
+                self.stop_editing();
+            }
             self.ed.edit(|p| p.remove(id));
             self.bump();
         }
@@ -278,8 +323,92 @@ impl State {
 
     pub fn camera(&mut self, preset: Preset) {
         self.cam = Camera::framing(preset, drawer_size(&self.ed.plan.drawer));
+        self.cam_before = None;
         self.bump();
     }
+
+    /// Starts drawing dividers in a bin: selects it and looks straight down into it.
+    pub fn edit_dividers(&mut self, id: u32) {
+        let Some(b) = self.ed.plan.bin(id).cloned() else { return };
+        if !b.has_room_inside() {
+            return;
+        }
+        let o = bin_origin(self.plan(), &b);
+        let [w, d] = b.span();
+        if self.editing.is_none() {
+            self.cam_before = Some(self.cam);
+        }
+        self.cam = Camera {
+            yaw: 0.0,
+            pitch: MAX_PITCH,
+            dist: (w.max(d * 1.3) as f32 * 2.6).max(260.0),
+            target: Vec3::new((o[0] + w / 2.0) as f32, inside_plane(self.plan(), &b), -((o[1] + d / 2.0) as f32)),
+        };
+        self.selected = Some(id);
+        self.editing = Some(id);
+        self.bump();
+    }
+
+    /// Leaves divider drawing, going back to the camera from before it.
+    pub fn stop_editing(&mut self) {
+        self.editing = None;
+        if let Some(c) = self.cam_before.take() {
+            self.cam = c;
+        }
+        self.bump();
+    }
+
+    /// Edits the selected bin's insides as one undoable step.
+    pub fn edit_inside(&mut self, f: impl FnOnce(&mut gridplanner_core::Inside, [f64; 2])) {
+        let Some(id) = self.selected else { return };
+        self.ed.edit(|p| {
+            p.edit_inside(id, f);
+        });
+        self.bump();
+    }
+}
+
+/// Drawer coordinates of a bin's front-left grid corner, the origin its dividers are measured from.
+pub fn bin_origin(plan: &Plan, b: &Bin) -> [f64; 2] {
+    plan.grid().cell_origin(b.x, b.y)
+}
+
+/// The height above the drawer floor of a bin's divider tops, where divider drawing happens.
+pub fn inside_plane(_plan: &Plan, b: &Bin) -> f32 {
+    (BIN_REST_Z + b.z as f64 * UNIT + gridplanner_geom::inside_top(b.h)) as f32
+}
+
+/// Where a viewport point lands on a bin's divider-top plane, in the bin's mm.
+pub fn bin_point(s: &State, b: &Bin, x: f32, y: f32, w: f32, h: f32) -> Option<[f64; 2]> {
+    let (o, d) = ray(s, x, y, w, h);
+    let p = ray_plane_y(o, d, inside_plane(s.plan(), b))?;
+    let org = bin_origin(s.plan(), b);
+    Some([p.x as f64 - org[0], p.z as f64 - org[1]])
+}
+
+/// The dividers a bin shows right now: its own, with a divider being dragged moved (or gone).
+/// Also returns the divider being drawn or dragged, to highlight.
+pub fn shown_dividers(s: &State, b: &Bin) -> (gridplanner_core::Inside, Option<Divider>) {
+    let mut inside = b.inside.clone();
+    let live = match s.gesture {
+        Gesture::DividerDraw { id, a, b: to } if id == b.id => {
+            let d = inside.stroke(b.span(), a, to);
+            (d.to - d.from >= 1.0).then_some(d)
+        }
+        Gesture::DividerMove { id, index, at, off, moved: true } if id == b.id && index < inside.dividers.len() => {
+            let d = inside.dividers.remove(index);
+            (!off).then_some(Divider { at, ..d })
+        }
+        _ => None,
+    };
+    (inside, live)
+}
+
+/// The grid line positions (mm) shown across one axis of a bin while drawing dividers.
+pub fn grid_lines(grid: DividerGrid, span: f64) -> Vec<f64> {
+    let step = if grid == DividerGrid::Mm { PITCH / 8.0 } else { grid.step() };
+    let n = (span / step).round() as i32;
+    (1..n).map(|i| i as f64 * step).collect()
 }
 
 /// The drawer's inside as a world-space box size (x, height, depth).
@@ -358,8 +487,24 @@ pub fn sample_plan() -> Plan {
     p.add(0, 0, 3, 1, 2, 2);
     p.add(4, 0, 1, 2, 4, 3);
     p.add(6, 4, 2, 2, 6, 4);
-    p.add(0, 3, 2, 2, 3, 5);
+    let quad = p.add(0, 3, 2, 2, 3, 5);
     p.add(2, 3, 1, 1, 6, 6);
+    let line = |axis, at, from, to| Divider { axis, at, from, to };
+    // A 2 × 2 with a label tab and six compartments; a tall 1 × 2 with a scoop, a tab and a shelf
+    // split; the 2 × 2 × 6 with a scoop.
+    p.edit_inside(quad, |i, s| {
+        i.label = true;
+        let _ = i.add(s, line(Axis::Y, 42.0, 0.0, 84.0));
+        let _ = i.add(s, line(Axis::X, 42.0, 0.0, 84.0));
+        let _ = i.add(s, line(Axis::Y, 21.0, 0.0, 42.0));
+        let _ = i.add(s, line(Axis::Y, 63.0, 0.0, 42.0));
+    });
+    p.edit_inside(4, |i, s| {
+        i.label = true;
+        i.scoop = true;
+        let _ = i.add(s, line(Axis::X, 42.0, 0.0, 42.0));
+    });
+    p.edit_inside(5, |i, _| i.scoop = true);
     p
 }
 
@@ -388,6 +533,27 @@ fn scene_empty(s: &mut State) {
     *s = State::new(Plan::new(Drawer { width: 520.0, depth: 400.0, height: 60.0, ..Drawer::default() }));
 }
 
+fn scene_dividers(s: &mut State) {
+    s.edit_dividers(6);
+}
+
+fn scene_inside(s: &mut State) {
+    s.selected = Some(6);
+    s.cam = Camera { yaw: 0.35, pitch: 0.95, dist: 420.0, target: Vec3::new(110.0, 15.0, -150.0) };
+}
+
+fn scene_padding(s: &mut State) {
+    // The back-right corner, where Paul's 9 mm right padding is open at the wall and the 26 mm
+    // back padding has a rim.
+    let d = s.plan().drawer;
+    s.cam = Camera {
+        yaw: -0.6,
+        pitch: 0.75,
+        dist: 190.0,
+        target: Vec3::new(d.width as f32 - 30.0, 0.0, -(d.depth as f32 - 30.0)),
+    };
+}
+
 fn scene_inches(s: &mut State) {
     s.set_drawer(|d| d.units = Units::Inch);
 }
@@ -413,6 +579,10 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             s.delete_selected();
             true
         }
+        Key::Escape if s.editing.is_some() => {
+            s.stop_editing();
+            true
+        }
         Key::Escape if s.selected.is_some() => {
             s.selected = None;
             s.bump();
@@ -432,7 +602,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(panels::left(s, viewport_rect))
         .child(input::viewport(s))
         .child(panels::right(s));
-    col().w_full().h_full().fill(t.bg).child(panels::toolbar(s)).child(body)
+    col().w_full().h_full().fill(t.bg).child(panels::toolbar(s, cx.titlebar_inset())).child(body)
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
@@ -446,8 +616,14 @@ pub fn start() {
             ("side", scene_side),
             ("empty", scene_empty),
             ("inches", scene_inches),
+            ("dividers", scene_dividers),
+            ("inside", scene_inside),
+            ("padding", scene_padding),
         ],
         ..AppSpec::new("GridPlanner", (1280.0, 800.0), State::default, view)
     };
-    App::new(spec).on_key_capture(on_key).compositor(view3d::View3d::default()).run();
+    // macOS: the window buttons sit in the toolbar, centred on its 48 pt height; the toolbar
+    // leaves room for them and drags the window.
+    let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 17.0)), drag_regions: true };
+    App::new(spec).chrome(chrome).on_key_capture(on_key).compositor(view3d::View3d::default()).run();
 }

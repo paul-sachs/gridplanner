@@ -3,11 +3,13 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use gridplanner_core::{BASEPLATE_H, Drawer, Edge, PITCH, Plan, PlateLayout};
+use gridplanner_core::{
+    Axis, BASEPLATE_H, Bin, DIVIDER_MARGIN, Divider, Drawer, Edge, Inside, PITCH, Plan, PlateLayout,
+};
 use gridplanner_render3d::{Camera, FlatMesh, Scene, Vec3, Vertex, Viewport3d};
 use rune::compose::{Compositor, Frame};
 
-use crate::{COLORS, SLOT, State, bin_box};
+use crate::{COLORS, SLOT, State, bin_box, bin_origin, grid_lines, inside_plane, shown_dividers};
 
 fn drawer_key(d: &Drawer) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -21,7 +23,9 @@ fn drawer_key(d: &Drawer) -> u64 {
 #[derive(Default)]
 pub struct View3d {
     viewport: Viewport3d,
-    bins: HashMap<(i32, i32, u32), FlatMesh>,
+    /// Bin meshes by size and (for bins with room) label tab and scoop; dividers are drawn as
+    /// boxes on top so drawing them stays live.
+    bins: HashMap<(i32, i32, u32, bool, bool), FlatMesh>,
     /// Where each bin is drawn, easing toward where the plan puts it.
     shown: HashMap<u32, Vec3>,
     cam: Option<Camera>,
@@ -70,33 +74,10 @@ fn fixed(plan: &Plan) -> Vec<Vertex> {
     let top = BASEPLATE_H as f32;
     for p in &layout.pieces {
         let shade = if (p.index[0] + p.index[1]) % 2 == 0 { [0.60, 0.62, 0.66, 1.0] } else { [0.44, 0.50, 0.60, 1.0] };
-        let gap = 0.4;
-        let [x0, y0, x1, y1] = p.rect.map(|v| v as f32);
-        let (x0, y0, x1, y1) = (x0 + gap, y0 + gap, x1 - gap, y1 - gap);
-        // Outer faces.
-        sc.quad(
-            [Vec3::new(x0, 0.0, y0), Vec3::new(x1, 0.0, y0), Vec3::new(x1, top, y0), Vec3::new(x0, top, y0)],
-            -Vec3::Z,
-            shade,
-        );
-        sc.quad(
-            [Vec3::new(x0, 0.0, y1), Vec3::new(x0, top, y1), Vec3::new(x1, top, y1), Vec3::new(x1, 0.0, y1)],
-            Vec3::Z,
-            shade,
-        );
-        sc.quad(
-            [Vec3::new(x0, 0.0, y0), Vec3::new(x0, top, y0), Vec3::new(x0, top, y1), Vec3::new(x0, 0.0, y1)],
-            -Vec3::X,
-            shade,
-        );
-        sc.quad(
-            [Vec3::new(x1, 0.0, y0), Vec3::new(x1, 0.0, y1), Vec3::new(x1, top, y1), Vec3::new(x1, top, y0)],
-            Vec3::X,
-            shade,
-        );
-        for o in gridplanner_geom::openings(&g, p) {
-            sc.mesh(&FlatMesh::new(&gridplanner_geom::pocket_walls(&o)), Vec3::ZERO, shade);
-        }
+        let preview = gridplanner_geom::piece_preview(&g, p, &layout.label(p));
+        sc.mesh(&FlatMesh::new(&preview.frame), Vec3::ZERO, shade);
+        // The label plate a little lighter, so its cut-through digits read against the floor.
+        sc.mesh(&FlatMesh::new(&preview.label), Vec3::new(0.0, 0.02, 0.0), [0.86, 0.87, 0.90, 1.0]);
         // Seams: dark lines along sides shared with another piece.
         let seam = [0.10, 0.16, 0.30, 0.0];
         let [rx0, ry0, rx1, ry1] = p.rect.map(|v| v as f32);
@@ -110,6 +91,42 @@ fn fixed(plan: &Plan) -> Vec<Vertex> {
     sc.into_world()
 }
 
+/// A bin's dividers as boxes, with the bin drawn at \`at\` (its footprint's centre, at its bottom).
+fn dividers(sc: &mut Scene, b: &Bin, inside: &Inside, at: Vec3, col: [f32; 4]) {
+    for [x0, y0, z0, x1, y1, z1] in gridplanner_geom::divider_boxes(b.w as u32, b.d as u32, b.h, inside) {
+        let lo = at + Vec3::new(x0 as f32, z0 as f32, y0 as f32);
+        let hi = at + Vec3::new(x1 as f32, z1 as f32, y1 as f32);
+        sc.cuboid(lo, hi, col);
+    }
+}
+
+/// The snap grid over a bin whose dividers are being drawn: cell lines brighter, sub-cell lines
+/// faint, and the margin by the walls left bare.
+fn edit_grid(sc: &mut Scene, plan: &Plan, b: &Bin) {
+    let o = bin_origin(plan, b);
+    let y = inside_plane(plan, b) + 0.25;
+    let [w, d] = b.span();
+    let line = |sc: &mut Scene, axis: Axis, at: f64, len: f64, col: [f32; 4], t: f32| {
+        let d = Divider { axis, at, from: 0.0, to: len };
+        let [p, q] = d.ends();
+        let (p, q) = (
+            Vec3::new((o[0] + p[0]) as f32, y, (o[1] + p[1]) as f32),
+            Vec3::new((o[0] + q[0]) as f32, y, (o[1] + q[1]) as f32),
+        );
+        sc.cuboid(p.min(q) - Vec3::new(t, 0.05, t), p.max(q) + Vec3::new(t, 0.05, t), col);
+    };
+    for (axis, across, len) in [(Axis::X, d, w), (Axis::Y, w, d)] {
+        for at in grid_lines(b.inside.grid, across) {
+            if at < DIVIDER_MARGIN || at > across - DIVIDER_MARGIN {
+                continue;
+            }
+            let cell = (at / PITCH - (at / PITCH).round()).abs() < 1e-9;
+            let col = if cell { [0.55, 0.85, 1.0, 0.0] } else { [0.30, 0.50, 0.62, 0.0] };
+            line(sc, axis, at, len, col, if cell { 0.3 } else { 0.18 });
+        }
+    }
+}
+
 impl View3d {
     fn live(&mut self, s: &State, dt: f32) -> Vec<Vertex> {
         let plan = s.plan();
@@ -118,7 +135,17 @@ impl View3d {
         let mut sc = Scene::default();
         let k = 1.0 - (-dt * 20.0).exp();
         self.shown.retain(|id, _| plan.bin(*id).is_some());
+        let editing = s.editing.and_then(|id| plan.bin(id));
         for b in &plan.bins {
+            if let Some(e) = editing
+                && b.z >= e.top()
+                && b.overlaps(e.x, e.y, e.w, e.d)
+            {
+                // Bins stacked over the one being edited would hide it from above: outline them.
+                let (lo, hi) = bin_box(plan, b);
+                sc.outline(lo, hi, 0.3, [0.55, 0.58, 0.65, 0.0]);
+                continue;
+            }
             let held = s.held == Some(b.id);
             let selected = s.selected == Some(b.id);
             let (lo, hi) = bin_box(plan, b);
@@ -150,11 +177,25 @@ impl View3d {
                     [0.15, 0.85, 0.95, 0.0],
                 );
             }
-            let mesh = self
-                .bins
-                .entry((b.w, b.d, b.h))
-                .or_insert_with(|| FlatMesh::new(&gridplanner_geom::bin(b.w as u32, b.d as u32, b.h)));
+            let room = b.has_room_inside();
+            let key = (b.w, b.d, b.h, room && b.inside.label, room && b.inside.scoop);
+            let mesh = self.bins.entry(key).or_insert_with(|| {
+                let shell = Inside { label: key.3, scoop: key.4, ..Inside::default() };
+                FlatMesh::new(&gridplanner_geom::bin_with(b.w as u32, b.d as u32, b.h, &shell))
+            });
             sc.mesh(mesh, at, col);
+            let (inside, live) = shown_dividers(s, b);
+            // Divider tops are level with each other and lit alike: draw them a shade darker so the
+            // compartments read from above.
+            let k = if s.editing == Some(b.id) { 0.72 } else { 0.86 };
+            dividers(&mut sc, b, &inside, at, [col[0] * k, col[1] * k, col[2] * k, 1.0]);
+            if let Some(d) = live {
+                let one = Inside { dividers: vec![d], ..Inside::default() };
+                dividers(&mut sc, b, &one, at, [0.20, 0.90, 1.0, 1.0]);
+            }
+            if s.editing == Some(b.id) {
+                edit_grid(&mut sc, plan, b);
+            }
             if selected && !held {
                 let off = at - centre;
                 let c = if bad { [1.0, 0.45, 0.4, 0.0] } else { [0.95, 0.95, 1.0, 0.0] };

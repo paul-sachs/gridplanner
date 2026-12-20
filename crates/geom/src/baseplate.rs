@@ -282,14 +282,86 @@ pub fn pin_fit_test(pins: &Pins) -> (Mesh, Vec<f64>) {
     (mesh(&subtract(&s, &Mesh::concat(cut))), mouths)
 }
 
-/// The inside walls of one opening (open at both ends, facing inward), for drawing a cheap
-/// preview of the baseplate: no booleans, and open sides drawn closed at the plate's edge.
-pub fn pocket_walls(o: &Opening) -> Mesh {
-    let mut m = o.loft(o.rect, &PROFILE[1..5]);
-    let caps = 2 * (m.pos.len() - 2) / 4;
-    m.tri.truncate(m.tri.len() - caps);
-    for t in &mut m.tri {
-        t.swap(1, 2);
+/// A cheap preview of one piece for the 3D view, without booleans: `frame` is every opening's
+/// walls and the piece's outer faces, with open padding drawn open at the drawer wall (only the
+/// cell walls run through to the edge); `label` is the piece's label plate with its digits cut
+/// through (empty for no label).
+pub struct PiecePreview {
+    pub frame: Mesh,
+    pub label: Mesh,
+}
+
+pub fn piece_preview(grid: &GridLayout, p: &Piece, text: &str) -> PiecePreview {
+    let open = openings(grid, p);
+    let mut parts = Vec::new();
+    for o in &open {
+        // The walls of its cutter (open at top and bottom, facing into the opening), trimmed to
+        // the piece: on an open side they run out past the edge and are cut off there.
+        let mut m = if o.bare {
+            let [x0, y0, x1, y1] = o.reach();
+            prism(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]], 0.0, BASEPLATE_H)
+        } else {
+            o.loft(o.reach(), &PROFILE[1..5])
+        };
+        let caps = 2 * (m.pos.len() - 2) / 4;
+        let caps = if o.bare { 2 * 4 } else { caps };
+        m.tri.truncate(m.tri.len() - caps);
+        for t in &mut m.tri {
+            t.swap(1, 2);
+        }
+        parts.push(crate::mesh::clip_xy(&m, p.rect));
+    }
+    for k in 0..4 {
+        parts.push(edge_face(p, &open, k));
+    }
+    let label = if text.is_empty() { Mesh::default() } else { label(grid, p, text) };
+    PiecePreview { frame: Mesh::concat(parts), label }
+}
+
+/// The material of one outer side of a piece (left, front, right, back), facing out: the whole
+/// side, less the openings that run out through it.
+fn edge_face(p: &Piece, open: &[Opening], k: usize) -> Mesh {
+    let face = p.rect[k];
+    // Along a left/right side the face runs in y, along front/back in x.
+    let (a0, a1) = if k.is_multiple_of(2) { (p.rect[1], p.rect[3]) } else { (p.rect[0], p.rect[2]) };
+    let mut cuts: Vec<(f64, f64, bool)> = open
+        .iter()
+        .filter(|o| o.open[k] && (o.rect[k] - face).abs() < 1e-6)
+        .map(|o| if k.is_multiple_of(2) { (o.rect[1], o.rect[3], o.bare) } else { (o.rect[0], o.rect[2], o.bare) })
+        .collect();
+    cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Solid stretches at height z, from one end of the side to the other.
+    let solid_at = |i: f64| -> Vec<[f64; 2]> {
+        let mut out = Vec::new();
+        let mut at = a0;
+        for &(c0, c1, bare) in &cuts {
+            let i = if bare { 0.0 } else { i };
+            out.push([at, (c0 + i).max(at)]);
+            at = c1 - i;
+        }
+        out.push([at, a1]);
+        out
+    };
+    let mut m = Mesh::default();
+    let pt = |u: f64, z: f64| if k.is_multiple_of(2) { [face, u, z] } else { [u, face, z] };
+    let levels: Vec<(f64, f64)> =
+        if cuts.is_empty() { vec![(0.0, 0.0), (BASEPLATE_H, 0.0)] } else { PROFILE[1..5].to_vec() };
+    // Faces on the right and back wind one way to face out, left and front the other.
+    let flip = k == 0 || k == 3;
+    for w in levels.windows(2) {
+        let (lo, hi) = (solid_at(w[0].1), solid_at(w[1].1));
+        for (b, t) in lo.iter().zip(&hi) {
+            if b[1] - b[0] < 1e-9 && t[1] - t[0] < 1e-9 {
+                continue;
+            }
+            let o = m.pos.len();
+            m.pos.extend([pt(b[0], w[0].0), pt(b[1], w[0].0), pt(t[1], w[1].0), pt(t[0], w[1].0)]);
+            if flip {
+                m.tri.extend([[o, o + 2, o + 1], [o, o + 3, o + 2]]);
+            } else {
+                m.tri.extend([[o, o + 1, o + 2], [o, o + 2, o + 3]]);
+            }
+        }
     }
     m
 }
