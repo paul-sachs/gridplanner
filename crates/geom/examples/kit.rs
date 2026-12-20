@@ -1,0 +1,37 @@
+//! Writes the kit for a plan file (or a sample drawer) as a zip and loose STLs.
+//! `cargo run --release -p gridplanner-geom --example kit -- [plan.json] [out-dir]`
+
+use gridplanner_core::{Drawer, Pad, Plan, Printer, from_json};
+
+fn main() {
+    let mut args = std::env::args().skip(1).peekable();
+    let plan = match args.next_if(|a| a.ends_with(".json")) {
+        Some(path) => from_json(&std::fs::read_to_string(&path).expect("read plan")).expect("parse plan"),
+        None => {
+            let mut p = Plan::new(Drawer {
+                width: 472.0,
+                depth: 363.0,
+                height: 100.0,
+                printer: Printer::BambuLarge,
+                pad: [Pad::End, Pad::End],
+                ..Drawer::default()
+            });
+            p.add(0, 0, 2, 1, 3, 0);
+            p.add(2, 0, 1, 1, 3, 1);
+            p.add(0, 0, 3, 1, 2, 2);
+            p.add(5, 3, 2, 2, 6, 3);
+            p
+        }
+    };
+    let out = std::path::PathBuf::from(args.next().unwrap_or_else(|| "out/kit".into()));
+    std::fs::create_dir_all(&out).expect("out dir");
+    let t = std::time::Instant::now();
+    let kit = gridplanner_geom::kit(&plan);
+    let ms = t.elapsed().as_secs_f64() * 1e3;
+    for (name, bytes) in &kit.files {
+        std::fs::write(out.join(name), bytes).expect("write part");
+    }
+    std::fs::write(out.with_extension("zip"), kit.zip()).expect("write zip");
+    println!("{}", kit.parts_list());
+    println!("built {} files in {ms:.0} ms -> {}", kit.files.len(), out.display());
+}
