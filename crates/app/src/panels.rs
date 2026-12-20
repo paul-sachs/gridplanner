@@ -1,4 +1,6 @@
-//! The toolbar, the drawer-setup and palette panel, and the inspector panel.
+//! The UI over the full-bleed 3D view: the titlebar, the bins tray, the contextual inspector,
+//! the bin editor's tool strip, the hint line, the title block, and the popovers and menus
+//! (drawer setup, ≡ menu, ⌘K palette, context menu, export, shortcuts, checks).
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::{Read, Write};
@@ -10,560 +12,540 @@ use gridplanner_core::{
     to_json,
 };
 use gridplanner_geom::{PartKind, Plate, PrintSummary, filament_weight, fmt_minutes, footprint};
-use gridplanner_render3d::Preset;
-use rune::tok::{self, Theme, radius, type_};
+use rune::tok::type_;
 use rune::{
-    Color, Drag, El, FileDialogOptions, FileHandleResult, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input,
+    Color, Drag, El, FileDialogOptions, FileHandleResult, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text,
+    text_input,
 };
 
-use crate::{COLORS, Field, PRESETS, State, fmt_len};
+use crate::commands::{Cmd, palette_items, run_item};
+use crate::theme::UiTheme;
+use crate::{COLORS, Field, Overlay, PRESETS, State, fmt_len};
 
-const PANEL_W: f32 = 272.0;
+/// The titlebar's height; floating panels start below it.
+pub const BAR_H: f32 = 52.0;
+const GAP: f32 = 14.0;
+const TOP: f32 = BAR_H + GAP;
+const TRAY_W: f32 = 212.0;
+const INSPECTOR_W: f32 = 280.0;
 
-fn red() -> Color {
-    Color { r: 0.94, g: 0.33, b: 0.31, a: 1.0 }
-}
+const SMALL: TextStyle = TextStyle::new(11.5, 500.0);
+const CAPS: TextStyle = TextStyle::new(11.0, 600.0).tracking(0.6);
+const MONO: TextStyle = TextStyle::new(12.0, 500.0).mono();
+const MONO_SMALL: TextStyle = TextStyle::new(11.0, 500.0).mono();
 
-fn green() -> Color {
-    Color { r: 0.36, g: 0.78, b: 0.45, a: 1.0 }
+fn ui() -> UiTheme {
+    crate::theme::current().ui
 }
 
 fn swatch(i: u8) -> Color {
-    let [r, g, b, a] = COLORS[i as usize % COLORS.len()];
-    Color { r, g, b, a }
+    crate::theme::from_srgb(COLORS[i as usize % COLORS.len()])
 }
 
-pub fn button(t: Theme, key: &str, label: &str, enabled: bool) -> El {
+/// A floating frosted-graphite card.
+fn card(u: UiTheme, key: &str) -> El {
+    col()
+        .key(key.to_string())
+        .padding(GAP)
+        .radius(u.radius)
+        .fill(if u.blur > 0.0 { u.panel } else { u.panel_solid })
+        .border(1.0, u.panel_line)
+        .shadow(12.0, 32.0, u.shadow)
+        .backdrop_blur(u.blur)
+}
+
+/// A card that floats over other panels: solid, so what's under it doesn't show through.
+fn popover(u: UiTheme, key: &str) -> El {
+    card(u, key).fill(u.panel_solid).backdrop_blur(0.0)
+}
+
+pub fn button(u: UiTheme, key: &str, label: &str, enabled: bool) -> El {
     let b = row()
         .key(key.to_string())
         .h(28.0)
-        .px(10.0)
+        .px(11.0)
+        .gap(6.0)
         .center()
-        .radius(radius::SM)
-        .fill(t.card)
-        .border(1.0, t.card_border)
+        .radius(u.radius_small)
+        .fill(u.chip)
+        .border(1.0, u.chip_line)
         .label(label)
-        .child(text(label).font(type_::LABEL).color(if enabled { t.text } else { t.text_secondary }).a11y_hidden());
-    if enabled { b.hover(t.hover).press(t.press).focusable(true) } else { b.disabled(true).opacity(0.55) }
+        .child(text(label).font(type_::LABEL).color(if enabled { u.text } else { u.muted }).a11y_hidden());
+    if enabled { b.hover(u.hover).press(u.press).focusable(true) } else { b.disabled(true).opacity(0.5) }
 }
 
-fn chip(t: Theme, key: &str, label: &str, on: bool) -> El {
+/// The one filled button style: the accent.
+fn primary(u: UiTheme, key: &str, label: &str) -> El {
     row()
         .key(key.to_string())
-        .h(26.0)
+        .h(30.0)
+        .px(14.0)
+        .center()
+        .radius(u.radius_small)
+        .fill(u.accent)
+        .hover(Color { a: 0.12, ..Color::WHITE })
+        .press(Color { a: 0.2, ..Color::BLACK })
+        .focusable(true)
+        .label(label)
+        .child(text(label).font(type_::TITLE).color(u.accent_text).a11y_hidden())
+}
+
+fn kbd(u: UiTheme, keys: &str) -> El {
+    row()
+        .px(5.0)
+        .h(18.0)
+        .center()
+        .radius(4.0)
+        .border(1.0, u.chip_line)
+        .child(text(keys.to_string()).font(SMALL).color(u.muted))
+}
+
+/// A segmented control's segment; the active one carries the accent.
+fn segment(u: UiTheme, key: &str, label: &str, on: bool) -> El {
+    row()
+        .key(key.to_string())
+        .h(24.0)
         .px(10.0)
         .center()
-        .radius(radius::SM)
-        .fill(if on { tok::accent(0, true) } else { t.control_off })
-        .hover(t.hover)
-        .press(t.press)
+        .radius(u.radius_small - 2.0)
+        .fill(if on { u.accent } else { Color::TRANSPARENT })
+        .hover(u.hover)
+        .press(u.press)
         .focusable(true)
         .label(label)
         .checked(on)
-        .child(text(label).font(type_::LABEL).color(if on { Color::WHITE } else { t.text }).a11y_hidden())
+        .child(text(label).font(type_::LABEL).color(if on { u.accent_text } else { u.muted }).a11y_hidden())
 }
 
-fn section(t: Theme, key: &str, title: &str) -> El {
-    col()
-        .key(key.to_string())
-        .w_full()
-        .gap(8.0)
-        .child(text(title.to_uppercase()).key("title").font(type_::SECTION).color(t.text_secondary))
-}
-
-fn field_edit(s: &mut State, i: usize) -> &mut TextEdit {
-    &mut s.fields[i]
-}
-
-fn field(s: &State, t: Theme, f: Field, label: &str) -> El {
-    let i = Field::ALL.iter().position(|x| *x == f).unwrap_or(0);
-    let bad = s.bad_fields[i];
-    let input = text_input(&s.fields[i], type_::BODY)
-        .key(format!("field-{i}"))
-        .label(label)
-        .color(t.text)
-        .w(92.0)
-        .h(28.0)
-        .align_y(rune::Align::Center)
-        .px(8.0)
-        .radius(radius::SM)
-        .fill(t.bg)
-        .border(1.0, if bad { red() } else { t.card_border })
-        .focus_border(if bad { red() } else { tok::accent(0, true) })
-        .on_edit(move |s: &mut State| field_edit(s, i))
-        .on_input_change(move |s: &mut State, _: &mut Tx| s.apply_field(f));
-    row()
-        .key(format!("row-{i}"))
-        .w_full()
-        .center_y()
-        .gap(8.0)
-        .child(text(label).font(type_::BODY).color(t.text).grow(1.0))
-        .child(input)
-        .child(text(f.units(s.plan().drawer.units).suffix()).font(type_::LABEL).color(t.text_secondary).w(20.0))
-}
-
-/// The top bar; `inset` is the room the macOS window buttons need at its left (0 elsewhere).
-pub fn toolbar(s: &State, inset: f32) -> El {
-    let t = tok::theme(true);
-    let ed = &s.ed;
-    let status = s.status.clone().unwrap_or_default();
-    // The camera buttons: the drawer's presets, or in the bin editor top-down / 3D and Done.
-    let views = if s.editing.is_some() {
-        let top = s.top_down();
-        row()
-            .key("bin-views")
-            .gap(8.0)
-            .child(
-                chip(t, "view-top", "Top-down", top)
-                    .h(28.0)
-                    .help("Look straight down to draw walls")
-                    .on_press(|s: &mut State| s.bin_view(true)),
-            )
-            .child(
-                chip(t, "view-3d", "3D", !top)
-                    .h(28.0)
-                    .help("Look at the bin from an angle; drag around it to orbit")
-                    .on_press(|s: &mut State| s.bin_view(false)),
-            )
-            .child(
-                button(t, "editor-done", "Done", true)
-                    .fill(tok::accent(0, true))
-                    .help("Back to the drawer (Esc)")
-                    .on_press(|s: &mut State| s.stop_editing()),
-            )
-    } else {
-        row()
-            .key("views")
-            .gap(8.0)
-            .child(button(t, "cam-iso", "3D", true).on_press(|s: &mut State| s.camera(Preset::Iso)))
-            .child(button(t, "cam-top", "Top", true).on_press(|s: &mut State| s.camera(Preset::Top)))
-            .child(button(t, "cam-side", "Side", true).on_press(|s: &mut State| s.camera(Preset::Side)))
-    };
-    row()
-        .key("toolbar")
-        .w_full()
-        .h(48.0)
-        .pl(if inset > 0.0 { inset + 14.0 } else { 14.0 })
-        .pr(14.0)
-        .gap(8.0)
-        .center_y()
-        .fill(t.card)
-        .window_drag()
-        .child(text("GridPlanner").font(type_::TITLE).color(t.text).mr(10.0))
-        .child(button(t, "undo", "Undo", ed.can_undo()).help("Undo (⌘Z)").on_press(|s: &mut State| s.undo()))
-        .child(button(t, "redo", "Redo", ed.can_redo()).help("Redo (⇧⌘Z)").on_press(|s: &mut State| s.redo()))
-        .child(el().w(12.0))
-        .child(views)
-        .child(match &s.link {
-            Some(field) => link_field(t, field),
-            None => text(status)
-                .key("status")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .max_lines(2)
-                .w(0.0)
-                .grow(1.0)
-                .ml(12.0),
-        })
-        .child(
-            button(t, "share", "Copy link", true)
-                .help("Copy a link that opens this plan in the web version of GridPlanner")
-                .on_press(|s: &mut State, tx: &mut Tx| s.copy_share_link(tx)),
-        )
-        .child(
-            button(t, "open-link", "Open link…", true)
-                .fill(if s.link.is_some() { t.control_off } else { t.card })
-                .help("Paste a GridPlanner share link to open its plan")
-                .on_press(|s: &mut State| {
-                    s.link = if s.link.is_some() { None } else { Some(TextEdit::new(String::new())) };
-                }),
-        )
-        .child(button(t, "open", "Open…", true).on_press(open_plan))
-        .child(button(t, "save", "Save…", true).on_press(save_plan))
-        .child(
-            button(t, "export", "Export kit…", true)
-                .fill(tok::accent(0, true))
-                .help(export_help(s.plan().print.export))
-                .on_press(export_kit),
-        )
-}
-
-/// Where a share link is pasted, with Open and Cancel.
-fn link_field(t: Theme, field: &TextEdit) -> El {
-    let input = text_input(field, type_::BODY)
-        .key("link-input")
-        .label("Share link")
-        .placeholder("Paste a GridPlanner share link", t.text_secondary)
-        .color(t.text)
-        .single_line()
-        .w(0.0)
-        .grow(1.0)
-        .h(28.0)
-        .align_y(rune::Align::Center)
-        .px(8.0)
-        .radius(radius::SM)
-        .fill(t.bg)
-        .border(1.0, t.card_border)
-        .focus_border(tok::accent(0, true))
-        .on_edit(|s: &mut State| s.link.get_or_insert_with(|| TextEdit::new(String::new())))
-        .on_submit(|s: &mut State, _: &mut Tx| s.open_link_field());
-    row()
-        .key("link-row")
-        .w(0.0)
-        .grow(1.0)
-        .ml(12.0)
-        .gap(6.0)
-        .center_y()
-        .child(input)
-        .child(button(t, "link-open", "Open", true).on_press(|s: &mut State| s.open_link_field()))
-        .child(button(t, "link-cancel", "Cancel", true).on_press(|s: &mut State| s.link = None))
-}
-
-pub fn left(s: &State, viewport: Option<[f32; 4]>) -> El {
-    let t = tok::theme(true);
-    if let Some(b) = s.editing.and_then(|id| s.plan().bin(id)) {
-        return bin_editor(s, t, b);
-    }
-    let d = s.plan().drawer;
-    let units = row()
-        .key("units")
-        .gap(6.0)
-        .child(
-            chip(t, "mm", "mm", d.units == Units::Mm).on_press(|s: &mut State| s.set_drawer(|d| d.units = Units::Mm)),
-        )
-        .child(
-            chip(t, "in", "in", d.units == Units::Inch)
-                .on_press(|s: &mut State| s.set_drawer(|d| d.units = Units::Inch)),
-        );
-    let drawer = section(t, "drawer", "Drawer (inside)")
-        .child(units)
-        .child(field(s, t, Field::Width, "Width"))
-        .child(field(s, t, Field::Depth, "Depth"))
-        .child(field(s, t, Field::Height, "Height"))
-        .child(field(s, t, Field::Clearance, "Headroom"));
-
-    let mut printers = section(t, "printer", "Printer");
-    let mut options: Vec<(&str, Printer)> = Printer::PRESETS.iter().map(|p| (p.name(), *p)).collect();
-    let [bw, bd] = d.printer.bed();
-    options.push(("Custom", Printer::Custom { width: bw, depth: bd }));
-    for (i, (name, p)) in options.into_iter().enumerate() {
-        let on = std::mem::discriminant(&d.printer) == std::mem::discriminant(&p);
-        let [w, dd] = p.bed();
-        let label =
-            if matches!(p, Printer::Custom { .. }) { name.to_string() } else { format!("{name}  ·  {w:.0}×{dd:.0}") };
-        printers = printers.child(
-            chip(t, &format!("printer-{i}"), &label, on)
-                .w_full()
-                .on_press(move |s: &mut State| s.set_drawer(|d| d.printer = p)),
-        );
-    }
-    if matches!(d.printer, Printer::Custom { .. }) {
-        printers =
-            printers.child(field(s, t, Field::BedWidth, "Bed width")).child(field(s, t, Field::BedDepth, "Bed depth"));
-    }
-
-    let pad_row = |axis: usize, labels: [&'static str; 3]| {
-        let mut r = row().key(format!("pad-{axis}")).gap(6.0);
-        for (k, (pad, label)) in [Pad::Start, Pad::Even, Pad::End].into_iter().zip(labels).enumerate() {
-            r = r.child(
-                chip(t, &format!("pad-{axis}-{k}"), label, d.pad[axis] == pad)
-                    .on_press(move |s: &mut State| s.set_drawer(|d| d.pad[axis] = pad)),
-            );
-        }
-        r
-    };
-    let mut baseplate = section(t, "baseplate", "Baseplate")
-        .child(note(t, "Padding (where the leftover beside whole cells goes)"))
-        .child(pad_row(0, ["Left", "Even", "Right"]))
-        .child(pad_row(1, ["Front", "Even", "Back"]))
-        .child(field(s, t, Field::WallGap, "Wall gap"))
-        .child(
-            row()
-                .key("have")
-                .gap(6.0)
-                .child(
-                    chip(t, "print-plate", "Print one", !d.have_baseplate)
-                        .on_press(|s: &mut State| s.set_drawer(|d| d.have_baseplate = false)),
-                )
-                .child(
-                    chip(t, "have-plate", "I already have one", d.have_baseplate)
-                        .on_press(|s: &mut State| s.set_drawer(|d| d.have_baseplate = true)),
-                ),
-        );
-    if d.have_baseplate {
-        baseplate = baseplate.child(note(t, "Bins are laid out on your plate's grid; the kit exports bins only."));
-    } else {
-        baseplate = baseplate
-            .child(note(t, "Pieces join with 1.75 mm filament pins in tapered holes across each seam."))
-            .child(field(s, t, Field::PinMouth, "Hole mouth"))
-            .child(field(s, t, Field::PinEnd, "Hole end"))
-            .child(field(s, t, Field::PinDepth, "Hole depth"));
-    }
-
-    let layout = PlateLayout::new(&d);
-    let g = layout.grid;
-    let [pl, pf, pr, pb] = g.padding();
-    let cols = layout.pieces.iter().map(|p| p.index[0]).max().map_or(0, |m| m + 1);
-    let rows = layout.pieces.iter().map(|p| p.index[1]).max().map_or(0, |m| m + 1);
-    let mut summary = col()
-        .key("summary")
-        .w_full()
-        .gap(4.0)
-        .padding(10.0)
-        .radius(radius::MD)
-        .fill(t.card)
-        .child(text(format!("{} × {} cells", g.cols, g.rows)).font(type_::TITLE).color(t.text))
-        .child(note(
-            t,
-            &format!(
-                "Padding {} / {} {} (sides), {} / {} {} (front/back)",
-                fmt_len(pl, d.units),
-                fmt_len(pr, d.units),
-                d.units.suffix(),
-                fmt_len(pf, d.units),
-                fmt_len(pb, d.units),
-                d.units.suffix()
-            ),
-        ))
-        .child(note(
-            t,
-            &if d.have_baseplate {
-                "Baseplate: yours (not exported)".to_string()
-            } else {
-                format!(
-                    "Baseplate: {} piece{} ({cols} × {rows})",
-                    layout.pieces.len(),
-                    if layout.pieces.len() == 1 { "" } else { "s" }
-                )
-            },
-        ))
-        .child(note(
-            t,
-            &format!(
-                "Fits {}u on the floor ({} {} usable)",
-                s.plan().max_units(),
-                fmt_len(d.usable_height(), d.units),
-                d.units.suffix()
-            ),
-        ));
-    if g.cols == 0 || g.rows == 0 {
-        summary = summary.child(
-            text(format!("The drawer is smaller than one {PITCH:.0} mm cell.")).font(type_::LABEL).color(red()).wrap(),
-        );
-    } else if !layout.fits {
-        summary = summary.child(text("Some pieces are larger than the bed.").font(type_::LABEL).color(red()).wrap());
-    }
-
-    let mut palette = section(t, "palette", "Add bins").child(note(t, "Drag into the drawer, or click to add."));
-    let mut grid = row().key("tiles").w_full().gap(6.0).flex_wrap();
-    for (i, &p) in PRESETS.iter().enumerate() {
-        let color = swatch(i as u8);
-        let (w, dd, h) = (p.w, p.d, p.h);
-        let key = match gridplanner_core::shape_kind(w, dd, p.off) {
-            Some(k) => format!("preset-{k}-{w}x{dd}x{h}"),
-            None => format!("preset-{w}x{dd}x{h}"),
-        };
-        let what = match gridplanner_core::shape_kind(w, dd, p.off) {
-            Some(k) => format!("{k}-shaped bin "),
-            None => "Bin ".to_string(),
-        };
-        let tile = row()
-            .key(key)
-            .w(119.0)
-            .h(34.0)
-            .px(8.0)
-            .gap(8.0)
-            .center_y()
-            .radius(radius::SM)
-            .fill(t.card)
-            .border(1.0, t.card_border)
-            .hover(t.hover)
-            .press(t.press)
-            .label(format!("{what}{w} by {dd} by {h}"))
-            .child(el().size(14.0, 14.0).radius(3.0).fill(color))
-            .child(text(p.name()).font(type_::LABEL).color(t.text))
-            .on_drag(move |s: &mut State, drag: &mut Drag, _: &mut Tx| {
-                crate::input::palette_drag(s, drag, p, viewport)
-            });
-        grid = grid.child(tile);
-    }
-    palette = palette.child(grid);
-
-    col().key("left").w(PANEL_W).h_full().fill(t.bg).child(
-        col()
-            .key("left-scroll")
-            .w_full()
-            .padding(14.0)
-            .gap(18.0)
-            .child(drawer)
-            .child(printers)
-            .child(baseplate)
-            .child(summary)
-            .child(palette)
-            .scroll(ScrollSpec::default())
-            .grow(1.0)
-            .min_h(0.0),
+fn segmented(u: UiTheme, key: &str, segments: Vec<El>) -> El {
+    segments.into_iter().fold(
+        row().key(key.to_string()).padding(2.0).gap(2.0).radius(u.radius_small).fill(u.chip).border(1.0, u.chip_line),
+        |r, s| r.child(s),
     )
+}
+
+/// A tool that toggles: neutral grey when on, keeping the accent for the active segment.
+fn toggle(u: UiTheme, key: &str, label: &str, on: bool) -> El {
+    row()
+        .key(key.to_string())
+        .h(28.0)
+        .px(10.0)
+        .center()
+        .radius(u.radius_small)
+        .fill(if on { u.toggled } else { Color::TRANSPARENT })
+        .hover(u.hover)
+        .press(u.press)
+        .focusable(true)
+        .label(label)
+        .checked(on)
+        .child(text(label).font(type_::LABEL).color(if on { u.text } else { u.muted }).a11y_hidden())
+}
+
+fn caps(u: UiTheme, s: &str) -> El {
+    text(s.to_uppercase()).font(CAPS).color(u.muted)
+}
+
+fn note(u: UiTheme, s: &str) -> El {
+    text(s.to_string()).font(SMALL).color(u.muted).wrap()
+}
+
+fn sep(u: UiTheme) -> El {
+    el().w_full().h(1.0).fill(u.line)
 }
 
 fn plural(n: i32, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
-fn note(t: Theme, s: &str) -> El {
-    text(s.to_string()).font(type_::LABEL).color(t.text_secondary).wrap()
+fn field_edit(s: &mut State, i: usize) -> &mut TextEdit {
+    &mut s.fields[i]
 }
 
-fn stepper(t: Theme, key: &str, label: &str, value: String, dec: fn(&mut State), inc: fn(&mut State)) -> El {
+/// A drawer-setup text field: `prefix` inside it on the left, its unit after it.
+fn field_input(s: &State, u: UiTheme, f: Field, label: &str, w: f32) -> El {
+    let i = Field::ALL.iter().position(|x| *x == f).unwrap_or(0);
+    let bad = s.bad_fields[i];
+    text_input(&s.fields[i], MONO)
+        .key(format!("field-{i}"))
+        .label(label)
+        .color(u.text)
+        .w(w)
+        .h(28.0)
+        .align_y(rune::Align::Center)
+        .px(8.0)
+        .radius(u.radius_small)
+        .fill(u.field)
+        .border(1.0, if bad { u.bad } else { u.chip_line })
+        .focus_border(if bad { u.bad } else { u.accent })
+        .on_edit(move |s: &mut State| field_edit(s, i))
+        .on_input_change(move |s: &mut State, _: &mut Tx| s.apply_field(f))
+}
+
+/// A labelled field row: the label grows, the field and its unit sit right.
+fn field(s: &State, u: UiTheme, f: Field, label: &str) -> El {
+    let i = Field::ALL.iter().position(|x| *x == f).unwrap_or(0);
+    row()
+        .key(format!("row-{i}"))
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .child(text(label).font(type_::BODY).color(u.muted).grow(1.0))
+        .child(field_input(s, u, f, label, 78.0))
+        .child(text(f.units(s.plan().drawer.units).suffix()).font(SMALL).color(u.muted).w(20.0))
+}
+
+/// What the status pill says, and whether all is well.
+fn checks_line(s: &State) -> (String, bool) {
+    let plan = s.plan();
+    let issues = plan.issues();
+    if let Some(b) = s.editing.and_then(|id| plan.bin(id)) {
+        let d = plan.drawer;
+        let mine = issues.iter().filter(|i| i.id() == b.id).count();
+        let lip = format!(
+            "lip {} / {} {}",
+            fmt_len(plan.top_mm(b), d.units),
+            fmt_len(d.usable_height(), d.units),
+            d.units.suffix()
+        );
+        return if mine == 0 {
+            (format!("✓ Fits · {lip}"), true)
+        } else {
+            (format!("✕ {} · {lip}", plural(mine as i32, "problem")), false)
+        };
+    }
+    if !issues.is_empty() {
+        return (format!("✕ {}", plural(issues.len() as i32, "problem")), false);
+    }
+    match plan.bins.len() {
+        0 => ("No bins yet".to_string(), true),
+        1 => ("✓ The bin fits".to_string(), true),
+        n => (format!("✓ All {n} bins fit"), true),
+    }
+}
+
+/// The printer's short name for the title.
+fn printer_short(p: &Printer) -> String {
+    match p {
+        Printer::FlashForgeCreator5Pro => "Creator 5 Pro".into(),
+        Printer::A1Mini => "A1 mini".into(),
+        Printer::BambuLarge => "A1/P1/X1".into(),
+        Printer::PrusaMk4 => "MK4".into(),
+        Printer::Custom { width, depth } => format!("Custom {width:.0}×{depth:.0}"),
+    }
+}
+
+fn drawer_line(plan: &Plan) -> String {
+    let d = plan.drawer;
+    let u = d.units;
+    format!(
+        "{} × {} × {} {} · {}",
+        fmt_len(d.width, u),
+        fmt_len(d.depth, u),
+        fmt_len(d.height, u),
+        u.suffix(),
+        printer_short(&d.printer)
+    )
+}
+
+/// The camera preset nearest the view, for the 3D / Top / Side control.
+fn view_preset(s: &State) -> usize {
+    if s.cam.pitch > 1.4 {
+        1
+    } else if s.cam.pitch < 0.3 {
+        2
+    } else {
+        0
+    }
+}
+
+/// The top bar; `inset` is the room the macOS window buttons need at its left (0 elsewhere).
+pub fn titlebar(s: &State, inset: f32) -> El {
+    let u = ui();
+    let mut bar = row()
+        .key("toolbar")
+        .pin(Some(0.0), Some(0.0), Some(0.0), None)
+        .h(BAR_H)
+        .pl(if inset > 0.0 { inset + 14.0 } else { 12.0 })
+        .pr(12.0)
+        .gap(10.0)
+        .center_y()
+        .fill(u.bar)
+        .border_sides([0.0, 0.0, 1.0, 0.0], u.line)
+        .window_drag();
+    if crate::IN_WINDOW_MENU {
+        bar =
+            bar.child(button(u, "app-menu", "≡", true).help("Menu").on_press(|s: &mut State| s.toggle(Overlay::Menu)));
+    }
+    let plan = s.plan();
+    bar = match s.editing.and_then(|id| plan.bin(id)) {
+        Some(b) => bar.child(
+            row()
+                .key("crumb")
+                .gap(8.0)
+                .center_y()
+                .child(
+                    button(u, "editor-back", "‹  Drawer", true)
+                        .help("Back to the drawer (Esc)")
+                        .on_press(|s: &mut State| s.stop_editing()),
+                )
+                .child(text("/").font(type_::BODY).color(u.muted))
+                .child(el().size(12.0, 12.0).radius(3.0).fill(swatch(b.color)))
+                .child(text(format!("Bin {}", b.id)).font(type_::TITLE).color(u.text))
+                .child(chip_value(u, &plan.label(b))),
+        ),
+        None => bar.child(
+            col()
+                .key("doc-title")
+                .px(10.0)
+                .py(4.0)
+                .radius(u.radius_small)
+                .fill(if s.overlay == Overlay::Setup { u.hover } else { Color::TRANSPARENT })
+                .hover(u.hover)
+                .press(u.press)
+                .focusable(true)
+                .label("Drawer setup")
+                .help("Drawer, printer and baseplate setup (⌘,)")
+                .on_press(|s: &mut State| s.toggle(Overlay::Setup))
+                .child(text("Drawer  ⌄").font(TextStyle::new(13.5, 600.0)).color(u.text))
+                .child(text(drawer_line(plan)).font(MONO_SMALL).color(u.muted)),
+        ),
+    };
+    let views = if s.editing.is_some() {
+        let top = s.top_down();
+        segmented(
+            u,
+            "bin-views",
+            vec![
+                segment(u, "view-3d", "3D", !top)
+                    .help("Look at the bin from an angle; drag beside it to orbit")
+                    .on_press(|s: &mut State| s.bin_view(false)),
+                segment(u, "view-top", "Top", top)
+                    .help("Look straight down to draw walls")
+                    .on_press(|s: &mut State| s.bin_view(true)),
+            ],
+        )
+    } else {
+        let v = view_preset(s);
+        segmented(
+            u,
+            "views",
+            vec![
+                segment(u, "cam-iso", "3D", v == 0)
+                    .help("⌘1")
+                    .on_press(|s: &mut State, tx: &mut Tx| Cmd::View3d.run(s, tx)),
+                segment(u, "cam-top", "Top", v == 1)
+                    .help("⌘2")
+                    .on_press(|s: &mut State, tx: &mut Tx| Cmd::ViewTop.run(s, tx)),
+                segment(u, "cam-side", "Side", v == 2)
+                    .help("⌘3")
+                    .on_press(|s: &mut State, tx: &mut Tx| Cmd::ViewSide.run(s, tx)),
+            ],
+        )
+    };
+    let (line, ok) = checks_line(s);
+    let pill = row()
+        .key("checks")
+        .h(28.0)
+        .px(11.0)
+        .center()
+        .radius(14.0)
+        .border(1.0, if ok { u.chip_line } else { u.bad })
+        .hover(u.hover)
+        .press(u.press)
+        .focusable(true)
+        .label(line.clone())
+        .help("Checks: support and the drawer's height")
+        .on_press(|s: &mut State| s.toggle(Overlay::Checks))
+        .child(text(line).font(type_::LABEL).color(if ok { u.ok } else { u.bad }).a11y_hidden());
+    let end = if s.editing.is_some() {
+        row()
+            .key("editor-done")
+            .h(28.0)
+            .px(11.0)
+            .gap(8.0)
+            .center()
+            .radius(u.radius_small)
+            .fill(u.chip)
+            .border(1.0, u.chip_line)
+            .hover(u.hover)
+            .press(u.press)
+            .focusable(true)
+            .label("Done")
+            .help("Back to the drawer (Esc)")
+            .on_press(|s: &mut State| s.stop_editing())
+            .child(text("Done").font(type_::LABEL).color(u.text).a11y_hidden())
+            .child(kbd(u, "esc"))
+    } else {
+        primary(u, "export", "Export kit")
+            .help(export_help(s.plan().print.export))
+            .on_press(|s: &mut State| s.toggle(Overlay::Export))
+    };
+    bar.child(el().grow(1.0))
+        .child(views)
+        .child(el().grow(1.0))
+        .child(
+            row()
+                .key("palette-open")
+                .h(28.0)
+                .px(8.0)
+                .gap(6.0)
+                .center()
+                .radius(u.radius_small)
+                .fill(u.chip)
+                .border(1.0, u.chip_line)
+                .hover(u.hover)
+                .press(u.press)
+                .focusable(true)
+                .label("Command palette")
+                .help("Commands and quick add (⌘K)")
+                .on_press(|s: &mut State, tx: &mut Tx| Cmd::Palette.run(s, tx))
+                .child(text("⌕").font(type_::BODY).color(u.muted).a11y_hidden())
+                .child(kbd(u, "⌘K")),
+        )
+        .child(pill)
+        .child(end)
+}
+
+fn chip_value(u: UiTheme, s: &str) -> El {
+    row()
+        .px(7.0)
+        .h(20.0)
+        .center()
+        .radius(10.0)
+        .fill(u.chip)
+        .border(1.0, u.chip_line)
+        .child(text(s.to_string()).font(MONO_SMALL).color(u.muted))
+}
+
+/// A small top view of a preset: its cells in its colour.
+fn tile_icon(p: crate::BinPreset, color: Color, u: UiTheme) -> El {
+    let cell = if p.w.max(p.d) > 2 { 13.0 } else { 16.0 };
+    let mut icon = el().key("icon").size(p.w as f32 * cell, p.d as f32 * cell);
+    for j in 0..p.d {
+        for i in 0..p.w {
+            if p.off.contains(&[i, j]) {
+                continue;
+            }
+            // Row 0 is the front, at the bottom.
+            icon = icon.child(
+                el().absolute(i as f32 * cell, (p.d - 1 - j) as f32 * cell)
+                    .size(cell - 1.0, cell - 1.0)
+                    .radius(2.0)
+                    .fill(color)
+                    .border(1.0, Color { a: 0.75, ..crate::theme::hex(0x07162E, 1.0) }),
+            );
+        }
+    }
+    let _ = u;
+    icon
+}
+
+/// The bins tray: drag a preset into the drawer, or click to add it.
+fn tray(s: &State, u: UiTheme, viewport: Option<[f32; 4]>) -> El {
+    let _ = s;
+    // Rows of two rather than a grid: the web build's layout has no grid tracks.
+    let tile_w = (TRAY_W - 2.0 * GAP - 8.0) / 2.0;
+    let mut grid = col().key("tiles").w_full().gap(8.0);
+    let mut line = row().gap(8.0);
+    for (i, &p) in PRESETS.iter().enumerate() {
+        let (w, dd, h) = (p.w, p.d, p.h);
+        let kind = gridplanner_core::shape_kind(w, dd, p.off);
+        let key = match kind {
+            Some(k) => format!("preset-{k}-{w}x{dd}x{h}"),
+            None => format!("preset-{w}x{dd}x{h}"),
+        };
+        let what = match kind {
+            Some(k) => format!("{k}-shaped bin "),
+            None => "Bin ".to_string(),
+        };
+        let tile = col()
+            .key(key)
+            .w(tile_w)
+            .h(66.0)
+            .gap(5.0)
+            .center()
+            .radius(u.radius_small)
+            .fill(u.field)
+            .border(1.0, u.chip_line)
+            .hover(u.hover)
+            .press(u.press)
+            .label(format!("{what}{w} by {dd} by {h}"))
+            .help("Drag into the drawer, or click to add")
+            .child(tile_icon(p, swatch(i as u8), u))
+            .child(text(p.name()).font(MONO_SMALL).color(u.muted))
+            .on_drag(move |s: &mut State, drag: &mut Drag, _: &mut Tx| {
+                crate::input::palette_drag(s, drag, p, viewport)
+            });
+        line = line.child(tile);
+        if i % 2 == 1 || i + 1 == PRESETS.len() {
+            grid = grid.child(std::mem::replace(&mut line, row().gap(8.0)));
+        }
+    }
+    card(u, "tray")
+        .pin(Some(GAP), Some(TOP), None, None)
+        .w(TRAY_W)
+        .gap(10.0)
+        .child(caps(u, "Bins"))
+        .child(grid)
+        .child(note(u, "Drag into the drawer · click to add · ⌥-drag a side to resize"))
+}
+
+fn stepper(u: UiTheme, key: &str, label: &str, value: String, dec: fn(&mut State), inc: fn(&mut State)) -> El {
     let small = |k: &str, l: &str| {
         el().key(k.to_string())
             .size(26.0, 26.0)
             .center()
-            .radius(radius::SM)
-            .fill(t.control_off)
-            .hover(t.hover)
-            .press(t.press)
+            .radius(u.radius_small - 2.0)
+            .hover(u.hover)
+            .press(u.press)
             .focusable(true)
             .label(format!("{l} {label}"))
-            .child(text(l.to_string()).font(type_::TITLE).color(t.text).a11y_hidden())
+            .child(text(l.to_string()).font(type_::TITLE).color(u.muted).a11y_hidden())
     };
     row()
         .key(key.to_string())
         .w_full()
+        .h(34.0)
         .center_y()
-        .gap(6.0)
-        .child(text(label.to_string()).font(type_::BODY).color(t.text).grow(1.0))
-        .child(small("dec", "−").on_press(dec))
-        .child(text(value).font(type_::TITLE).color(t.text).w(100.0).align(rune::Align::Center))
-        .child(small("inc", "+").on_press(inc))
+        .child(text(label.to_string()).font(type_::BODY).color(u.muted).grow(1.0))
+        .child(
+            row()
+                .key("box")
+                .h(28.0)
+                .center_y()
+                .radius(u.radius_small)
+                .fill(u.field)
+                .border(1.0, u.chip_line)
+                .child(small("dec", "−").on_press(dec))
+                .child(text(value).font(MONO).color(u.text).w(92.0).align(rune::Align::Center))
+                .child(small("inc", "+").on_press(inc)),
+        )
 }
 
-pub fn right(s: &State) -> El {
-    let t = tok::theme(true);
-    let plan = s.plan();
-    let issues = plan.issues();
-    let editing = s.editing.is_some();
-    let mut inspector = section(t, "inspector", if editing { "Editing bin" } else { "Selected bin" });
-    match s.selected.and_then(|id| plan.bin(id)) {
-        None => inspector = inspector.child(note(t, "Click a bin to select it. Drag bins to move them; they drop onto whatever is below. Hold ⌥ and drag a bin's side or top to resize it. Push a bin against a padded edge to grow it into the partial cell there. Press R to turn the selected bin a quarter. Camera controls are under View, below.")),
-        Some(b) => {
-            let d = plan.drawer;
-            let top = plan.top_mm(b);
-            let id = b.id;
-            inspector = inspector.child(bin_title(t, plan, b));
-            if editing && s.paint {
-                inspector = inspector.child(note(t, "Click a cell to turn it off, or an off cell to turn it back on; drag to paint several. Cells that would split the bin or close a hole in it stay as they are. Drag beside the bin to orbit around it."));
-            } else if editing {
-                inspector = inspector.child(note(t, "Drag across the bin to draw a wall; it snaps to the grid and runs to a wall when it ends near one. Drag a wall to move it; click it, or drag it off the bin, to delete it. Drag beside the bin to orbit around it."));
-            } else {
-                inspector = inspector
-                    .child(stepper(t, "w", "Width", size_text(plan, b, 0), |s| s.resize_selected(-1, 0, 0), |s| s.resize_selected(1, 0, 0)))
-                    .child(stepper(t, "d", "Depth", size_text(plan, b, 1), |s| s.resize_selected(0, -1, 0), |s| s.resize_selected(0, 1, 0)))
-                    .child(stepper(t, "h", "Height", format!("{}u", b.h), |s| s.resize_selected(0, 0, -1), |s| s.resize_selected(0, 0, 1)))
-                    .child(note(t, &body_text(plan, b)));
-            }
-            inspector = inspector
-                .child(note(t, &if b.z == 0 { "Rests on the baseplate.".to_string() } else { format!("Stacked at level {}u.", b.z) }))
-                .child(note(t, &format!("Lip top {} of {} {} usable.", fmt_len(top, d.units), fmt_len(d.usable_height(), d.units), d.units.suffix())));
-            let mine: Vec<&Issue> = issues.iter().filter(|i| i.id() == b.id).collect();
-            if mine.is_empty() {
-                inspector = inspector.child(text("Supported and under the lid.").key("ok").font(type_::LABEL).color(green()));
-            }
-            for (k, i) in mine.iter().enumerate() {
-                inspector = inspector.child(text(i.message(plan)).key(format!("issue-{k}")).font(type_::LABEL).color(red()).wrap());
-            }
-            if !editing {
-                inspector = inspector.child(note(t, &inside_summary(b))).child(
-                    button(t, "edit-bin", "Edit bin", true)
-                        .fill(tok::accent(0, true))
-                        .help("Zoom in on the bin to draw dividers and set its tab and scoop (or double-click it)")
-                        .on_press(move |s: &mut State| s.edit_bin(id)),
-                );
-            }
-            inspector = inspector.child(
-                button(t, "delete", "Delete bin", true).border(1.0, red()).help("Delete (⌫)").on_press(|s: &mut State| s.delete_selected()),
-            );
+/// A bin's width (axis 0) or depth in cells, with any extensions: "2 cells +9".
+fn size_text(plan: &Plan, b: &Bin, axis: usize) -> String {
+    let ext = plan.ext_mm(b);
+    let mut v = plural(if axis == 0 { b.w } else { b.d }, "cell");
+    for e in [ext[axis], ext[axis + 2]] {
+        if e > 0.0 {
+            v.push_str(&format!(" +{}", gridplanner_core::fmt_mm(plan.drawer.units.from_mm(e))));
         }
     }
+    v
+}
 
-    let mut checks = section(t, "checks", "Checks");
-    if issues.is_empty() {
-        let msg = if plan.bins.is_empty() { "No bins yet." } else { "Every bin is supported and fits under the lid." };
-        checks = checks.child(text(msg).font(type_::LABEL).color(green()).wrap());
-    }
-    if issues.iter().any(|i| matches!(i, Issue::OutsideGrid { .. })) {
-        checks =
-            checks.child(button(t, "fit", "Pull bins inside the drawer", true).w_full().on_press(|s: &mut State| {
-                s.ed.edit(|p| p.fit_bins());
-                s.bump();
-            }));
-    }
-    for (k, i) in issues.iter().enumerate() {
-        let id = i.id();
-        checks = checks.child(
-            row()
-                .key(format!("check-{k}"))
-                .w_full()
-                .padding(8.0)
-                .gap(8.0)
-                .radius(radius::SM)
-                .fill(Color { a: 0.12, ..red() })
-                .hover(t.hover)
-                .focusable(true)
-                .on_press(move |s: &mut State| {
-                    s.selected = Some(id);
-                    s.bump();
-                })
-                .child(text(i.message(plan)).font(type_::LABEL).color(t.text).wrap().grow(1.0)),
-        );
-    }
-    let bins = kit_section(s, t);
-    let controls = view_controls(t);
-
-    col().key("right").w(PANEL_W).h_full().fill(t.bg).child(
-        col()
-            .key("right-scroll")
-            .w_full()
-            .padding(14.0)
-            .gap(18.0)
-            .child(inspector)
-            .child(checks)
-            .child(bins)
-            .child(controls)
-            .scroll(ScrollSpec::default())
-            .grow(1.0)
-            .min_h(0.0),
+/// A bin's outer size line: "92.5 × 41.5 × 21 mm + 4.4 lip".
+fn body_text(plan: &Plan, b: &Bin) -> String {
+    let u = plan.drawer.units;
+    let [w, d] = plan.inside_span(b);
+    format!(
+        "{} × {} × {} {} + {} lip",
+        fmt_len(w - 0.5, u),
+        fmt_len(d - 0.5, u),
+        fmt_len(b.h as f64 * UNIT, u),
+        u.suffix(),
+        fmt_len(gridplanner_core::LIP, u)
     )
-}
-
-/// The camera controls, one line each.
-fn view_controls(t: Theme) -> El {
-    let rows = [
-        ("Orbit", "Drag empty space, or right-drag"),
-        ("Pan", "Middle-drag or ⇧-drag · two-finger scroll · arrows or WASD"),
-        ("Zoom", "Mouse wheel, pinch or ⌘-scroll · + and −"),
-        ("Frame", "F: the selected bin, or the drawer"),
-        ("Reset", "0 or Home"),
-    ];
-    rows.into_iter().fold(section(t, "view-controls", "View"), |sec, (what, how)| {
-        sec.child(
-            row()
-                .key(format!("ctl-{}", what.to_lowercase()))
-                .w_full()
-                .gap(8.0)
-                .child(text(what).font(type_::LABEL).color(t.text).w(44.0))
-                .child(note(t, how).grow(1.0)),
-        )
-    })
-}
-
-fn bin_title(t: Theme, plan: &Plan, b: &Bin) -> El {
-    row()
-        .key("bin-title")
-        .gap(8.0)
-        .center_y()
-        .child(el().size(14.0, 14.0).radius(3.0).fill(swatch(b.color)))
-        .child(text(format!("Bin {} · {}", b.id, plan.label(b))).font(type_::TITLE).color(t.text))
 }
 
 /// One line saying what is inside a bin.
@@ -579,151 +561,927 @@ fn inside_summary(b: &Bin) -> String {
     if i.scoop {
         parts.push("scoop".to_string());
     }
-    let mut out = if parts.is_empty() { "Empty inside.".to_string() } else { format!("Inside: {}.", parts.join(", ")) };
+    let mut out = if parts.is_empty() { "Empty inside".to_string() } else { format!("Inside: {}", parts.join(", ")) };
     if !b.has_room_inside() && !i.is_plain() {
-        out.push_str(" Built plain until it's 2u or taller.");
+        out.push_str(" · built plain until it's 2u or taller");
     }
     out
 }
 
-/// A bin's width (axis 0) or depth in cells, with any extensions: "2 cells +9".
-fn size_text(plan: &Plan, b: &Bin, axis: usize) -> String {
-    let ext = plan.ext_mm(b);
-    let mut v = plural(if axis == 0 { b.w } else { b.d }, "cell");
-    for e in [ext[axis], ext[axis + 2]] {
-        if e > 0.0 {
-            v.push_str(&format!(" +{}", gridplanner_core::fmt_mm(plan.drawer.units.from_mm(e))));
-        }
+/// "✓ On the baseplate · lip 39.4 of 98 mm", or the bin's problems.
+fn bin_status(u: UiTheme, plan: &Plan, b: &Bin) -> El {
+    let d = plan.drawer;
+    let mine: Vec<Issue> = plan.issues().into_iter().filter(|i| i.id() == b.id).collect();
+    if mine.is_empty() {
+        let at = if b.z == 0 { "On the baseplate".to_string() } else { format!("Stacked at {}u", b.z) };
+        let lip = format!(
+            "lip {} of {} {}",
+            fmt_len(plan.top_mm(b), d.units),
+            fmt_len(d.usable_height(), d.units),
+            d.units.suffix()
+        );
+        return text(format!("✓ {at} · {lip}")).key("ok").font(SMALL).color(u.ok).wrap();
     }
-    v
+    mine.iter().enumerate().fold(col().key("issues").gap(4.0), |c, (k, i)| {
+        c.child(text(format!("✕ {}", i.message(plan))).key(format!("issue-{k}")).font(SMALL).color(u.bad).wrap())
+    })
 }
 
-/// A bin's outer size line: "92.5 × 41.5 × 21 mm body + 4.4 lip".
-fn body_text(plan: &Plan, b: &Bin) -> String {
-    let u = plan.drawer.units;
-    let [w, d] = plan.inside_span(b);
-    format!(
-        "{} × {} × {} {} body + {} lip",
-        fmt_len(w - 0.5, u),
-        fmt_len(d - 0.5, u),
-        fmt_len(b.h as f64 * UNIT, u),
-        u.suffix(),
-        fmt_len(gridplanner_core::LIP, u)
-    )
-}
-
-/// The left panel in the bin editor: the bin's size and what's inside it.
-fn bin_editor(s: &State, t: Theme, b: &Bin) -> El {
-    let size = section(t, "bin-size", "Bin")
-        .child(bin_title(t, s.plan(), b))
-        .child(stepper(
-            t,
-            "w",
-            "Width",
-            size_text(s.plan(), b, 0),
+/// The inspector: only while a bin is selected.
+fn inspector(s: &State, u: UiTheme, b: &Bin) -> El {
+    let plan = s.plan();
+    let id = b.id;
+    let editing = s.editing.is_some();
+    let head = row()
+        .key("bin-title")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(el().size(14.0, 14.0).radius(4.0).fill(swatch(b.color)))
+        .child(text(format!("Bin {}", b.id)).font(TextStyle::new(14.0, 600.0)).color(u.text))
+        .child(chip_value(u, &plan.label(b)))
+        .child(el().grow(1.0))
+        .child(
+            el().key("bin-more")
+                .size(26.0, 24.0)
+                .center()
+                .radius(u.radius_small)
+                .hover(u.hover)
+                .press(u.press)
+                .focusable(true)
+                .label("More bin actions")
+                .on_press(|s: &mut State| s.toggle(Overlay::BinMenu))
+                .child(text("⋯").font(type_::TITLE).color(u.muted).a11y_hidden()),
+        );
+    let resize: [fn(&mut State); 6] = if editing {
+        [
             |s| s.resize_edited(-1, 0, 0),
             |s| s.resize_edited(1, 0, 0),
-        ))
-        .child(stepper(
-            t,
-            "d",
-            "Depth",
-            size_text(s.plan(), b, 1),
             |s| s.resize_edited(0, -1, 0),
             |s| s.resize_edited(0, 1, 0),
-        ))
-        .child(stepper(
-            t,
-            "h",
-            "Height",
-            format!("{}u", b.h),
             |s| s.resize_edited(0, 0, -1),
             |s| s.resize_edited(0, 0, 1),
-        ))
-        .child(note(t, &body_text(s.plan(), b)));
-    let cells = b.cell_list().len();
-    let shape_note = if s.paint {
-        "Click or drag over the bin's cells to turn them off, or back on. The bin stays in one piece; turning off a whole edge row shrinks it."
+        ]
     } else {
-        "Paint cells to make an L, U or any shape inside the bin's box."
+        [
+            |s| s.resize_selected(-1, 0, 0),
+            |s| s.resize_selected(1, 0, 0),
+            |s| s.resize_selected(0, -1, 0),
+            |s| s.resize_selected(0, 1, 0),
+            |s| s.resize_selected(0, 0, -1),
+            |s| s.resize_selected(0, 0, 1),
+        ]
     };
-    let shape = section(t, "shape", "Shape")
-        .child(
+    let mut c = card(u, "inspector")
+        .pin(None, Some(TOP), Some(GAP), None)
+        .w(INSPECTOR_W)
+        .gap(2.0)
+        .child(if editing { caps(u, "Size").mb(6.0) } else { head.mb(8.0) })
+        .child(stepper(u, "w", "Width", size_text(plan, b, 0), resize[0], resize[1]))
+        .child(stepper(u, "d", "Depth", size_text(plan, b, 1), resize[2], resize[3]))
+        .child(stepper(u, "h", "Height", format!("{}u", b.h), resize[4], resize[5]))
+        .child(text(body_text(plan, b)).key("body").font(MONO_SMALL).color(u.muted).mt(6.0).mb(8.0));
+    if editing {
+        let i = &b.inside;
+        let rowv = |k: &str, label: &str, v: String| {
             row()
-                .key("edit-mode")
-                .gap(6.0)
-                .child(chip(t, "mode-walls", "Draw walls", !s.paint).on_press(|s: &mut State| {
-                    s.paint = false;
-                    s.bump();
-                }))
-                .child(chip(t, "mode-cells", "Paint cells", s.paint).on_press(|s: &mut State| {
+                .key(k.to_string())
+                .w_full()
+                .h(28.0)
+                .center_y()
+                .child(text(label.to_string()).font(type_::BODY).color(u.muted).grow(1.0))
+                .child(text(v).font(MONO).color(u.text))
+        };
+        c = c
+            .child(sep(u).mb(10.0))
+            .child(caps(u, "Inside").mb(4.0))
+            .child(rowv("walls", "Walls", i.dividers.len().to_string()))
+            .child(rowv("cells", "Cells", b.cell_list().len().to_string()))
+            .child(rowv("tab", "Label tab", if i.label { "yes" } else { "no" }.into()))
+            .child(rowv("scoop-row", "Scoop", if i.scoop { "yes" } else { "no" }.into()));
+        if !b.has_room_inside() {
+            c = c.child(note(u, "Dividers, a label tab and a scoop need a bin 2u or taller.").mt(6.0));
+        }
+        return c.child(bin_status(u, plan, b).mt(8.0));
+    }
+    c.child(bin_status(u, plan, b)).child(note(u, &inside_summary(b)).mt(4.0)).child(
+        row()
+            .key("edit-bin")
+            .w_full()
+            .h(32.0)
+            .mt(12.0)
+            .gap(8.0)
+            .center()
+            .radius(u.radius_small)
+            .fill(u.chip)
+            .border(1.0, u.chip_line)
+            .hover(u.hover)
+            .press(u.press)
+            .focusable(true)
+            .label("Edit inside")
+            .help("Zoom in on the bin to draw dividers and set its tab and scoop (or double-click it)")
+            .on_press(move |s: &mut State| s.edit_bin(id))
+            .child(text("Edit inside").font(type_::LABEL).color(u.text).a11y_hidden())
+            .child(kbd(u, "↵")),
+    )
+}
+
+/// The bin editor's floating tool strip.
+fn tool_strip(s: &State, u: UiTheme, b: &Bin, window_w: f32) -> El {
+    let i = &b.inside;
+    let mut strip = row()
+        .key("tool-strip")
+        .h(44.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(u.radius)
+        .fill(if u.blur > 0.0 { u.panel } else { u.panel_solid })
+        .border(1.0, u.panel_line)
+        .shadow(12.0, 32.0, u.shadow)
+        .backdrop_blur(u.blur)
+        .child(toggle(u, "mode-walls", "⊢  Wall", !s.paint).help("Drag across the bin to draw a wall").on_press(
+            |s: &mut State| {
+                s.paint = false;
+                s.bump();
+            },
+        ))
+        .child(
+            toggle(u, "mode-cells", "▦  Paint cells", s.paint)
+                .help("Turn cells off or on to make an L, U or any shape")
+                .on_press(|s: &mut State| {
                     s.paint = true;
                     s.bump();
-                })),
+                }),
         )
-        .child(text(plural(cells as i32, "cell")).key("cell-count").font(type_::LABEL).color(t.text_secondary))
-        .child(note(t, shape_note));
-    let mut inside = section(t, "inside", "Inside");
-    if !b.has_room_inside() {
-        let mut msg = "Dividers, a label tab and a scoop need a bin 2u or taller.".to_string();
-        if !b.inside.is_plain() {
-            msg.push_str(" This bin keeps its settings, but is built plain until it's taller.");
-        }
-        inside = inside.child(note(t, &msg));
+        .child(el().w(1.0).h(22.0).fill(u.line));
+    if b.has_room_inside() {
+        let segs = DividerGrid::ALL
+            .into_iter()
+            .map(|g| {
+                segment(u, &format!("grid-{}", g.step()), g.name(), i.grid == g)
+                    .on_press(move |s: &mut State| s.edit_inside(|i, _| i.grid = g))
+            })
+            .collect();
+        let n = i.dividers.len();
+        strip = strip
+            .child(text("Snap").font(SMALL).color(u.muted).ml(2.0))
+            .child(segmented(u, "divider-grid", segs))
+            .child(el().w(1.0).h(22.0).fill(u.line))
+            .child(
+                toggle(u, "label-tab", "▭  Label tab", i.label)
+                    .help("A Gridfinity-style tab along the back wall")
+                    .on_press(|s: &mut State| s.edit_inside(|i, _| i.label = !i.label)),
+            )
+            .child(
+                toggle(u, "scoop", "◟  Scoop", i.scoop)
+                    .help("A finger scoop along the front wall")
+                    .on_press(|s: &mut State| s.edit_inside(|i, _| i.scoop = !i.scoop)),
+            )
+            .child(el().w(1.0).h(22.0).fill(u.line))
+            .child({
+                let t = toggle(u, "dividers-clear", "Clear", false).help("Remove every divider");
+                if n > 0 {
+                    t.on_press(|s: &mut State| s.edit_inside(|i, _| i.dividers.clear()))
+                } else {
+                    t.disabled(true).opacity(0.5)
+                }
+            });
     } else {
-        let i = &b.inside;
-        let n = i.dividers.len() as i32;
-        let mut grid = row().key("divider-grid").gap(6.0);
-        for g in DividerGrid::ALL {
-            grid = grid.child(
-                chip(t, &format!("grid-{}", g.step()), g.name(), i.grid == g)
-                    .on_press(move |s: &mut State| s.edit_inside(|i, _| i.grid = g)),
+        strip = strip.child(text("Walls, tab and scoop need 2u or taller").font(SMALL).color(u.muted).px(6.0));
+    }
+    // Centred over the view; its width is known only after layout, so estimate it.
+    let w = if b.has_room_inside() { 640.0 } else { 520.0 };
+    strip.pin(Some(((window_w - w) / 2.0).max(GAP)), Some(TOP), None, None)
+}
+
+/// The hint line: what the mouse does right now.
+fn hint(s: &State) -> &'static str {
+    if s.editing.is_some() && s.paint {
+        "Click or drag over cells to turn them off or on · drag beside the bin to orbit · esc returns"
+    } else if s.editing.is_some() {
+        "Drag across the bin to draw a wall · drag a wall to move it · click a wall to delete it · esc returns"
+    } else {
+        "Drag to move · ⌥-drag a side to resize · drag empty space to orbit · shift-drag or middle-drag to pan · ? for keys"
+    }
+}
+
+/// The title block: the drawing's facts in the bottom-right corner.
+fn title_block(s: &State, u: UiTheme) -> El {
+    let plan = s.plan();
+    let d = plan.drawer;
+    let layout = PlateLayout::new(&d);
+    let issues = plan.issues();
+    let cell = |k: &str, label: &str, value: String, color: Color| {
+        col()
+            .key(k.to_string())
+            .w(118.0)
+            .px(8.0)
+            .py(5.0)
+            .gap(1.0)
+            .border(0.5, u.title_line)
+            .child(text(label.to_string()).font(TextStyle::new(9.0, 500.0).tracking(0.5)).color(u.muted))
+            .child(text(value).font(MONO_SMALL).color(color))
+    };
+    let un = d.units;
+    let inside = format!("{}×{}×{}", fmt_len(d.width, un), fmt_len(d.depth, un), fmt_len(d.height, un));
+    let pieces = if d.have_baseplate { "YOURS".to_string() } else { format!("{} PIECES", layout.pieces.len()) };
+    let (plates, filament) = match &s.estimate.summary {
+        Some(sum) => {
+            let (g, _) = sum.weight();
+            let time = sum.minutes().map_or(String::new(), |m| format!(" · ~{}", fmt_minutes(m)));
+            (format!("{} PLATES", sum.plates.len()), format!("{g:.0} G{time}").to_uppercase())
+        }
+        None => ("…".into(), "…".into()),
+    };
+    let checks = if issues.is_empty() {
+        ("ALL FIT ✓".to_string(), u.ok)
+    } else {
+        (plural(issues.len() as i32, "issue").to_uppercase(), u.bad)
+    };
+    let r = |a: El, b: El, c: El| row().child(a).child(b).child(c);
+    col()
+        .key("title-block")
+        .pin(None, None, Some(GAP), Some(GAP))
+        .fill(if u.blur > 0.0 { u.panel } else { u.panel_solid })
+        .border(1.5, u.title_line)
+        .backdrop_blur(u.blur)
+        .child(
+            row()
+                .key("tb-head")
+                .w_full()
+                .px(10.0)
+                .py(6.0)
+                .border_sides([0.0, 0.0, 2.0, 0.0], u.accent)
+                .child(text("GRIDPLANNER").font(TextStyle::new(14.0, 700.0).tracking(1.6)).color(u.text)),
+        )
+        .child(r(
+            cell("tb-inside", "INSIDE", inside, u.text),
+            cell("tb-printer", "PRINTER", printer_short(&d.printer).to_uppercase(), u.text),
+            cell("tb-base", "BASEPLATE", pieces, u.text),
+        ))
+        .child(r(
+            cell("tb-kit", "KIT", format!("{} BINS", plan.bins.len()), u.text),
+            cell("tb-plates", "PLATES", plates, u.text),
+            cell("tb-checks", "CHECKS", checks.0, checks.1),
+        ))
+        .child(row().child(cell("tb-filament", "FILAMENT · TIME", filament, u.text).w(354.0)))
+}
+
+/// Everything that floats over the 3D view.
+pub fn floating(s: &State, viewport: Option<[f32; 4]>, window: (f32, f32)) -> Vec<El> {
+    let u = ui();
+    let mut out = Vec::new();
+    let editing = s.editing.and_then(|id| s.plan().bin(id));
+    match editing {
+        Some(b) => out.push(tool_strip(s, u, b, window.0)),
+        None => out.push(tray(s, u, viewport)),
+    }
+    if let Some(b) = s.selected.and_then(|id| s.plan().bin(id)) {
+        out.push(inspector(s, u, b));
+    }
+    out.push(
+        text(hint(s).to_uppercase()).key("hint").font(TextStyle::new(11.0, 500.0).tracking(0.7)).color(u.hint).pin(
+            Some(GAP + 4.0),
+            None,
+            None,
+            Some(GAP + 4.0),
+        ),
+    );
+    out.push(title_block(s, u));
+    if let Some(msg) = &s.status {
+        out.push(
+            row()
+                .key("status")
+                .pin(Some(GAP), None, None, Some(GAP + 30.0))
+                .max_w(window.0 * 0.55)
+                .px(12.0)
+                .py(7.0)
+                .gap(10.0)
+                .center_y()
+                .radius(u.radius)
+                .fill(u.panel_solid)
+                .border(1.0, u.panel_line)
+                .child(text(msg.clone()).font(SMALL).color(u.text).wrap().grow(1.0))
+                .child(
+                    el().key("status-close")
+                        .size(20.0, 20.0)
+                        .center()
+                        .radius(4.0)
+                        .hover(u.hover)
+                        .focusable(true)
+                        .label("Dismiss")
+                        .on_press(|s: &mut State| s.status = None)
+                        .child(text("×").font(type_::BODY).color(u.muted).a11y_hidden()),
+                ),
+        );
+    }
+    if let Some(field) = &s.link {
+        out.push(link_popover(u, field));
+    }
+    if s.overlay != Overlay::None {
+        // A press anywhere outside the open popover or menu closes it.
+        out.push(
+            el().key("scrim")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .fill(u.scrim)
+                .on_press(|s: &mut State| s.toggle(Overlay::None)),
+        );
+        out.push(match s.overlay {
+            Overlay::Setup => setup(s, u),
+            Overlay::Menu => app_menu(s, u),
+            Overlay::Palette => palette(s, u, window),
+            Overlay::Context { id, x, y } => {
+                bin_menu(s, u, id).pin(Some(x.min(window.0 - 250.0)), Some(y.min(window.1 - 300.0)), None, None)
+            }
+            Overlay::BinMenu => {
+                let id = s.selected.unwrap_or(0);
+                bin_menu(s, u, id).pin(None, Some(TOP + 40.0), Some(GAP + 10.0), None)
+            }
+            Overlay::Export => export_panel(s, u, window),
+            Overlay::Shortcuts => shortcuts(u, window),
+            Overlay::Checks => checks(s, u),
+            Overlay::None => el(),
+        });
+    }
+    out
+}
+
+/// Where a share link is pasted, with Open and Cancel.
+fn link_popover(u: UiTheme, field: &TextEdit) -> El {
+    let input = text_input(field, type_::BODY)
+        .key("link-input")
+        .label("Share link")
+        .placeholder("Paste a GridPlanner share link", u.muted)
+        .color(u.text)
+        .single_line()
+        .w(0.0)
+        .grow(1.0)
+        .h(28.0)
+        .align_y(rune::Align::Center)
+        .px(8.0)
+        .radius(u.radius_small)
+        .fill(u.field)
+        .border(1.0, u.chip_line)
+        .focus_border(u.accent)
+        .on_edit(|s: &mut State| s.link.get_or_insert_with(|| TextEdit::new(String::new())))
+        .on_submit(|s: &mut State, _: &mut Tx| s.open_link_field());
+    card(u, "link-row")
+        .pin(Some(70.0), Some(BAR_H + 6.0), None, None)
+        .w(520.0)
+        .gap(10.0)
+        .child(caps(u, "Open a share link"))
+        .child(
+            row()
+                .key("link-line")
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(input)
+                .child(button(u, "link-open", "Open", true).on_press(|s: &mut State| s.open_link_field()))
+                .child(button(u, "link-cancel", "Cancel", true).on_press(|s: &mut State| s.link = None)),
+        )
+}
+
+/// The drawer setup popover, from the document title.
+fn setup(s: &State, u: UiTheme) -> El {
+    let d = s.plan().drawer;
+    let units = segmented(
+        u,
+        "units",
+        vec![
+            segment(u, "mm", "mm", d.units == Units::Mm)
+                .on_press(|s: &mut State| s.set_drawer(|d| d.units = Units::Mm)),
+            segment(u, "in", "in", d.units == Units::Inch)
+                .on_press(|s: &mut State| s.set_drawer(|d| d.units = Units::Inch)),
+        ],
+    );
+    let dims = [(Field::Width, "W"), (Field::Depth, "D"), (Field::Height, "H")].into_iter().fold(
+        row().key("dims").w_full().gap(8.0),
+        |r, (f, p)| {
+            r.child(
+                row().key(format!("dim-{p}")).gap(6.0).center_y().child(text(p).font(MONO_SMALL).color(u.muted)).child(
+                    field_input(
+                        s,
+                        u,
+                        f,
+                        ["Width", "Depth", "Height"][["W", "D", "H"].iter().position(|x| *x == p).unwrap()],
+                        96.0,
+                    ),
+                ),
+            )
+        },
+    );
+    let drawer = col()
+        .key("drawer")
+        .w_full()
+        .gap(10.0)
+        .child(row().key("drawer-head").w_full().center_y().child(caps(u, "Drawer (inside)").grow(1.0)).child(units))
+        .child(dims)
+        .child(field(s, u, Field::Clearance, "Headroom under the lid"));
+
+    // The printer: one dropdown, its list opening in place.
+    let [bw, bd] = d.printer.bed();
+    let mut printer = col().key("printer").w_full().gap(8.0).child(caps(u, "Printer")).child(
+        row()
+            .key("printer-pick")
+            .w_full()
+            .h(30.0)
+            .px(10.0)
+            .center_y()
+            .radius(u.radius_small)
+            .fill(u.field)
+            .border(1.0, u.chip_line)
+            .hover(u.hover)
+            .press(u.press)
+            .focusable(true)
+            .label("Printer")
+            .on_press(|s: &mut State| {
+                s.printer_open = !s.printer_open;
+                s.bump();
+            })
+            .child(text(d.printer.name()).font(type_::BODY).color(u.text).grow(1.0))
+            .child(text(format!("{bw:.0} × {bd:.0}  ⌄")).font(MONO_SMALL).color(u.muted)),
+    );
+    if s.printer_open {
+        let mut options: Vec<Printer> = Printer::PRESETS.to_vec();
+        options.push(Printer::Custom { width: bw, depth: bd });
+        let mut list = col().key("printer-list").w_full().padding(4.0).radius(u.radius_small).fill(u.chip);
+        for (i, p) in options.into_iter().enumerate() {
+            let on = std::mem::discriminant(&d.printer) == std::mem::discriminant(&p);
+            let [w, dd] = p.bed();
+            list = list.child(
+                row()
+                    .key(format!("printer-{i}"))
+                    .w_full()
+                    .h(28.0)
+                    .px(8.0)
+                    .center_y()
+                    .radius(4.0)
+                    .fill(if on { u.toggled } else { Color::TRANSPARENT })
+                    .hover(u.hover)
+                    .press(u.press)
+                    .focusable(true)
+                    .label(p.name())
+                    .checked(on)
+                    .on_press(move |s: &mut State| {
+                        s.printer_open = false;
+                        s.set_drawer(|d| d.printer = p)
+                    })
+                    .child(text(p.name()).font(type_::BODY).color(u.text).grow(1.0))
+                    .child(
+                        text(if matches!(p, Printer::Custom { .. }) {
+                            String::new()
+                        } else {
+                            format!("{w:.0} × {dd:.0}")
+                        })
+                        .font(MONO_SMALL)
+                        .color(u.muted),
+                    ),
             );
         }
-        inside = inside
-            .child(
-                row()
-                    .key("features")
-                    .gap(6.0)
-                    .child(
-                        chip(t, "label-tab", "Label tab", i.label)
-                            .help("A Gridfinity-style tab along the back wall")
-                            .on_press(|s: &mut State| s.edit_inside(|i, _| i.label = !i.label)),
-                    )
-                    .child(
-                        chip(t, "scoop", "Scoop", i.scoop)
-                            .help("A finger scoop along the front wall")
-                            .on_press(|s: &mut State| s.edit_inside(|i, _| i.scoop = !i.scoop)),
-                    ),
-            )
-            .child(text("Divider snap").font(type_::BODY).color(t.text))
-            .child(grid)
-            .child(
-                row()
-                    .key("divider-actions")
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        button(t, "dividers-clear", "Clear dividers", n > 0)
-                            .on_press(|s: &mut State| s.edit_inside(|i, _| i.dividers.clear())),
-                    )
-                    .child(text(plural(n, "divider")).key("divider-count").font(type_::LABEL).color(t.text_secondary)),
-            )
-            .child(note(t, "Walls keep 5 mm from the outer walls and 4 mm from parallel walls; dividers and the tab stop 1 mm under the stacking lip."));
+        printer = printer.child(list);
     }
-    col().key("left").w(PANEL_W).h_full().fill(t.bg).child(
-        col()
-            .key("left-scroll")
-            .w_full()
-            .padding(14.0)
-            .gap(18.0)
-            .child(size)
-            .child(shape)
-            .child(inside)
-            .scroll(ScrollSpec::default())
-            .grow(1.0)
-            .min_h(0.0),
+    if matches!(d.printer, Printer::Custom { .. }) {
+        printer =
+            printer.child(field(s, u, Field::BedWidth, "Bed width")).child(field(s, u, Field::BedDepth, "Bed depth"));
+    }
+
+    // The baseplate: print or keep, where the leftover goes (a 3×3 anchor), and the wall gap.
+    let layout = PlateLayout::new(&d);
+    let g = layout.grid;
+    let [pl, pf, pr, pb] = g.padding();
+    let side = |a: f64, b: f64, an: &str, bn: &str| -> String {
+        let (v, n) = if a > b + 0.05 {
+            (a, an)
+        } else if b > a + 0.05 {
+            (b, bn)
+        } else {
+            (a + b, "split")
+        };
+        if v < 0.05 { "none".into() } else { format!("{} {} {n}", fmt_len(v, d.units), d.units.suffix()) }
+    };
+    let leftover = format!("{} · {}", side(pl, pr, "left", "right"), side(pf, pb, "front", "back"));
+    let mut anchor = col().key("anchor").gap(3.0);
+    for j in 0..3 {
+        let mut line = row().gap(3.0);
+        for i in 0..3 {
+            let px = [Pad::Start, Pad::Even, Pad::End][i];
+            // The top row is the back.
+            let py = [Pad::End, Pad::Even, Pad::Start][j];
+            let on = d.pad == [px, py];
+            line = line.child(
+                el().key(format!("pad-{i}-{j}"))
+                    .size(20.0, 20.0)
+                    .radius(3.0)
+                    .fill(if on { u.accent } else { u.field })
+                    .border(1.0, if on { u.accent } else { u.chip_line })
+                    .hover(u.hover)
+                    .press(u.press)
+                    .focusable(true)
+                    .label(format!("Leftover {} and {}", ["left", "even", "right"][i], ["back", "even", "front"][j]))
+                    .checked(on)
+                    .on_press(move |s: &mut State| s.set_drawer(|d| d.pad = [px, py])),
+            );
+        }
+        anchor = anchor.child(line);
+    }
+    let mut baseplate = col()
+        .key("baseplate")
+        .w_full()
+        .gap(10.0)
+        .child(caps(u, "Baseplate"))
+        .child(segmented(
+            u,
+            "have",
+            vec![
+                segment(u, "print-plate", "Print one", !d.have_baseplate)
+                    .grow(1.0)
+                    .on_press(|s: &mut State| s.set_drawer(|d| d.have_baseplate = false)),
+                segment(u, "have-plate", "I already have one", d.have_baseplate)
+                    .grow(1.0)
+                    .on_press(|s: &mut State| s.set_drawer(|d| d.have_baseplate = true)),
+            ],
+        ))
+        .child(
+            row()
+                .key("leftover")
+                .w_full()
+                .center_y()
+                .gap(10.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(2.0)
+                        .child(text("Leftover space goes").font(type_::BODY).color(u.muted))
+                        .child(text(leftover).key("leftover-mm").font(MONO_SMALL).color(u.text)),
+                )
+                .child(anchor),
+        )
+        .child(field(s, u, Field::WallGap, "Wall gap"));
+    let cols = layout.pieces.iter().map(|p| p.index[0]).max().map_or(0, |m| m + 1);
+    let rows = layout.pieces.iter().map(|p| p.index[1]).max().map_or(0, |m| m + 1);
+    let summary = if d.have_baseplate {
+        format!("{} × {} cells · your baseplate (not exported) · fits {}u", g.cols, g.rows, s.plan().max_units())
+    } else {
+        format!(
+            "{} × {} cells · {} ({cols} × {rows}) · fits {}u",
+            g.cols,
+            g.rows,
+            plural(layout.pieces.len() as i32, "piece"),
+            s.plan().max_units()
+        )
+    };
+    baseplate = baseplate.child(text(summary).key("summary").font(MONO_SMALL).color(u.muted).wrap());
+    if g.cols == 0 || g.rows == 0 {
+        baseplate = baseplate
+            .child(text(format!("The drawer is smaller than one {PITCH:.0} mm cell.")).font(SMALL).color(u.bad).wrap());
+    } else if !layout.fits {
+        baseplate = baseplate.child(text("Some pieces are larger than the bed.").font(SMALL).color(u.bad).wrap());
+    }
+    let mut c = popover(u, "setup")
+        .pin(Some(if crate::IN_WINDOW_MENU { 60.0 } else { 80.0 }), Some(BAR_H + 6.0), None, None)
+        .w(440.0)
+        .gap(12.0)
+        .child(drawer)
+        .child(sep(u))
+        .child(printer)
+        .child(sep(u))
+        .child(baseplate);
+    if !d.have_baseplate {
+        let pins = format!(
+            "Pin holes {}→{} · {} deep",
+            fmt_len(d.pins.mouth, Units::Mm),
+            fmt_len(d.pins.end, Units::Mm),
+            fmt_len(d.pins.depth, Units::Mm)
+        );
+        c = c.child(sep(u)).child(
+            row()
+                .key("advanced")
+                .w_full()
+                .h(26.0)
+                .center_y()
+                .radius(4.0)
+                .hover(u.hover)
+                .press(u.press)
+                .focusable(true)
+                .label("Advanced")
+                .checked(s.advanced)
+                .on_press(|s: &mut State| {
+                    s.advanced = !s.advanced;
+                    s.bump();
+                })
+                .child(text(pins).font(MONO_SMALL).color(u.muted).grow(1.0))
+                .child(text(if s.advanced { "Advanced ▾" } else { "Advanced ▸" }).font(SMALL).color(u.muted)),
+        );
+        if s.advanced {
+            c = c
+                .child(note(u, "Pieces join with 1.75 mm filament pins in tapered holes across each seam."))
+                .child(field(s, u, Field::PinMouth, "Hole mouth"))
+                .child(field(s, u, Field::PinEnd, "Hole end"))
+                .child(field(s, u, Field::PinDepth, "Hole depth"));
+        }
+    }
+    c
+}
+
+/// A menu row: its title, and its shortcut on the right.
+fn menu_row(u: UiTheme, key: String, title: &str, keys: &str, enabled: bool, danger: bool) -> El {
+    let r = row()
+        .key(key)
+        .w_full()
+        .h(28.0)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(4.0)
+        .label(title)
+        .child(
+            text(title.to_string())
+                .font(type_::BODY)
+                .color(if !enabled {
+                    u.muted
+                } else if danger {
+                    u.bad
+                } else {
+                    u.text
+                })
+                .grow(1.0)
+                .a11y_hidden(),
+        )
+        .child(text(keys.to_string()).font(SMALL).color(u.muted).a11y_hidden());
+    if enabled {
+        r.focus_highlight(u.hover).hover(u.hover).press(u.press).focusable(true)
+    } else {
+        r.disabled(true).opacity(0.55)
+    }
+}
+
+/// The ≡ menu (web and platforms without a native menu bar): the same File, Edit, View, Bin and
+/// Help commands.
+fn app_menu(s: &State, u: UiTheme) -> El {
+    let mut c =
+        popover(u, "app-menu-list").pin(Some(12.0), Some(BAR_H + 4.0), None, None).w(260.0).padding(5.0).gap(0.0);
+    for (k, menu) in ["File", "Edit", "View", "Bin", "Help"].into_iter().enumerate() {
+        if k > 0 {
+            c = c.child(sep(u).my(4.0));
+        }
+        c = c.child(caps(u, menu).px(10.0).py(4.0));
+        for cmd in Cmd::ALL.into_iter().filter(|c| c.menu() == menu) {
+            c = c.child(
+                menu_row(u, format!("menu-{cmd:?}").to_lowercase(), cmd.title(), cmd.keys(), cmd.enabled(s), false)
+                    .on_press(move |s: &mut State, tx: &mut Tx| cmd.run(s, tx)),
+            );
+        }
+    }
+    c
+}
+
+/// The bin's menu: from right-clicking it, or its ⋯ button.
+fn bin_menu(s: &State, u: UiTheme, id: u32) -> El {
+    let Some(b) = s.plan().bin(id) else { return el() };
+    let h = b.h;
+    let editing = s.editing.is_some();
+    let mut colours = row().key("ctx-colours").gap(5.0).px(10.0).py(4.0);
+    for i in 0..COLORS.len() as u8 {
+        colours = colours.child(
+            el().key(format!("ctx-colour-{i}"))
+                .size(18.0, 18.0)
+                .radius(4.0)
+                .fill(swatch(i))
+                .border(if b.color == i { 2.0 } else { 1.0 }, if b.color == i { u.text } else { u.chip_line })
+                .focusable(true)
+                .label(format!("Colour {}", i + 1))
+                .on_press(move |s: &mut State| {
+                    s.ed.edit(|p| {
+                        if let Some(b) = p.bins.iter_mut().find(|b| b.id == id) {
+                            b.color = i;
+                        }
+                    });
+                    s.bump();
+                }),
+        );
+    }
+    let height = row()
+        .key("ctx-height")
+        .w_full()
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .child(text("Height").font(type_::BODY).color(u.text).grow(1.0))
+        .child(button(u, "ctx-shorter", "−", h > 1).h(22.0).px(8.0).on_press(move |s: &mut State| {
+            s.selected = Some(id);
+            s.resize_selected(0, 0, -1)
+        }))
+        .child(text(format!("{h}u")).font(MONO).color(u.text).w(34.0).align(rune::Align::Center))
+        .child(button(u, "ctx-taller", "+", true).h(22.0).px(8.0).on_press(move |s: &mut State| {
+            s.selected = Some(id);
+            s.resize_selected(0, 0, 1)
+        }));
+    let run = |cmd: Cmd| {
+        move |s: &mut State, tx: &mut Tx| {
+            s.selected = Some(id);
+            cmd.run(s, tx)
+        }
+    };
+    let mut c = popover(u, "bin-menu").w(240.0).padding(5.0).gap(0.0);
+    if !editing {
+        c = c.child(menu_row(u, "ctx-edit".into(), "Edit inside", "↵", true, false).on_press(run(Cmd::EditInside)));
+    }
+    c = c.child(menu_row(u, "ctx-duplicate".into(), "Duplicate", "⌘D", true, false).on_press(run(Cmd::Duplicate)));
+    if !editing {
+        c = c.child(menu_row(u, "ctx-rotate".into(), "Rotate a quarter", "R", true, false).on_press(run(Cmd::Rotate)));
+    }
+    c.child(sep(u).my(4.0))
+        .child(height)
+        .child(colours)
+        .child(sep(u).my(4.0))
+        .child(menu_row(u, "ctx-delete".into(), "Delete", "⌫", true, true).on_press(run(Cmd::Delete)))
+}
+
+/// The ⌘K palette.
+fn palette(s: &State, u: UiTheme, window: (f32, f32)) -> El {
+    let items = palette_items(s, &s.palette.text);
+    let sel = s.palette_sel.min(items.len().saturating_sub(1));
+    let input = text_input(&s.palette, TextStyle::new(16.0, 400.0))
+        .key("palette-input")
+        .label("Command")
+        .placeholder("Add a bin (2x1x3, L 3x2) or run a command", u.muted)
+        .color(u.text)
+        .single_line()
+        .w(0.0)
+        .grow(1.0)
+        .h(30.0)
+        .align_y(rune::Align::Center)
+        .caret_color(u.accent)
+        .on_edit(|s: &mut State| &mut s.palette)
+        .on_input_change(|s: &mut State, _: &mut Tx| {
+            s.palette_sel = 0;
+            s.bump();
+        })
+        .on_submit(|s: &mut State, tx: &mut Tx| s.run_palette(tx));
+    let mut list = col().key("palette-list").w_full().py(4.0);
+    let mut group = "";
+    for (i, it) in items.iter().enumerate().take(14) {
+        if it.group != group {
+            group = it.group;
+            let label = match (group, s.selected) {
+                ("Selected", Some(id)) => format!("Selected · Bin {id}"),
+                _ => group.to_string(),
+            };
+            list = list.child(caps(u, &label).px(16.0).pt(10.0).pb(4.0));
+        }
+        let on = i == sel;
+        let act = it.act.clone();
+        list = list.child(
+            row()
+                .key(format!("palette-{i}"))
+                .w_full()
+                .h(34.0)
+                .px(16.0)
+                .gap(10.0)
+                .center_y()
+                .fill(if on { u.chip } else { Color::TRANSPARENT })
+                .hover(u.hover)
+                .press(u.press)
+                .label(it.title.clone())
+                .on_press(move |s: &mut State, tx: &mut Tx| run_item(s, &act, tx))
+                .child(el().w(3.0).h(34.0).ml(-16.0).mr(3.0).fill(if on { u.accent } else { Color::TRANSPARENT }))
+                .child(text(it.title.clone()).font(TextStyle::new(13.5, 400.0)).color(u.text).grow(1.0).a11y_hidden())
+                .child(if it.keys.is_empty() { el() } else { kbd(u, it.keys) }),
+        );
+    }
+    if items.is_empty() {
+        list = list.child(note(u, "Nothing matches").px(16.0).py(10.0));
+    }
+    let w = 600.0;
+    popover(u, "palette")
+        .pin(Some(((window.0 - w) / 2.0).max(GAP)), Some(150.0), None, None)
+        .w(w)
+        .padding(0.0)
+        .gap(0.0)
+        .child(
+            row()
+                .key("palette-q")
+                .w_full()
+                .px(16.0)
+                .py(10.0)
+                .gap(10.0)
+                .center_y()
+                .border_sides([0.0, 0.0, 1.0, 0.0], u.line)
+                .child(text("⌕").font(TextStyle::new(16.0, 400.0)).color(u.muted))
+                .child(input),
+        )
+        .child(list)
+}
+
+/// Keyboard shortcuts and mouse controls (Help › Keyboard Shortcuts, or ?).
+fn shortcuts(u: UiTheme, window: (f32, f32)) -> El {
+    let rows = [
+        ("Move a bin", "Drag it"),
+        ("Resize", "⌥-drag a side, or the top for height"),
+        ("Orbit", "Drag empty space, or right-drag"),
+        ("Pan", "⇧-drag or middle-drag · two-finger scroll · arrows or WASD"),
+        ("Zoom", "Mouse wheel, pinch or ⌘-scroll · + and −"),
+        ("Frame", "F: the selected bin, or the drawer"),
+        ("Reset view", "0 or Home"),
+        ("Rotate", "R turns the selected bin a quarter"),
+        ("Edit inside", "Double-click a bin, or ↵"),
+        ("Bin menu", "Right-click a bin"),
+        ("Delete", "⌫"),
+        ("Undo / redo", "⌘Z / ⇧⌘Z"),
+        ("Commands", "⌘K"),
+    ];
+    let w = 520.0;
+    rows.into_iter().fold(
+        popover(u, "shortcuts")
+            .pin(Some(((window.0 - w) / 2.0).max(GAP)), Some(120.0), None, None)
+            .w(w)
+            .gap(6.0)
+            .child(caps(u, "Controls").mb(4.0)),
+        |c, (what, how)| {
+            c.child(
+                row()
+                    .key(format!("key-{}", what.to_lowercase().replace(' ', "-")))
+                    .w_full()
+                    .gap(12.0)
+                    .child(text(what).font(type_::LABEL).color(u.text).w(110.0))
+                    .child(text(how).font(SMALL).color(u.muted).wrap().grow(1.0)),
+            )
+        },
     )
+}
+
+/// The checks, opened from the status pill.
+fn checks(s: &State, u: UiTheme) -> El {
+    let plan = s.plan();
+    let issues = plan.issues();
+    let mut c = popover(u, "checks-list")
+        .pin(None, Some(BAR_H + 6.0), Some(120.0), None)
+        .w(340.0)
+        .gap(8.0)
+        .child(caps(u, "Checks"));
+    if issues.is_empty() {
+        let msg = if plan.bins.is_empty() { "No bins yet." } else { "Every bin is supported and fits under the lid." };
+        c = c.child(text(msg).font(SMALL).color(u.ok).wrap());
+    }
+    if issues.iter().any(|i| matches!(i, Issue::OutsideGrid { .. })) {
+        c = c.child(button(u, "fit", "Pull bins inside the drawer", true).w_full().on_press(|s: &mut State| {
+            s.ed.edit(|p| p.fit_bins());
+            s.bump();
+        }));
+    }
+    for (k, i) in issues.iter().enumerate() {
+        let id = i.id();
+        c = c.child(
+            row()
+                .key(format!("check-{k}"))
+                .w_full()
+                .padding(8.0)
+                .radius(u.radius_small)
+                .fill(Color { a: 0.12, ..u.bad })
+                .hover(u.hover)
+                .focusable(true)
+                .on_press(move |s: &mut State| {
+                    s.selected = Some(id);
+                    s.overlay = Overlay::None;
+                    s.bump();
+                })
+                .child(text(i.message(plan)).font(SMALL).color(u.text).wrap().grow(1.0)),
+        );
+    }
+    c
+}
+
+/// The export panel: format, the plates and totals, the print settings, and Export.
+fn export_panel(s: &State, u: UiTheme, window: (f32, f32)) -> El {
+    popover(u, "export-panel")
+        .pin(None, Some(BAR_H + 6.0), Some(GAP), None)
+        .w(380.0)
+        .padding(0.0)
+        .child(
+            col()
+                .key("export-scroll")
+                .w_full()
+                .padding(GAP)
+                .gap(12.0)
+                .child(kit_section(s, u))
+                .scroll(ScrollSpec::default())
+                .h((window.1 - BAR_H - 120.0).clamp(160.0, 640.0)),
+        )
+        .child(
+            row()
+                .key("export-foot")
+                .w_full()
+                .padding(GAP)
+                .border_sides([1.0, 0.0, 0.0, 0.0], u.line)
+                .child(note(u, export_help(s.plan().print.export)).grow(1.0).mr(10.0))
+                .child(primary(u, "export-go", "Export…").on_press(|s: &mut State, tx: &mut Tx| {
+                    s.overlay = Overlay::None;
+                    export_kit(s, tx)
+                })),
+        )
 }
 
 fn options(title: &str, name: &str, kind: &str, ext: &str) -> FileDialogOptions {
@@ -808,29 +1566,30 @@ pub fn export_kit(s: &mut State, tx: &mut Tx) {
 
 /// The kit: what an export writes, the plates it lays out with their filament and time, and the
 /// print settings behind the estimates.
-fn kit_section(s: &State, t: Theme) -> El {
+fn kit_section(s: &State, u: UiTheme) -> El {
     let plan = s.plan();
     let print = plan.print;
-    let mut formats = row().key("export-format").gap(6.0);
+    let mut formats =
+        row().key("export-format").padding(2.0).gap(2.0).radius(u.radius_small).fill(u.chip).border(1.0, u.chip_line);
     for f in ExportFormat::ALL {
         formats = formats.child(
-            chip(t, &format!("export-{}", f.name()), f.name(), print.export == f)
+            segment(u, &format!("export-{}", f.name()), f.name(), print.export == f)
                 .help(export_help(f))
                 .on_press(move |s: &mut State| s.set_print(|p| p.export = f)),
         );
     }
-    let mut sec = section(t, "kit", "Kit").child(formats);
+    let mut sec = col().key("kit").w_full().gap(10.0).child(caps(u, "Kit")).child(formats);
     sec = match &s.estimate.summary {
-        None => sec.child(note(t, "Laying out plates…")),
+        None => sec.child(note(u, "Laying out plates…")),
         Some(sum) => {
-            let mut sec = sec.child(totals_card(t, sum, s.estimate.stale(plan)));
+            let mut sec = sec.child(totals_card(u, sum, s.estimate.stale(plan)));
             for (i, plate) in sum.plates.iter().enumerate() {
-                sec = sec.child(plate_row(t, sum, i, plate));
+                sec = sec.child(plate_row(u, sum, i, plate));
             }
             sec
         }
     };
-    let pick = |key: &str, label: &str, on: bool| chip(t, key, label, on).h(24.0).px(8.0);
+    let pick = |key: &str, label: &str, on: bool| segment(u, key, label, on).h(24.0).px(8.0);
     let mut materials = row().key("material").gap(4.0);
     for m in Material::ALL {
         materials = materials.child(
@@ -860,14 +1619,14 @@ fn kit_section(s: &State, t: Theme) -> El {
             .w_full()
             .center_y()
             .gap(8.0)
-            .child(text(label.to_string()).font(type_::LABEL).color(t.text).w(52.0))
+            .child(text(label.to_string()).font(type_::LABEL).color(u.text).w(52.0))
             .child(control)
     };
     sec.child(labelled("row-material", "Material", materials))
         .child(labelled("row-infill", "Infill", infills))
         .child(labelled("row-walls", "Walls", walls))
         .child(note(
-            t,
+            u,
             &format!(
                 "Estimates assume {:.2} mm lines and {} mm layers with {} top and {} bottom skin layers, and are fitted to OrcaSlicer's 0.20 mm Standard profiles. Your slicer has the real numbers.",
                 Print::LINE_WIDTH,
@@ -879,7 +1638,7 @@ fn kit_section(s: &State, t: Theme) -> El {
 }
 
 /// Parts, plates, filament and time in one card.
-fn totals_card(t: Theme, sum: &PrintSummary, stale: bool) -> El {
+fn totals_card(u: UiTheme, sum: &PrintSummary, stale: bool) -> El {
     let n = sum.plates.len();
     let (g, m) = sum.weight();
     let time = match sum.minutes() {
@@ -891,8 +1650,8 @@ fn totals_card(t: Theme, sum: &PrintSummary, stale: bool) -> El {
         .w_full()
         .gap(4.0)
         .padding(10.0)
-        .radius(radius::MD)
-        .fill(t.card)
+        .radius(u.radius_small)
+        .fill(u.chip)
         .child(
             text(format!(
                 "{} part{} on {n} plate{}",
@@ -902,9 +1661,9 @@ fn totals_card(t: Theme, sum: &PrintSummary, stale: bool) -> El {
             ))
             .key("totals-title")
             .font(type_::TITLE)
-            .color(t.text),
+            .color(u.text),
         )
-        .child(note(t, &format!("{g:.0} g · {m:.1} m of {} · {time}", sum.print.material.name())));
+        .child(note(u, &format!("{g:.0} g · {m:.1} m of {} · {time}", sum.print.material.name())));
     let pieces = sum.count_of(PartKind::Baseplate);
     let bins = sum.count_of(PartKind::Bin);
     let mut counts = format!("{bins} bin{}", if bins == 1 { "" } else { "s" });
@@ -914,25 +1673,25 @@ fn totals_card(t: Theme, sum: &PrintSummary, stale: bool) -> El {
     if sum.count_of(PartKind::PinTest) > 0 {
         counts.push_str(", pin-fit test");
     }
-    card = card.child(note(t, &counts));
+    card = card.child(note(u, &counts));
     if sum.pins > 0 {
         card =
-            card.child(note(t, &format!("Plus {} pins cut from filament, {:.0} mm each.", sum.pins, sum.pin_length)));
+            card.child(note(u, &format!("Plus {} pins cut from filament, {:.0} mm each.", sum.pins, sum.pin_length)));
     }
     if stale {
-        card = card.child(text("Updating…").key("updating").font(type_::LABEL).color(t.text_secondary));
+        card = card.child(text("Updating…").key("updating").font(type_::LABEL).color(u.muted));
     }
     card
 }
 
 /// One plate: a small top view of the bed with its parts, its name, what's on it, and its
 /// filament and time.
-fn plate_row(t: Theme, sum: &PrintSummary, i: usize, plate: &Plate) -> El {
+fn plate_row(u: UiTheme, sum: &PrintSummary, i: usize, plate: &Plate) -> El {
     const SIZE: f32 = 56.0;
     let bed = sum.printer.bed();
     let k = SIZE / bed[0].max(bed[1]) as f32;
     let (bw, bh) = (bed[0] as f32 * k, bed[1] as f32 * k);
-    let mut thumb = el().key("thumb").size(bw, bh).radius(3.0).fill(t.bg).border(1.0, t.card_border);
+    let mut thumb = el().key("thumb").size(bw, bh).radius(3.0).fill(u.field).border(1.0, u.chip_line);
     for (j, it) in plate.items.iter().enumerate() {
         let [x0, y0, x1, y1] = footprint(it, &sum.stats[it.part]);
         let colour = match sum.parts[it.part].kind {
@@ -955,13 +1714,13 @@ fn plate_row(t: Theme, sum: &PrintSummary, i: usize, plate: &Plate) -> El {
         .key("info")
         .gap(2.0)
         .grow(1.0)
-        .child(text(format!("{}. {}", i + 1, plate.name)).key("name").font(type_::LABEL).color(t.text).wrap())
-        .child(note(t, &sum.plate_contents(plate)))
-        .child(note(t, &format!("{g:.0} g · {time} · {} mm tall", gridplanner_core::fmt_mm(plate.height))));
+        .child(text(format!("{}. {}", i + 1, plate.name)).key("name").font(type_::LABEL).color(u.text).wrap())
+        .child(note(u, &sum.plate_contents(plate)))
+        .child(note(u, &format!("{g:.0} g · {time} · {} mm tall", gridplanner_core::fmt_mm(plate.height))));
     if plate.oversize {
-        info = info.child(text("A part is larger than the bed.").font(type_::LABEL).color(red()).wrap());
+        info = info.child(text("A part is larger than the bed.").font(type_::LABEL).color(u.bad).wrap());
     } else if plate.in_exclusion {
-        info = info.child(note(t, "Can't clear the P1/X1 front-left exclusion zone; fine on an A1."));
+        info = info.child(note(u, "Can't clear the P1/X1 front-left exclusion zone; fine on an A1."));
     }
     row().key(format!("plate-{i}")).w_full().gap(10.0).child(thumb).child(info)
 }

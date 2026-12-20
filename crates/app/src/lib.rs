@@ -1,8 +1,9 @@
 //! GridPlanner: plan a Gridfinity drawer in 3D and export a printable kit.
 
+pub(crate) mod commands;
 mod estimate;
 pub(crate) mod input;
-mod panels;
+pub(crate) mod panels;
 pub mod persist;
 pub mod theme;
 mod view3d;
@@ -14,17 +15,43 @@ use gridplanner_core::{
     Printer, UNIT, Units, from_link, session_from_json, session_to_json, share_link,
 };
 use gridplanner_render3d::{Camera, MAX_PITCH, Preset, Vec3, ray_plane_y};
-use rune::tok;
-use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, TextEdit, Tx, col, row};
+use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, TextEdit, Tx, el};
 
 pub const SLOT: u32 = 7;
+
+/// Whether the app's commands live in an in-window ≡ menu: on the web and wherever there's no
+/// macOS menu bar. On macOS they are native menu bar items.
+pub const IN_WINDOW_MENU: bool = cfg!(any(target_arch = "wasm32", not(target_os = "macos")));
+
+/// The popover or menu that is open over the view, if any.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Overlay {
+    None,
+    /// Drawer setup, from the document title.
+    Setup,
+    /// The ≡ menu.
+    Menu,
+    /// The ⌘K command palette.
+    Palette,
+    /// A bin's right-click menu, at a point in the window.
+    Context {
+        id: u32,
+        x: f32,
+        y: f32,
+    },
+    /// The selected bin's ⋯ menu.
+    BinMenu,
+    Export,
+    Shortcuts,
+    Checks,
+}
 
 /// How close and how far the camera may get, mm.
 pub const MIN_DIST: f32 = 80.0;
 pub const MAX_DIST: f32 = 6000.0;
 
 /// Bin colours (sRGB), indexed by `Bin::color`: the theme's palette.
-pub const COLORS: [[f32; 4]; 8] = theme::BLUEPRINT.scene.bins;
+pub const COLORS: [[f32; 4]; 8] = gridplanner_render3d::SceneStyle::BLUEPRINT.bins;
 
 /// A length for a dimension line: at most one decimal, "83.5", "472".
 pub fn fmt_dim(v: f64) -> String {
@@ -81,10 +108,13 @@ pub enum Handle {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gesture {
     Idle,
+    /// Orbiting from a drag on empty space or a right-drag; a right-click on a bin that doesn't
+    /// move opens that bin's menu (`menu`).
     Orbit {
         yaw: f32,
         pitch: f32,
         moved: bool,
+        menu: Option<u32>,
     },
     /// Sliding the view with the middle button or Shift-drag, from the camera at the press.
     Pan {
@@ -276,6 +306,13 @@ pub struct State {
     pub estimate: estimate::Estimate,
     /// The "Open link" field, while it shows: a share link being pasted in.
     pub link: Option<TextEdit>,
+    pub overlay: Overlay,
+    /// The ⌘K palette's query and highlighted row.
+    pub palette: TextEdit,
+    pub palette_sel: usize,
+    /// In drawer setup: the printer list is open; the pin-hole fields show.
+    pub printer_open: bool,
+    pub advanced: bool,
 }
 
 impl Default for State {
@@ -308,6 +345,11 @@ impl State {
             autosave: None,
             estimate: Default::default(),
             link: None,
+            overlay: Overlay::None,
+            palette: TextEdit::new(String::new()),
+            palette_sel: 0,
+            printer_open: false,
+            advanced: false,
         };
         s.next_color = s.ed.plan.bins.len() as u8;
         s
@@ -439,12 +481,60 @@ impl State {
 
     /// Adds a bin from the palette at the first free floor spot (or on top at the origin).
     pub fn add_preset(&mut self, p: BinPreset) {
+        self.add_bin(p.w, p.d, p.h, p.off);
+    }
+
+    /// Adds a `w` × `d` bin `h` units tall with the `off` cells turned off, at the first free
+    /// floor spot (or on top at the origin), and selects it.
+    pub fn add_bin(&mut self, w: i32, d: i32, h: u32, off: &[[i32; 2]]) {
         let color = self.take_color();
-        let (x, y) = self.ed.plan.free_spot_shaped(p.w, p.d, p.off).unwrap_or((0, 0));
+        let (x, y) = self.ed.plan.free_spot_shaped(w, d, off).unwrap_or((0, 0));
         let mut id = 0;
-        self.ed.edit(|plan| id = plan.add_shaped(x, y, p.w, p.d, p.off, p.h, color));
+        self.ed.edit(|plan| id = plan.add_shaped(x, y, w, d, off, h, color));
         self.selected = Some(id);
         self.bump();
+    }
+
+    /// Adds a copy of the selected bin (its size, shape, height and insides) at the first free
+    /// spot, as one undo step, and selects it.
+    pub fn duplicate_selected(&mut self) {
+        let Some(b) = self.selected.and_then(|id| self.ed.plan.bin(id)).cloned() else { return };
+        let color = self.take_color();
+        let (x, y) = self.ed.plan.free_spot_shaped(b.w, b.d, &b.off).unwrap_or((0, 0));
+        let mut id = 0;
+        self.ed.edit(|plan| {
+            id = plan.add_shaped(x, y, b.w, b.d, &b.off, b.h, color);
+            plan.edit_inside(id, |i, fp| {
+                *i = b.inside.clone();
+                i.fit(fp);
+            });
+        });
+        self.selected = Some(id);
+        self.status = Some(format!("Duplicated Bin {} as Bin {id}", b.id));
+        self.bump();
+    }
+
+    /// Opens `o`, or closes it if it is open.
+    pub fn toggle(&mut self, o: Overlay) {
+        self.overlay = if self.overlay == o { Overlay::None } else { o };
+        self.printer_open = false;
+        self.bump();
+    }
+
+    pub fn open_palette(&mut self) {
+        self.palette = TextEdit::new(String::new());
+        self.palette_sel = 0;
+        self.overlay = Overlay::Palette;
+        self.bump();
+    }
+
+    /// Runs the palette's highlighted row.
+    pub fn run_palette(&mut self, tx: &mut Tx) {
+        let items = commands::palette_items(self, &self.palette.text);
+        if let Some(it) = items.get(self.palette_sel.min(items.len().saturating_sub(1))) {
+            let act = it.act.clone();
+            commands::run_item(self, &act, tx);
+        }
     }
 
     /// Turns the selected bin a quarter clockwise, seen from above (the R key).
@@ -1006,30 +1096,64 @@ fn scene_inches(s: &mut State) {
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    // The palette's own keys, while its field has focus.
+    if s.overlay == Overlay::Palette {
+        let n = commands::palette_items(s, &s.palette.text).len();
+        match e.key {
+            Key::Down => s.palette_sel = (s.palette_sel + 1).min(n.saturating_sub(1)),
+            Key::Up => s.palette_sel = s.palette_sel.saturating_sub(1),
+            Key::Enter => s.run_palette(tx),
+            Key::Escape => s.overlay = Overlay::None,
+            _ => return false,
+        }
+        s.bump();
+        return true;
+    }
     if tx.text_focused() {
+        if e.key == Key::Escape && (s.overlay != Overlay::None || s.link.is_some()) {
+            s.overlay = Overlay::None;
+            s.link = None;
+            s.bump();
+            return true;
+        }
         return false;
     }
-    if e.is_command('z') {
-        if e.mods.shift {
-            s.redo()
+    if let Some(cmd) = commands::Cmd::for_key(e) {
+        if cmd == commands::Cmd::Palette {
+            cmd.run(s, tx);
+            tx.focus("palette-input", false);
         } else {
-            s.undo()
+            cmd.run(s, tx);
         }
         return true;
     }
-    if e.is_command('y') {
-        s.redo();
+    if e.key == Key::Escape && (s.overlay != Overlay::None || s.link.is_some()) {
+        s.overlay = Overlay::None;
+        s.link = None;
+        s.bump();
         return true;
     }
     if !(e.mods.cmd || e.mods.ctrl || e.mods.alt) && camera_key(s, e) {
         return true;
     }
-    let r = matches!(&e.key, Key::Text(t) if t.eq_ignore_ascii_case("r"));
-    if r && !(e.mods.cmd || e.mods.ctrl || e.mods.alt) && s.selected.is_some() && s.editing.is_none() {
+    let text = match &e.key {
+        Key::Text(t) => t.to_lowercase(),
+        _ => String::new(),
+    };
+    let plain = !(e.mods.cmd || e.mods.ctrl || e.mods.alt);
+    if plain && text == "r" && s.selected.is_some() && s.editing.is_none() {
         s.rotate_selected();
         return true;
     }
+    if plain && text == "?" {
+        s.toggle(Overlay::Shortcuts);
+        return true;
+    }
     match e.key {
+        Key::Enter if s.editing.is_none() && s.selected.is_some() => {
+            commands::Cmd::EditInside.run(s, tx);
+            true
+        }
         Key::Backspace | Key::Delete if s.selected.is_some() => {
             s.delete_selected();
             true
@@ -1072,16 +1196,15 @@ fn camera_key(s: &mut State, e: &KeyEvent) -> bool {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let t = tok::theme(true);
+    let sheet = theme::current().scene.sheet[1];
     let viewport_rect = cx.layout_with("viewport", |r| r);
-    let body = row()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(panels::left(s, viewport_rect))
-        .child(input::viewport(s, viewport_rect))
-        .child(panels::right(s));
-    col().w_full().h_full().fill(t.bg).child(panels::toolbar(s, cx.titlebar_inset())).child(body)
+    let window = cx.window_size();
+    let mut root =
+        el().key("root").w_full().h_full().fill(theme::from_srgb(sheet)).child(input::viewport(s, viewport_rect));
+    for e in panels::floating(s, viewport_rect, window) {
+        root = root.child(e);
+    }
+    root.child(panels::titlebar(s, cx.titlebar_inset()))
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
@@ -1113,6 +1236,28 @@ pub fn start() {
             ("kit-custom", scene_kit_custom),
             ("open-link", scene_open_link),
             ("long-link", scene_long_link),
+            ("setup", |s| s.overlay = Overlay::Setup),
+            ("setup-advanced", |s| {
+                s.overlay = Overlay::Setup;
+                s.advanced = true;
+                s.printer_open = true;
+            }),
+            ("menu", |s| s.overlay = Overlay::Menu),
+            ("palette", |s| {
+                scene_selected(s);
+                s.open_palette();
+                s.palette = TextEdit::new("2x".to_string());
+            }),
+            ("context", |s| {
+                scene_selected(s);
+                s.overlay = Overlay::Context { id: 3, x: 640.0, y: 420.0 };
+            }),
+            ("export", |s| s.overlay = Overlay::Export),
+            ("shortcuts", |s| s.overlay = Overlay::Shortcuts),
+            ("checks", |s| {
+                scene_issues(s);
+                s.overlay = Overlay::Checks;
+            }),
         ],
         setup: Some(|s: &mut State, waker| s.estimate.set_waker(waker)),
         poll: Some(|s: &mut State, _, _: &mut Tx| {
@@ -1135,6 +1280,9 @@ pub fn start() {
     #[cfg(target_arch = "wasm32")]
     {
         app = web::install(app);
+    }
+    if !IN_WINDOW_MENU {
+        app = commands::native_menus(app);
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(path) = persist::path().filter(|_| !rune::is_headless()) {

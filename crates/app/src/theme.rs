@@ -3,9 +3,15 @@
 use gridplanner_render3d::SceneStyle;
 use rune::Color;
 
-/// An sRGB colour from `0xRRGGBB` and an alpha.
-pub const fn hex(c: u32, a: f32) -> Color {
-    Color { r: ((c >> 16) & 0xff) as f32 / 255.0, g: ((c >> 8) & 0xff) as f32 / 255.0, b: (c & 0xff) as f32 / 255.0, a }
+/// An sRGB colour from `0xRRGGBB` and an alpha (Rune's colours are linear).
+pub fn hex(c: u32, a: f32) -> Color {
+    Color { a, ..Color::srgb(c) }
+}
+
+/// A colour given as sRGB channels (as the scene's are), for the UI.
+pub fn from_srgb(c: [f32; 4]) -> Color {
+    let d = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    Color { r: d(c[0]), g: d(c[1]), b: d(c[2]), a: c[3] }
 }
 
 /// The UI half of a theme.
@@ -52,40 +58,42 @@ pub struct Theme {
 }
 
 /// Blueprint v3: a cyanotype drawing under frosted graphite panels with dark mustard accents.
-pub const BLUEPRINT: Theme = Theme {
-    name: "Blueprint",
-    ui: UiTheme {
-        bar: hex(0x12161C, 0.92),
-        panel: hex(0x181C22, 0.84),
-        panel_solid: hex(0x1B2027, 1.0),
-        blur: 12.0,
-        panel_line: hex(0xFFFFFF, 0.16),
-        shadow: hex(0x020C1E, 0.5),
-        radius: 8.0,
-        radius_small: 6.0,
-        text: hex(0xE9ECEF, 1.0),
-        muted: hex(0xAAB1BB, 1.0),
-        line: hex(0xFFFFFF, 0.10),
-        field: hex(0xFFFFFF, 0.06),
-        chip: hex(0xFFFFFF, 0.06),
-        chip_line: hex(0xFFFFFF, 0.16),
-        hover: hex(0xFFFFFF, 0.08),
-        press: hex(0xFFFFFF, 0.14),
-        toggled: hex(0xFFFFFF, 0.14),
-        accent: hex(0xA0741A, 1.0),
-        accent_text: hex(0xFFF8EA, 1.0),
-        ok: hex(0x7FD8A0, 1.0),
-        bad: hex(0xFF8F80, 1.0),
-        hint: hex(0xE8F2FF, 0.88),
-        title_line: hex(0xE9ECEF, 0.6),
-        scrim: hex(0x05192F, 0.0),
-    },
-    scene: SceneStyle::BLUEPRINT,
-};
+pub fn blueprint() -> Theme {
+    Theme {
+        name: "Blueprint",
+        ui: UiTheme {
+            bar: hex(0x12161C, 0.92),
+            panel: hex(0x181C22, 0.84),
+            panel_solid: hex(0x1B2027, 1.0),
+            blur: 12.0,
+            panel_line: hex(0xFFFFFF, 0.16),
+            shadow: hex(0x020C1E, 0.5),
+            radius: 8.0,
+            radius_small: 6.0,
+            text: hex(0xE9ECEF, 1.0),
+            muted: hex(0xAAB1BB, 1.0),
+            line: hex(0xFFFFFF, 0.10),
+            field: hex(0xFFFFFF, 0.06),
+            chip: hex(0xFFFFFF, 0.06),
+            chip_line: hex(0xFFFFFF, 0.16),
+            hover: hex(0xFFFFFF, 0.08),
+            press: hex(0xFFFFFF, 0.14),
+            toggled: hex(0xFFFFFF, 0.14),
+            accent: hex(0xA0741A, 1.0),
+            accent_text: hex(0xFFF8EA, 1.0),
+            ok: hex(0x7FD8A0, 1.0),
+            bad: hex(0xFF8F80, 1.0),
+            hint: hex(0xE8F2FF, 0.88),
+            title_line: hex(0xE9ECEF, 0.6),
+            scrim: hex(0x05192F, 0.0),
+        },
+        scene: SceneStyle::BLUEPRINT,
+    }
+}
 
-/// Every theme, by name. Blueprint is the default.
-pub const THEMES: [Theme; 1] = [BLUEPRINT];
+/// Every theme. Blueprint is the default (and, for now, the only one).
+pub const THEMES: [fn() -> Theme; 1] = [blueprint];
 
-pub fn current() -> &'static Theme {
-    &THEMES[0]
+pub fn current() -> Theme {
+    THEMES[0]()
 }
