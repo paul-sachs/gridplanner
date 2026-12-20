@@ -12,9 +12,10 @@ pub use baseplate::{
     Opening, PIN_CHAMFER, PIN_Z, PiecePreview, RIM_MIN, openings, piece, piece_preview, pin_fit_test, pin_positions,
 };
 pub use bin::{
-    BIN_CLEARANCE, BIN_RADIUS, CAVITY_FLOOR, FOOT_H, SCOOP_R, TAB_DEPTH, bin, bin_with, divider_boxes, inside_top,
+    BIN_CLEARANCE, BIN_RADIUS, CAVITY_FLOOR, EXT_FOOT_MIN, FOOT_H, SCOOP_R, TAB_DEPTH, bin, bin_ext, bin_ext_with,
+    bin_with, divider_boxes, divider_boxes_ext, inside_top,
 };
-pub use kit::{Kit, kit};
+pub use kit::{Kit, bin_name, kit};
 pub use mesh::{Check, Mesh, check};
 pub use zip::zip;
 

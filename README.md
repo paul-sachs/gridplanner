@@ -57,6 +57,18 @@ Bins are gridfinity-rebuilt-style boxes: 41.5 mm per cell, 7 mm units, standard 
 with a 45° underside (prints without supports); the scoop is a fillet of up to 12 mm radius. The
 kit names bins by their insides, e.g. `bin-2x2x6-3div-tab-scoop.stl`.
 
+Bins can also grow into the frame's partial cells (KrissGrab's spacerless extensions): push a bin
+one cell past a padded edge, ⌥-drag its side out to the plate's edge, or step its width/depth past
+the last whole cell. It then extends by exactly the padding's width, with its own feet in each
+partial cell at least 7 mm wide (shaped like a whole cell's, so they seat in rimmed, open and
+corner partial pockets alike, and nest in the lip of an extended bin below). An extended bin is
+held only where every cell under it, partial cells included, is filled at its level. Its dividers are
+measured across the whole footprint, so they can split the extension too; when an extension comes or
+goes, dividers stay put and walls that met the outer wall follow it.
+
+In the 3D view, drag a bin to move it; hold ⌥ and drag a side to resize it or the top to change its
+height.
+
 ## Layout
 
 - `crates/core` — drawer + plan model, grid placement, gravity stacking, support/height validation, undo/redo. No UI.

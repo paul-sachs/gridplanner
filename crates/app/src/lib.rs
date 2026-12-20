@@ -31,6 +31,13 @@ pub const COLORS: [[f32; 3]; 8] = [
 pub const PRESETS: [(i32, i32, u32); 8] =
     [(1, 1, 3), (2, 1, 3), (2, 2, 3), (3, 1, 3), (1, 1, 6), (2, 1, 6), (2, 2, 6), (3, 2, 2)];
 
+/// Which part of a bin an ⌥-drag resizes: a side (0 left, 1 front, 2 right, 3 back) or the top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handle {
+    Side(usize),
+    Top,
+}
+
 /// What a pointer drag in the viewport (or from the palette) is doing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gesture {
@@ -40,11 +47,23 @@ pub enum Gesture {
         pitch: f32,
         moved: bool,
     },
+    /// Moving a bin: `grab` is the pointer's offset from the bin's corner on the extended grid
+    /// (`Bin::corner`), `cell` that corner.
     Move {
         id: u32,
         plane_y: f32,
         grab: [f32; 2],
         cell: (i32, i32),
+    },
+    /// Resizing a bin by dragging one of its sides (snapped to grid lines and partial cells) or
+    /// its top (snapped to height units). `grab` is the pointer's offset from the dragged side
+    /// or top, in mm; `at` the line or height it is on now.
+    Resize {
+        id: u32,
+        handle: Handle,
+        plane: [f32; 4],
+        grab: f32,
+        at: i32,
     },
     New {
         id: Option<u32>,
@@ -189,6 +208,8 @@ pub struct State {
     /// Bumped when the camera should fly to `cam` on a spring (entering or leaving the bin
     /// editor, a preset) instead of following it closely.
     pub fly: u32,
+    /// The bin part under the pointer while ⌥ is held: what an ⌥-drag would resize.
+    pub hover: Option<(u32, Handle)>,
     pub fields: [TextEdit; 10],
     pub bad_fields: [bool; 10],
     pub status: Option<String>,
@@ -217,6 +238,7 @@ impl State {
             editing: None,
             cam_before: None,
             fly: 0,
+            hover: None,
             fields,
             bad_fields: [false; 10],
             status: None,
@@ -323,10 +345,16 @@ impl State {
         }
     }
 
+    /// The inspector's steppers: width and depth step through whole cells and the partial cells
+    /// at the grid's edges (`Plan::grow`), height through units.
     pub fn resize_selected(&mut self, dw: i32, dd: i32, dh: i32) {
         let Some(b) = self.selected.and_then(|id| self.ed.plan.bin(id)).cloned() else { return };
-        let h = (b.h as i32 + dh).clamp(1, 30) as u32;
-        self.ed.edit(|p| p.resize(b.id, b.w + dw, b.d + dd, h));
+        let h = (b.h as i32 + dh).clamp(1, MAX_UNITS as i32) as u32;
+        self.ed.edit(|p| {
+            p.grow(b.id, 0, dw);
+            p.grow(b.id, 1, dd);
+            p.set_height(b.id, h);
+        });
         self.bump();
     }
 
@@ -359,7 +387,7 @@ impl State {
     pub fn bin_view(&mut self, top: bool) {
         let Some(b) = self.editing.and_then(|id| self.ed.plan.bin(id)).cloned() else { return };
         let o = bin_origin(self.plan(), &b);
-        let [w, d] = b.span();
+        let [w, d] = self.plan().inside_span(&b);
         let span = w.max(d) as f32;
         let y = inside_plane(self.plan(), &b);
         let centre = Vec3::new((o[0] + w / 2.0) as f32, y, -((o[1] + d / 2.0) as f32));
@@ -407,9 +435,10 @@ impl State {
     }
 }
 
-/// Drawer coordinates of a bin's front-left grid corner, the origin its dividers are measured from.
+/// Drawer coordinates of a bin's front-left footprint corner (extensions included), the origin its dividers are measured from.
 pub fn bin_origin(plan: &Plan, b: &Bin) -> [f64; 2] {
-    plan.grid().cell_origin(b.x, b.y)
+    let f = plan.footprint_mm(b);
+    [f[0], f[1]]
 }
 
 /// The height above the drawer floor of a bin's divider tops, where divider drawing happens.
@@ -431,7 +460,7 @@ pub fn shown_dividers(s: &State, b: &Bin) -> (gridplanner_core::Inside, Option<D
     let mut inside = b.inside.clone();
     let live = match s.gesture {
         Gesture::DividerDraw { id, a, b: to } if id == b.id => {
-            let d = inside.stroke(b.span(), a, to);
+            let d = inside.stroke(s.plan().inside_span(b), a, to);
             (d.to - d.from >= 1.0).then_some(d)
         }
         Gesture::DividerMove { id, index, at, off, moved: true } if id == b.id && index < inside.dividers.len() => {
@@ -469,20 +498,35 @@ pub fn fmt_len(mm: f64, units: Units) -> String {
     }
 }
 
-/// World-space box of a bin, lip included.
+/// The tallest bin the height stepper and top drag make, in units.
+pub const MAX_UNITS: u32 = 30;
+
+/// World-space box of a bin, lip and any extensions included.
 pub fn bin_box(plan: &Plan, b: &Bin) -> (Vec3, Vec3) {
-    let g = plan.grid();
-    let lo = Vec3::new(
-        (g.grid[0] + b.x as f64 * PITCH + 0.25) as f32,
+    let [x0, y0, x1, y1] = plan.footprint_mm(b);
+    let lo = Vec3::new((x0 + 0.25) as f32, (BIN_REST_Z + b.z as f64 * UNIT) as f32, (y0 + 0.25) as f32);
+    let hi = Vec3::new((x1 - 0.25) as f32, lo.y + (b.h as f64 * UNIT + LIP) as f32, (y1 - 0.25) as f32);
+    (lo, hi)
+}
+
+/// Where a bin's mesh origin sits in the drawer: the centre of its whole cells, on its level.
+pub fn mesh_origin(plan: &Plan, b: &Bin) -> Vec3 {
+    let o = plan.grid().cell_origin(b.x, b.y);
+    Vec3::new(
+        (o[0] + b.w as f64 * PITCH / 2.0) as f32,
         (BIN_REST_Z + b.z as f64 * UNIT) as f32,
-        (g.grid[1] + b.y as f64 * PITCH + 0.25) as f32,
-    );
-    let size = Vec3::new(
-        (b.w as f64 * PITCH - 0.5) as f32,
-        (b.h as f64 * UNIT + LIP) as f32,
-        (b.d as f64 * PITCH - 0.5) as f32,
-    );
-    (lo, lo + size)
+        (o[1] + b.d as f64 * PITCH / 2.0) as f32,
+    )
+}
+
+/// The part of a bin an ⌥-drag starting at `p` (a point on its box) resizes: the side nearest
+/// `p` when it is within a quarter of the bin's size (at most 14 mm) of one, else the top.
+pub fn handle_at(plan: &Plan, b: &Bin, p: Vec3) -> Handle {
+    let (lo, hi) = bin_box(plan, b);
+    let d = [p.x - lo.x, p.z - lo.z, hi.x - p.x, hi.z - p.z];
+    let reach = [(hi.x - lo.x), (hi.z - lo.z)].map(|s| (s / 4.0).min(14.0));
+    let (k, dist) = d.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)).map(|(k, v)| (k, *v)).unwrap();
+    if p.y < hi.y - 0.5 || dist <= reach[k % 2] { Handle::Side(k) } else { Handle::Top }
 }
 
 /// A picking ray through a viewport point, in drawer space (world z mirrored to depth).
@@ -544,7 +588,30 @@ pub fn sample_plan() -> Plan {
         let _ = i.add(s, line(Axis::X, 42.0, 0.0, 42.0));
     });
     p.edit_inside(5, |i, _| i.scoop = true);
+    // Grown into the partial cells: 9 mm on the right, and the back-right corner.
+    let r = p.add(9, 0, 2, 1, 3, 1);
+    p.place(r, 10, 0);
+    let c = p.add(10, 7, 1, 1, 4, 2);
+    p.place(c, 11, 8);
+    // Its dividers span the extension: one along the whole cell's edge, one across the back.
+    p.edit_inside(c, |i, s| {
+        i.label = true;
+        let _ = i.add(s, line(Axis::Y, 42.0, 0.0, s[1]));
+        let _ = i.add(s, line(Axis::X, 42.0, 0.0, s[0]));
+    });
     p
+}
+
+fn scene_extended(s: &mut State) {
+    s.selected = s.ed.plan.bins.last().map(|b| b.id);
+    s.camera(Preset::Top);
+}
+
+fn scene_resize_hover(s: &mut State) {
+    let id = s.ed.plan.bins.iter().rev().nth(1).map(|b| b.id);
+    s.selected = id;
+    s.hover = id.map(|id| (id, Handle::Side(2)));
+    s.bump();
 }
 
 fn scene_issues(s: &mut State) {
@@ -574,6 +641,16 @@ fn scene_empty(s: &mut State) {
 
 fn scene_editor(s: &mut State) {
     s.edit_bin(6);
+}
+
+fn scene_editor_extended(s: &mut State) {
+    let id = s.ed.plan.bins.last().map(|b| b.id).unwrap_or(0);
+    s.edit_bin(id);
+}
+
+fn scene_editor_extended_3d(s: &mut State) {
+    scene_editor_extended(s);
+    s.bin_view(false);
 }
 
 fn scene_editor_3d(s: &mut State) {
@@ -664,6 +741,10 @@ pub fn start() {
             ("editor-3d", scene_editor_3d),
             ("inside", scene_inside),
             ("padding", scene_padding),
+            ("extended", scene_extended),
+            ("editor-extended", scene_editor_extended),
+            ("editor-extended-3d", scene_editor_extended_3d),
+            ("resize-hover", scene_resize_hover),
         ],
         ..AppSpec::new("GridPlanner", (1280.0, 800.0), State::default, view)
     };

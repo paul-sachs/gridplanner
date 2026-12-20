@@ -394,7 +394,7 @@ fn plans_round_trip_insides_and_version_1_plans_still_load() {
         inside.scoop = true;
     });
     let json = to_json(&p);
-    assert!(json.contains("\"version\": 2") && json.contains("\"scoop\": true"), "{json}");
+    assert!(json.contains(&format!("\"version\": {PLAN_VERSION}")) && json.contains("\"scoop\": true"), "{json}");
     assert_eq!(from_json(&json).unwrap(), p);
 
     let v1 = r#"{"format":"gridplanner","version":1,"plan":{"drawer":{"width":220,"depth":178,"height":70,
@@ -402,8 +402,255 @@ fn plans_round_trip_insides_and_version_1_plans_still_load() {
     let old = from_json(v1).expect("version 1 plans load");
     assert_eq!(old.bins.len(), 1);
     assert!(old.bins[0].inside.is_plain());
-    let newer = to_json(&p).replace("\"version\": 2", "\"version\": 3");
-    assert!(matches!(from_json(&newer), Err(FileError::NewerVersion(3))));
+    let newer = to_json(&p).replace(&format!("\"version\": {PLAN_VERSION}"), "\"version\": 4");
+    assert!(matches!(from_json(&newer), Err(FileError::NewerVersion(4))));
+}
+
+/// Paul's drawer: 11 × 8 cells with 9 mm of padding on the right and 26 mm at the back.
+fn pauls_plan() -> Plan {
+    let mut d = drawer(472.0, 363.0, 100.0);
+    d.pad = [Pad::End, Pad::End];
+    Plan::new(d)
+}
+
+#[test]
+fn partial_cells_are_the_padding_wide_enough_to_extend_into() {
+    let g = pauls_plan().grid();
+    assert_eq!(g.partial(0), None);
+    assert_eq!(g.partial(1), None);
+    assert!((g.partial(2).unwrap() - 9.0).abs() < 1e-9);
+    assert!((g.partial(3).unwrap() - 26.0).abs() < 1e-9);
+    assert_eq!(g.line_range(0), (0, 12));
+    assert_eq!(g.line_range(1), (0, 9));
+    assert!((g.line_mm(0, 12) - 471.5).abs() < 1e-9 && (g.line_mm(1, 9) - 362.5).abs() < 1e-9);
+    assert!((g.line_mm(0, 11) - 462.5).abs() < 1e-9);
+    assert_eq!(g.nearest_line(0, 470.0), 12);
+    assert_eq!(g.nearest_line(0, 465.0), 11);
+    assert_eq!(g.nearest_line(0, 600.0), 12);
+
+    // Padding under 1 mm is no partial cell; even padding gives one on both sides.
+    let g = GridLayout::new(&drawer(5.0 * 42.0 + 1.5, 4.0 * 42.0 + 10.0, 60.0));
+    assert_eq!(g.partial(0), None);
+    assert!(g.partial(1).is_some() && g.partial(3).is_some());
+}
+
+#[test]
+fn dragging_past_the_edge_extends_a_bin_into_the_partial_cell() {
+    let mut p = pauls_plan();
+    let id = p.add(0, 0, 2, 1, 3, 0);
+    // One cell past the last whole position: the bin keeps its 2 whole cells and grows 9 mm.
+    p.place(id, 10, 0);
+    let b = p.bin(id).unwrap().clone();
+    assert_eq!((b.x, b.w, b.ext), (9, 2, [false, false, true, false]));
+    assert_eq!(b.cells(), [9, 0, 12, 1]);
+    assert_eq!(b.corner(), (10, 0));
+    assert_eq!(p.ext_mm(&b), [0.0, 0.0, 9.0, 0.0]);
+    let f = p.footprint_mm(&b);
+    assert!((f[0] - 378.5).abs() < 1e-9 && (f[2] - 471.5).abs() < 1e-9, "{f:?}");
+    assert_eq!(p.label(&b), "2×1×3 +9R");
+    assert!(p.issues().is_empty());
+
+    // Further out it is clamped to the same spot; into the back corner it extends both ways.
+    p.place(id, 40, 40);
+    let b = p.bin(id).unwrap().clone();
+    assert_eq!((b.x, b.y, b.ext), (9, 7, [false, false, true, true]));
+    assert_eq!(p.label(&b), "2×1×3 +9R +26B");
+
+    // Back onto whole cells the extension goes; the left has no padding to push into.
+    p.place(id, 9, 7);
+    assert_eq!(p.bin(id).unwrap().ext, [false; 4]);
+    p.place(id, -3, 0);
+    let b = p.bin(id).unwrap();
+    assert_eq!((b.x, b.ext), (0, [false; 4]));
+
+    // A bin as wide as the grid can still extend.
+    let wide = p.add(0, 3, 11, 1, 2, 0);
+    p.place(wide, 1, 3);
+    let b = p.bin(wide).unwrap();
+    assert_eq!((b.x, b.w, b.ext[2]), (0, 11, true));
+}
+
+#[test]
+fn steppers_and_side_drags_resize_into_partial_cells() {
+    let mut p = pauls_plan();
+    let id = p.add(10, 0, 1, 1, 3, 0);
+    p.grow(id, 0, 1);
+    assert_eq!(p.bin(id).unwrap().cells(), [10, 0, 12, 1], "the partial cell first, at the edge");
+    p.grow(id, 0, 1);
+    assert_eq!(p.bin(id).unwrap().cells(), [9, 0, 12, 1], "then a whole cell on the left");
+    p.grow(id, 0, -1);
+    assert_eq!(p.bin(id).unwrap().cells(), [9, 0, 11, 1], "shrinking gives the partial cell back first");
+    p.grow(id, 0, -1);
+    p.grow(id, 0, -1);
+    assert_eq!(p.bin(id).unwrap().cells(), [9, 0, 10, 1], "never below one whole cell");
+
+    // Dragging the back side out to the plate's edge.
+    p.set_side(id, 3, 9);
+    let b = p.bin(id).unwrap().clone();
+    assert_eq!((b.y, b.d, b.ext), (0, 8, [false, false, false, true]));
+    // A side can't cross the other one, or leave only a partial cell.
+    p.set_side(id, 1, 20);
+    assert_eq!(p.bin(id).unwrap().cells(), [9, 7, 10, 9]);
+    p.set_side(id, 2, 12);
+    p.set_side(id, 0, 50);
+    assert_eq!(p.bin(id).unwrap().cells(), [10, 7, 12, 9]);
+    p.set_side(id, 0, -5);
+    assert_eq!(p.bin(id).unwrap().cells(), [0, 7, 12, 9], "no partial cell on the left");
+
+    // Resizing away from the edge drops the extension that no longer touches it.
+    p.resize(id, 2, 1, 3);
+    let b = p.bin(id).unwrap();
+    assert_eq!((b.x, b.w, b.ext), (0, 2, [false, false, false, true]));
+    p.set_height(id, 5);
+    assert_eq!(p.bin(id).unwrap().h, 5);
+}
+
+#[test]
+fn extended_bins_stack_only_where_their_partial_cells_are_held() {
+    let mut p = pauls_plan();
+    let low = p.add(10, 0, 1, 1, 3, 0);
+    p.place(low, 11, 0);
+    assert!(p.bin(low).unwrap().ext[2]);
+
+    // A whole-cell bin on top of an extended one is held: its cell is.
+    let plain = p.add(10, 0, 1, 1, 2, 0);
+    assert_eq!(p.bin(plain).unwrap().z, 3);
+    assert!(p.issues().is_empty(), "{:?}", p.issues());
+
+    // An extended bin on an extended one of the same footprint is held too.
+    p.remove(plain);
+    let same = p.add(10, 0, 1, 1, 2, 0);
+    p.place(same, 11, 0);
+    assert_eq!(p.bin(same).unwrap().z, 3);
+    assert!(p.issues().is_empty(), "{:?}", p.issues());
+
+    // An extended bin over a whole-cell bin overhangs its partial cell.
+    let mut p = pauls_plan();
+    p.add(10, 0, 1, 1, 3, 0);
+    let top = p.add(10, 0, 1, 1, 2, 0);
+    p.place(top, 11, 0);
+    let b = p.bin(top).unwrap().clone();
+    assert_eq!((b.z, b.ext[2]), (3, true));
+    let issues = p.issues();
+    assert!(
+        matches!(&issues[..], [Issue::Unsupported { id, under, .. }] if *id == top && under == &vec![Some(3), None]),
+        "{issues:?}"
+    );
+
+    // A bin beside the grid's edge lands on an extended bin's partial cell only through overlap:
+    // a whole-cell bin in the last column rests on the extended bin under it.
+    let mut p = pauls_plan();
+    let wide = p.add(9, 0, 2, 1, 2, 0);
+    p.place(wide, 10, 0);
+    let small = p.add(10, 0, 1, 1, 2, 0);
+    assert_eq!(p.bin(small).unwrap().z, 2);
+    let _ = wide;
+}
+
+#[test]
+fn extensions_into_padding_that_went_away_are_flagged_then_dropped() {
+    let mut p = pauls_plan();
+    let id = p.add(10, 7, 1, 1, 3, 0);
+    p.place(id, 11, 8);
+    assert_eq!(p.bin(id).unwrap().ext, [false, false, true, true]);
+    // Moving the padding to the left: the bin still touches the right edge, but there is no
+    // partial cell there now.
+    let mut d = p.drawer;
+    d.pad = [Pad::Start, Pad::End];
+    p.set_drawer(d);
+    assert_eq!(p.bin(id).unwrap().ext, [false, false, true, true], "a drawer edit alone changes no bin");
+    assert!(matches!(p.issues()[..], [Issue::OutsideGrid { .. }]));
+    p.fit_bins();
+    assert_eq!(p.bin(id).unwrap().ext, [false, false, false, true]);
+    assert!(p.issues().is_empty());
+}
+
+#[test]
+fn extended_bins_round_trip_and_version_1_plans_still_load() {
+    let mut p = pauls_plan();
+    let id = p.add(10, 7, 1, 1, 3, 0);
+    p.place(id, 11, 8);
+    p.add(0, 0, 2, 1, 3, 1);
+    let s = to_json(&p);
+    assert!(s.contains("\"ext\""));
+    assert_eq!(from_json(&s).unwrap(), p);
+    // Bins without extensions write no `ext`, as version 1 did.
+    assert_eq!(s.matches("\"ext\"").count(), 1);
+
+    let v1 = r#"{
+  "format": "gridplanner",
+  "version": 1,
+  "plan": {
+    "drawer": { "width": 472.0, "depth": 363.0, "height": 100.0, "clearance": 2.0,
+      "printer": { "kind": "bambu_large" }, "units": "mm", "have_baseplate": false,
+      "pins": { "mouth": 2.25, "end": 1.75, "depth": 14.6 }, "wall_gap": 0.5, "pad": ["end", "end"] },
+    "bins": [ { "id": 1, "x": 10, "y": 7, "w": 1, "d": 1, "h": 3, "z": 0, "color": 2 } ],
+    "next_id": 2
+  }
+}"#;
+    let old = from_json(v1).unwrap();
+    assert_eq!(old.bins[0].ext, [false; 4]);
+    assert_eq!(old.bins[0].cells(), [10, 7, 11, 8]);
+    assert!(old.issues().is_empty());
+}
+
+#[test]
+fn version_2_plans_load_with_their_insides_and_no_extensions() {
+    let v2 = r#"{"format":"gridplanner","version":2,"plan":{"drawer":{"width":472,"depth":363,"height":100,
+        "clearance":2,"printer":{"kind":"bambu_large"},"units":"mm","pad":["end","end"]},
+        "bins":[{"id":1,"x":10,"y":7,"w":1,"d":1,"h":3,"z":0,"color":1,
+        "inside":{"dividers":[{"axis":"y","at":21.0,"from":0.0,"to":42.0}],"grid":"half","label":true,"scoop":false}}],
+        "next_id":2}}"#;
+    let p = from_json(v2).expect("version 2 plans load");
+    let b = &p.bins[0];
+    assert_eq!(b.ext, [false; 4]);
+    assert!(b.inside.label && b.inside.dividers.len() == 1);
+    assert_eq!(p.inside_span(b), [42.0, 42.0]);
+    assert!(p.issues().is_empty());
+}
+
+#[test]
+fn dividers_stay_put_and_follow_the_walls_into_partial_cells() {
+    let mut p = pauls_plan();
+    let id = p.add(9, 7, 2, 1, 3, 0);
+    p.edit_inside(id, |inside, span| {
+        // One wall across the bin, front to back at 42 mm; one along it, wall to wall.
+        inside.add(span, Divider { axis: Axis::Y, at: 42.0, from: 0.0, to: 42.0 }).unwrap();
+        inside.add(span, Divider { axis: Axis::X, at: 21.0, from: 0.0, to: 84.0 }).unwrap();
+    });
+    // Extending right and back: the span grows by 9 and 26 mm, the corner stays, and the walls that
+    // met the right and back walls follow them.
+    p.place(id, 10, 8);
+    let b = p.bin(id).unwrap().clone();
+    assert_eq!(b.ext, [false, false, true, true]);
+    assert_eq!(p.inside_span(&b), [93.0, 68.0]);
+    let ds = &b.inside.dividers;
+    assert!(ds.contains(&Divider { axis: Axis::Y, at: 42.0, from: 0.0, to: 68.0 }), "{ds:?}");
+    assert!(ds.contains(&Divider { axis: Axis::X, at: 21.0, from: 0.0, to: 93.0 }), "{ds:?}");
+    // A divider can be drawn across the extension itself.
+    p.edit_inside(id, |inside, span| inside.add(span, Divider { axis: Axis::Y, at: 86.0, from: 0.0, to: 68.0 }))
+        .unwrap()
+        .unwrap();
+    // Back off the edge: the extension's divider has no room left and goes; the rest shrink back.
+    p.place(id, 9, 7);
+    let b = p.bin(id).unwrap().clone();
+    assert_eq!(p.inside_span(&b), [84.0, 42.0]);
+    let ds = &b.inside.dividers;
+    assert_eq!(ds.len(), 2, "{ds:?}");
+    assert!(ds.contains(&Divider { axis: Axis::Y, at: 42.0, from: 0.0, to: 42.0 }), "{ds:?}");
+
+    // On a left/front extension the corner moves out, so dividers shift to stay in place.
+    let mut d = p.drawer;
+    d.pad = [Pad::Start, Pad::Start];
+    let mut p = Plan::new(d);
+    let id = p.add(0, 0, 1, 1, 3, 0);
+    p.edit_inside(id, |inside, span| inside.add(span, Divider { axis: Axis::Y, at: 21.0, from: 0.0, to: 42.0 }))
+        .unwrap()
+        .unwrap();
+    p.place(id, -1, 0);
+    let b = p.bin(id).unwrap().clone();
+    assert_eq!(b.ext, [true, false, false, false]);
+    assert_eq!(b.inside.dividers, [Divider { axis: Axis::Y, at: 30.0, from: 0.0, to: 42.0 }]);
 }
 
 #[test]
@@ -458,4 +705,24 @@ fn unreadable_sessions_are_errors() {
     assert!(matches!(edit(&|v| v["plan"] = serde_json::Value::Null), Err(FileError::NotAPlan)));
     assert!(matches!(edit(&|v| v["plan"]["plan"]["bins"] = 7.into()), Err(FileError::Json(_))));
     assert!(matches!(edit(&|v| v["plan"]["plan"]["drawer"]["width"] = 0.0.into()), Err(FileError::NotAPlan)));
+}
+
+#[test]
+fn sessions_keep_extended_bins_and_migrate_version_2_plans() {
+    let mut p = pauls_plan();
+    let id = p.add(10, 7, 1, 1, 4, 0);
+    p.place(id, 11, 8);
+    p.edit_inside(id, |i, s| i.add(s, Divider { axis: Axis::Y, at: 42.0, from: 0.0, to: s[1] })).unwrap().unwrap();
+    let s = Session { plan: p, view: None };
+    let json = session_to_json(&s);
+    assert!(json.contains(&format!("\"version\": {PLAN_VERSION}")) && json.contains("\"ext\""), "{json}");
+    assert_eq!(session_from_json(&json).unwrap(), s);
+
+    let v2 = r#"{"format":"gridplanner-session","version":1,"plan":{"format":"gridplanner","version":2,"plan":{
+        "drawer":{"width":472,"depth":363,"height":100,"clearance":2,"printer":{"kind":"bambu_large"},"units":"mm",
+        "pad":["end","end"]},"bins":[{"id":1,"x":10,"y":7,"w":1,"d":1,"h":3,"z":0,"color":1,
+        "inside":{"dividers":[],"grid":"half","label":true,"scoop":false}}],"next_id":2}}}"#;
+    let old = session_from_json(v2).expect("sessions holding version 2 plans load");
+    assert_eq!(old.plan.bins[0].ext, [false; 4]);
+    assert!(old.plan.bins[0].inside.label);
 }

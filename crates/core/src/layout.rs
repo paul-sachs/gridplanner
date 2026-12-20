@@ -2,6 +2,9 @@
 
 use crate::{Drawer, PITCH, Pad};
 
+/// The narrowest padding a bin may extend into, in mm (KrissGrab's extensions start at 1 mm).
+pub const EXT_MIN: f64 = 1.0;
+
 /// The grid inside a drawer: whole cells, with the leftover absorbed by padding on the sides the
 /// drawer's `pad` picks.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +42,45 @@ impl GridLayout {
         let [px0, py0, px1, py1] = self.plate;
         let [gx0, gy0, gx1, gy1] = self.grid;
         [gx0 - px0, gy0 - py0, px1 - gx1, py1 - gy1]
+    }
+
+    /// The partial cell's width on one side (left, front, right, back), if bins may extend into it.
+    pub fn partial(&self, side: usize) -> Option<f64> {
+        let pad = self.padding()[side];
+        (pad >= EXT_MIN - 1e-9).then_some(pad)
+    }
+
+    /// Whole cells along an axis (0 = x, 1 = y).
+    pub fn cells(&self, axis: usize) -> i32 {
+        if axis == 0 { self.cols } else { self.rows }
+    }
+
+    /// Where a grid line lies along an axis, in drawer mm. Lines run 0..=cells across the whole
+    /// cells; line -1 and line cells + 1 are the plate's edges, past the partial cells.
+    pub fn line_mm(&self, axis: usize, line: i32) -> f64 {
+        let n = self.cells(axis);
+        if line < 0 {
+            self.plate[axis]
+        } else if line > n {
+            self.plate[axis + 2]
+        } else {
+            self.grid[axis] + line as f64 * PITCH
+        }
+    }
+
+    /// The extended lines a bin's edge may sit on along an axis: from -1 when the low side has a
+    /// partial cell (else 0) to cells + 1 when the high side has one (else cells).
+    pub fn line_range(&self, axis: usize) -> (i32, i32) {
+        let n = self.cells(axis);
+        (if self.partial(axis).is_some() { -1 } else { 0 }, n + self.partial(axis + 2).is_some() as i32)
+    }
+
+    /// The usable line nearest a position along an axis, in mm.
+    pub fn nearest_line(&self, axis: usize, mm: f64) -> i32 {
+        let (lo, hi) = self.line_range(axis);
+        (lo..=hi)
+            .min_by(|&a, &b| (self.line_mm(axis, a) - mm).abs().total_cmp(&(self.line_mm(axis, b) - mm).abs()))
+            .unwrap_or(0)
     }
 
     /// Drawer coordinates of a cell's minimum corner.

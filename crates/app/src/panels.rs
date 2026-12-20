@@ -367,7 +367,7 @@ fn stepper(t: Theme, key: &str, label: &str, value: String, dec: fn(&mut State),
         .gap(6.0)
         .child(text(label.to_string()).font(type_::BODY).color(t.text).grow(1.0))
         .child(small("dec", "−").on_press(dec))
-        .child(text(value).font(type_::TITLE).color(t.text).w(64.0).align(rune::Align::Center))
+        .child(text(value).font(type_::TITLE).color(t.text).w(100.0).align(rune::Align::Center))
         .child(small("inc", "+").on_press(inc))
 }
 
@@ -378,22 +378,20 @@ pub fn right(s: &State) -> El {
     let editing = s.editing.is_some();
     let mut inspector = section(t, "inspector", if editing { "Editing bin" } else { "Selected bin" });
     match s.selected.and_then(|id| plan.bin(id)) {
-        None => inspector = inspector.child(note(t, "Click a bin to select it. Drag bins to move them; they drop onto whatever is below. Drag empty space to orbit, scroll to zoom.")),
+        None => inspector = inspector.child(note(t, "Click a bin to select it. Drag bins to move them; they drop onto whatever is below. Hold ⌥ and drag a bin's side or top to resize it. Push a bin against a padded edge to grow it into the partial cell there. Drag empty space to orbit, scroll to zoom.")),
         Some(b) => {
             let d = plan.drawer;
             let top = plan.top_mm(b);
             let id = b.id;
-            inspector = inspector.child(bin_title(t, b));
+            inspector = inspector.child(bin_title(t, plan, b));
             if editing {
                 inspector = inspector.child(note(t, "Drag across the bin to draw a wall; it snaps to the grid and runs to a wall when it ends near one. Drag a wall to move it; click it, or drag it off the bin, to delete it. Drag beside the bin to orbit around it."));
             } else {
                 inspector = inspector
-                    .child(stepper(t, "w", "Width", plural(b.w, "cell"), |s| s.resize_selected(-1, 0, 0), |s| s.resize_selected(1, 0, 0)))
-                    .child(stepper(t, "d", "Depth", plural(b.d, "cell"), |s| s.resize_selected(0, -1, 0), |s| s.resize_selected(0, 1, 0)))
-                    .child(stepper(t, "h", "Height", format!("{}u", b.h), |s| s.resize_selected(0, 0, -1), |s| s.resize_selected(0, 0, 1)));
-            }
-            if !editing {
-                inspector = inspector.child(note(t, &format!("{} × {} × {} mm body + {} mm lip", fmt_len(b.w as f64 * PITCH - 0.5, d.units), fmt_len(b.d as f64 * PITCH - 0.5, d.units), fmt_len(b.h as f64 * UNIT, d.units), fmt_len(gridplanner_core::LIP, d.units))));
+                    .child(stepper(t, "w", "Width", size_text(plan, b, 0), |s| s.resize_selected(-1, 0, 0), |s| s.resize_selected(1, 0, 0)))
+                    .child(stepper(t, "d", "Depth", size_text(plan, b, 1), |s| s.resize_selected(0, -1, 0), |s| s.resize_selected(0, 1, 0)))
+                    .child(stepper(t, "h", "Height", format!("{}u", b.h), |s| s.resize_selected(0, 0, -1), |s| s.resize_selected(0, 0, 1)))
+                    .child(note(t, &body_text(plan, b)));
             }
             inspector = inspector
                 .child(note(t, &if b.z == 0 { "Rests on the baseplate.".to_string() } else { format!("Stacked at level {}u.", b.z) }))
@@ -480,13 +478,13 @@ pub fn right(s: &State) -> El {
     )
 }
 
-fn bin_title(t: Theme, b: &Bin) -> El {
+fn bin_title(t: Theme, plan: &Plan, b: &Bin) -> El {
     row()
         .key("bin-title")
         .gap(8.0)
         .center_y()
         .child(el().size(14.0, 14.0).radius(3.0).fill(swatch(b.color)))
-        .child(text(format!("Bin {} · {}", b.id, b.label())).font(type_::TITLE).color(t.text))
+        .child(text(format!("Bin {} · {}", b.id, plan.label(b))).font(type_::TITLE).color(t.text))
 }
 
 /// One line saying what is inside a bin.
@@ -509,16 +507,41 @@ fn inside_summary(b: &Bin) -> String {
     out
 }
 
+/// A bin's width (axis 0) or depth in cells, with any extensions: "2 cells +9".
+fn size_text(plan: &Plan, b: &Bin, axis: usize) -> String {
+    let ext = plan.ext_mm(b);
+    let mut v = plural(if axis == 0 { b.w } else { b.d }, "cell");
+    for e in [ext[axis], ext[axis + 2]] {
+        if e > 0.0 {
+            v.push_str(&format!(" +{}", gridplanner_core::fmt_mm(plan.drawer.units.from_mm(e))));
+        }
+    }
+    v
+}
+
+/// A bin's outer size line: "92.5 × 41.5 × 21 mm body + 4.4 lip".
+fn body_text(plan: &Plan, b: &Bin) -> String {
+    let u = plan.drawer.units;
+    let [w, d] = plan.inside_span(b);
+    format!(
+        "{} × {} × {} {} body + {} lip",
+        fmt_len(w - 0.5, u),
+        fmt_len(d - 0.5, u),
+        fmt_len(b.h as f64 * UNIT, u),
+        u.suffix(),
+        fmt_len(gridplanner_core::LIP, u)
+    )
+}
+
 /// The left panel in the bin editor: the bin's size and what's inside it.
 fn bin_editor(s: &State, t: Theme, b: &Bin) -> El {
-    let d = s.plan().drawer;
     let size = section(t, "bin-size", "Bin")
-        .child(bin_title(t, b))
+        .child(bin_title(t, s.plan(), b))
         .child(stepper(
             t,
             "w",
             "Width",
-            plural(b.w, "cell"),
+            size_text(s.plan(), b, 0),
             |s| s.resize_edited(-1, 0, 0),
             |s| s.resize_edited(1, 0, 0),
         ))
@@ -526,7 +549,7 @@ fn bin_editor(s: &State, t: Theme, b: &Bin) -> El {
             t,
             "d",
             "Depth",
-            plural(b.d, "cell"),
+            size_text(s.plan(), b, 1),
             |s| s.resize_edited(0, -1, 0),
             |s| s.resize_edited(0, 1, 0),
         ))
@@ -538,17 +561,7 @@ fn bin_editor(s: &State, t: Theme, b: &Bin) -> El {
             |s| s.resize_edited(0, 0, -1),
             |s| s.resize_edited(0, 0, 1),
         ))
-        .child(note(
-            t,
-            &format!(
-                "{} × {} × {} {} body + {} lip",
-                fmt_len(b.w as f64 * PITCH - 0.5, d.units),
-                fmt_len(b.d as f64 * PITCH - 0.5, d.units),
-                fmt_len(b.h as f64 * UNIT, d.units),
-                d.units.suffix(),
-                fmt_len(gridplanner_core::LIP, d.units)
-            ),
-        ));
+        .child(note(t, &body_text(s.plan(), b)));
     let mut inside = section(t, "inside", "Inside");
     if !b.has_room_inside() {
         let mut msg = "Dividers, a label tab and a scoop need a bin 2u or taller.".to_string();

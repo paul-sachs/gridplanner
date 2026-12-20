@@ -17,8 +17,8 @@ pub use inside::{
     Axis, DIVIDER_MARGIN, DIVIDER_MIN_GAP, DIVIDER_T, Divider, DividerError, DividerGrid, INSIDE_DROP,
     INSIDE_MIN_UNITS, Inside,
 };
-pub use layout::{Edge, GridLayout, Piece, PlateLayout};
-pub use plan::{Bin, Issue, Plan};
+pub use layout::{EXT_MIN, Edge, GridLayout, Piece, PlateLayout};
+pub use plan::{Bin, Issue, Plan, Span, fmt_mm};
 pub use session::{SESSION_VERSION, Session, View, session_from_json, session_to_json};
 
 /// Grid pitch in mm.

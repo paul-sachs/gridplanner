@@ -1,12 +1,49 @@
 //! Pointer input on the 3D viewport and from the bin palette.
 
-use gridplanner_core::{BIN_REST_Z, PITCH};
+use gridplanner_core::{BIN_REST_Z, LIP, PITCH, UNIT};
 use gridplanner_render3d::{MAX_PITCH, MIN_PITCH, Vec3, ray_plane_y};
-use rune::{Drag, El, MagnifyEvent, Phase, PointerButton, Tx, WheelEvent};
+use rune::{Cursor, Drag, El, MagnifyEvent, Phase, PointerButton, PointerEvent, Tx, WheelEvent};
 
-use crate::{DIVIDER_GRAB, Gesture, SLOT, State, bin_point, pick};
+use crate::{DIVIDER_GRAB, Gesture, Handle, MAX_UNITS, SLOT, State, bin_point, handle_at, pick};
 
-/// The cell whose footprint (w × d) centres nearest a world point.
+/// Where a ray meets the plane n · p = w (`plane` = [n.x, n.y, n.z, w]), if in front of it.
+fn ray_plane(o: Vec3, d: Vec3, plane: [f32; 4]) -> Option<Vec3> {
+    let n = Vec3::new(plane[0], plane[1], plane[2]);
+    let den = n.dot(d);
+    if den.abs() < 1e-5 {
+        return None;
+    }
+    let t = (plane[3] - n.dot(o)) / den;
+    (t > 0.0).then(|| o + d * t)
+}
+
+/// Starts an ⌥-drag resize of bin `id` from the point `p` on it.
+fn begin_resize(s: &mut State, id: u32, p: Vec3) -> Gesture {
+    let plan = s.plan();
+    let b = plan.bin(id).cloned().unwrap();
+    let handle = handle_at(plan, &b, p);
+    let (_, hi) = crate::bin_box(plan, &b);
+    let (plane, grab, at) = match handle {
+        Handle::Side(k) => {
+            let f = plan.footprint_mm(&b);
+            let along = if k % 2 == 0 { p.x } else { p.z };
+            ([0.0, 1.0, 0.0, p.y], along - f[k] as f32, b.cells()[k])
+        }
+        Handle::Top => {
+            // A vertical plane through the grab point, facing the camera.
+            let e = s.cam.eye() - s.cam.target;
+            let n = Vec3::new(e.x, 0.0, -e.z).normalize_or(Vec3::Z);
+            ([n.x, 0.0, n.z, n.dot(p)], p.y - hi.y, b.h as i32)
+        }
+    };
+    s.selected = Some(id);
+    s.hover = None;
+    s.ed.begin();
+    Gesture::Resize { id, handle, plane, grab, at }
+}
+
+/// The corner on the extended grid (see `Bin::corner`) whose footprint (w × d) centres nearest
+/// a world point: past the grid's edge it reaches into the partial cell.
 fn cell_at(s: &State, p: Vec3, w: i32, d: i32) -> (i32, i32) {
     let g = s.plan().grid();
     let fx = (p.x as f64 - g.grid[0]) / PITCH - w as f64 / 2.0;
@@ -23,13 +60,17 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
             // While drawing dividers, drags off the bin only orbit.
             let hit = if primary && s.editing.is_none() { pick(s, d.x, d.y, d.w, d.h, None) } else { None };
             s.gesture = match hit {
+                Some((id, p)) if d.press_mods.alt => begin_resize(s, id, p),
                 Some((id, p)) => {
                     let b = s.plan().bin(id).cloned().unwrap();
-                    let (lo, _) = crate::bin_box(s.plan(), &b);
+                    let g = s.plan().grid();
+                    let cell = b.corner();
+                    let corner = [g.grid[0] + cell.0 as f64 * PITCH, g.grid[1] + cell.1 as f64 * PITCH];
                     s.held = Some(id);
                     s.selected = Some(id);
+                    s.hover = None;
                     s.ed.begin();
-                    Gesture::Move { id, plane_y: p.y, grab: [p.x - lo.x, p.z - lo.z], cell: (b.x, b.y) }
+                    Gesture::Move { id, plane_y: p.y, grab: [p.x - corner[0] as f32, p.z - corner[1] as f32], cell }
                 }
                 None => Gesture::Orbit { yaw: s.cam.yaw, pitch: s.cam.pitch, moved: false },
             };
@@ -64,7 +105,7 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 let Some(b) = s.plan().bin(id).cloned() else { return };
                 let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return };
                 let Some(div) = b.inside.dividers.get(index).copied() else { return };
-                let span = b.span();
+                let span = s.plan().inside_span(&b);
                 let snapped = b.inside.snap(span, p);
                 let (k, across) = match div.axis {
                     gridplanner_core::Axis::X => (1, span[1]),
@@ -74,6 +115,29 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 let to = snapped[k].clamp(gridplanner_core::DIVIDER_MARGIN, across - gridplanner_core::DIVIDER_MARGIN);
                 let moved = moved || d.dx.abs() + d.dy.abs() > 3.0;
                 s.gesture = Gesture::DividerMove { id, index, at: if moved { to } else { at }, moved, off };
+            }
+            Gesture::Resize { id, handle, plane, grab, at } => {
+                let (o, dir) = crate::ray(s, d.x, d.y, d.w, d.h);
+                let Some(p) = ray_plane(o, dir, plane) else { return };
+                let Some(b) = s.plan().bin(id).cloned() else { return };
+                let to = match handle {
+                    Handle::Side(k) => {
+                        let mm = (if k % 2 == 0 { p.x } else { p.z }) - grab;
+                        s.plan().grid().nearest_line(k % 2, mm as f64)
+                    }
+                    Handle::Top => {
+                        let bottom = BIN_REST_Z + b.z as f64 * UNIT;
+                        let units = ((p.y - grab) as f64 - bottom - LIP) / UNIT;
+                        (units.round() as i32).clamp(1, MAX_UNITS as i32)
+                    }
+                };
+                if to != at {
+                    match handle {
+                        Handle::Side(k) => s.ed.plan.set_side(id, k, to),
+                        Handle::Top => s.ed.plan.set_height(id, to as u32),
+                    }
+                    s.gesture = Gesture::Resize { id, handle, plane, grab, at: to };
+                }
             }
             _ => {}
         },
@@ -109,6 +173,8 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                     });
                     s.status = result.err().map(|e| e.message().to_string());
                 }
+                Gesture::Resize { .. } if d.cancelled => s.ed.cancel(),
+                Gesture::Resize { .. } => s.ed.end(),
                 Gesture::Move { .. } => {
                     s.held = None;
                     s.ed.plan.settle(None);
@@ -145,7 +211,7 @@ fn divider_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
         return false;
     };
     let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return false };
-    let span = b.span();
+    let span = s.plan().inside_span(&b);
     if p[0] < -2.0 || p[1] < -2.0 || p[0] > span[0] + 2.0 || p[1] > span[1] + 2.0 {
         return false;
     }
@@ -160,6 +226,34 @@ fn divider_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
 
 /// The 3D viewport: drag a bin to move it, drag empty space (or right-drag) to orbit, scroll or
 /// pinch to zoom.
+/// With ⌥ held, marks the side or top of the bin under the pointer that an ⌥-drag would resize.
+fn on_pointer_move(s: &mut State, e: PointerEvent, tx: &mut Tx) {
+    let hover = if tx.mods().alt && s.gesture == Gesture::Idle {
+        pick(s, e.x, e.y, e.w, e.h, None).and_then(|(id, p)| s.plan().bin(id).map(|b| (id, handle_at(s.plan(), b, p))))
+    } else {
+        None
+    };
+    if hover != s.hover {
+        s.hover = hover;
+        s.bump();
+    }
+}
+
+fn cursor(s: &State) -> Cursor {
+    let handle = match s.gesture {
+        Gesture::Resize { handle, .. } => Some(handle),
+        Gesture::Move { .. } => return Cursor::Grabbing,
+        _ => s.hover.map(|(_, h)| h),
+    };
+    match handle {
+        Some(Handle::Side(k)) if k % 2 == 0 => Cursor::ResizeEw,
+        Some(_) => Cursor::ResizeNs,
+        None => Cursor::Default,
+    }
+}
+
+/// The 3D viewport: drag a bin to move it, ⌥-drag a side or the top of a bin to resize it, drag
+/// empty space (or right-drag) to orbit, scroll or pinch to zoom.
 pub fn viewport(s: &State) -> El {
     rune::effect(SLOT)
         .key("viewport")
@@ -170,6 +264,8 @@ pub fn viewport(s: &State) -> El {
         .pointer_buttons([PointerButton::Secondary])
         .touch_drags_at_once()
         .on_drag(on_drag)
+        .on_pointer_move_local(on_pointer_move)
+        .cursor(cursor(s))
         .on_wheel(|s: &mut State, e: WheelEvent, _: &mut Tx| {
             s.cam.dist = (s.cam.dist * (-e.dy * 0.003).exp()).clamp(80.0, 6000.0);
             s.bump();
@@ -211,6 +307,7 @@ pub fn palette_drag(s: &mut State, d: &mut Drag, preset: (i32, i32, u32), viewpo
                     let (cx, cy) = cell_at(s, p, w, dd);
                     let color = s.take_color();
                     let new = s.ed.plan.add(cx, cy, w, dd, h, color);
+                    s.ed.plan.place(new, cx, cy);
                     s.held = Some(new);
                     s.selected = Some(new);
                     Some(new)
