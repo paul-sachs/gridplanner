@@ -405,3 +405,57 @@ fn plans_round_trip_insides_and_version_1_plans_still_load() {
     let newer = to_json(&p).replace("\"version\": 2", "\"version\": 3");
     assert!(matches!(from_json(&newer), Err(FileError::NewerVersion(3))));
 }
+
+#[test]
+fn sessions_round_trip_plan_and_camera() {
+    let mut p = plan();
+    p.drawer.units = Units::Inch;
+    p.add(0, 0, 2, 1, 3, 2);
+    p.add(0, 0, 1, 1, 2, 1);
+    let view = View { yaw: 0.7, pitch: 0.5, dist: 640.0, target: [100.0, 12.0, -80.0] };
+    let s = Session { plan: p.clone(), view: Some(view) };
+    let json = session_to_json(&s);
+    assert!(json.contains("\"format\": \"gridplanner-session\""));
+    assert_eq!(session_from_json(&json).unwrap(), s);
+
+    // Without a camera the plan still restores.
+    let bare = Session { plan: p.clone(), view: None };
+    assert_eq!(session_from_json(&session_to_json(&bare)).unwrap(), bare);
+
+    // A broken camera is dropped, not fatal.
+    let bad_view = json.replace("\"dist\": 640.0", "\"dist\": -1.0");
+    assert_eq!(session_from_json(&bad_view).unwrap(), bare);
+    let odd_view = json.replace("\"dist\": 640.0", "\"dist\": \"far\"");
+    assert_eq!(session_from_json(&odd_view).unwrap(), bare);
+
+    // The plan inside goes through the plan loader, so older plan formats migrate.
+    let v1 = r#"{"format":"gridplanner-session","version":1,"plan":{"format":"gridplanner","version":1,"plan":{
+        "drawer":{"width":220,"depth":178,"height":70,"clearance":2,"printer":{"kind":"a1_mini"},"units":"mm"},
+        "bins":[{"id":1,"x":0,"y":0,"w":2,"d":1,"h":3,"z":0,"color":1}],"next_id":2}}}"#;
+    let old = session_from_json(v1).expect("sessions holding version 1 plans load");
+    assert_eq!(old.plan.bins.len(), 1);
+    assert!(old.plan.bins[0].inside.is_plain());
+    assert_eq!(old.view, None);
+}
+
+#[test]
+fn unreadable_sessions_are_errors() {
+    let s = session_to_json(&Session { plan: plan(), view: None });
+    let base: serde_json::Value = serde_json::from_str(&s).unwrap();
+    let edit = |f: &dyn Fn(&mut serde_json::Value)| {
+        let mut v = base.clone();
+        f(&mut v);
+        session_from_json(&v.to_string())
+    };
+    assert!(matches!(session_from_json(""), Err(FileError::Json(_))));
+    assert!(matches!(session_from_json(&s[..s.len() / 2]), Err(FileError::Json(_))));
+    assert!(matches!(session_from_json("{}"), Err(FileError::NotAPlan)));
+    // A bare plan file is not a session.
+    assert!(matches!(session_from_json(&to_json(&plan())), Err(FileError::NotAPlan)));
+    assert!(matches!(edit(&|v| v["version"] = 99.into()), Err(FileError::NewerVersion(99))));
+    assert!(matches!(edit(&|v| v["plan"]["version"] = 98.into()), Err(FileError::NewerVersion(98))));
+    assert!(matches!(edit(&|v| v["version"] = "one".into()), Err(FileError::NotAPlan)));
+    assert!(matches!(edit(&|v| v["plan"] = serde_json::Value::Null), Err(FileError::NotAPlan)));
+    assert!(matches!(edit(&|v| v["plan"]["plan"]["bins"] = 7.into()), Err(FileError::Json(_))));
+    assert!(matches!(edit(&|v| v["plan"]["plan"]["drawer"]["width"] = 0.0.into()), Err(FileError::NotAPlan)));
+}

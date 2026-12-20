@@ -8,6 +8,7 @@ mod file;
 mod inside;
 mod layout;
 mod plan;
+mod session;
 
 pub use drawer::{Drawer, Pad, Pins, Printer, Units};
 pub use editor::Editor;
@@ -18,6 +19,7 @@ pub use inside::{
 };
 pub use layout::{Edge, GridLayout, Piece, PlateLayout};
 pub use plan::{Bin, Issue, Plan};
+pub use session::{SESSION_VERSION, Session, View, session_from_json, session_to_json};
 
 /// Grid pitch in mm.
 pub const PITCH: f64 = 42.0;

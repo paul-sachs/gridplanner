@@ -1,11 +1,13 @@
 //! GridPlanner: plan a Gridfinity drawer in 3D and export a printable kit.
 
-mod input;
+pub(crate) mod input;
 mod panels;
+pub mod persist;
 mod view3d;
 
 use gridplanner_core::{
     Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, LIP, PITCH, Pad, Plan, Printer, UNIT, Units,
+    session_from_json, session_to_json,
 };
 use gridplanner_render3d::{Camera, MAX_PITCH, Preset, Vec3, ray_plane_y};
 use rune::tok;
@@ -193,6 +195,8 @@ pub struct State {
     pub next_color: u8,
     /// Bumped on every change the 3D view must repaint for.
     pub epoch: u32,
+    /// Saves the plan and camera as they change; `None` in headless and scripted runs.
+    pub autosave: Option<persist::Autosave>,
 }
 
 impl Default for State {
@@ -218,6 +222,7 @@ impl State {
             status: None,
             next_color: 0,
             epoch: 0,
+            autosave: None,
         };
         s.next_color = s.ed.plan.bins.len() as u8;
         s
@@ -665,5 +670,27 @@ pub fn start() {
     // macOS: the window buttons sit in the toolbar, centred on its 48 pt height; the toolbar
     // leaves room for them and drags the window.
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 17.0)), drag_regions: true };
-    App::new(spec).chrome(chrome).on_key_capture(on_key).compositor(view3d::View3d::default()).run();
+    let mut app = App::new(spec).chrome(chrome).on_key_capture(on_key).compositor(view3d::View3d::default()).dev_state(
+        |s| session_to_json(&persist::session(s)).into_bytes(),
+        |s, bytes| {
+            if let Some(session) = String::from_utf8(bytes).ok().and_then(|j| session_from_json(&j).ok()) {
+                persist::restore(s, session);
+            }
+        },
+    );
+    if let Some(path) = persist::path().filter(|_| !rune::is_headless()) {
+        app = app
+            .init(move || persist::initial(path))
+            .on_frame_drawn(|rt| {
+                if let Some(a) = &rt.state.autosave {
+                    a.notice(&rt.state)
+                }
+            })
+            .on_quit(|s, _| {
+                if let Some(a) = &s.autosave {
+                    a.flush(s)
+                }
+            });
+    }
+    app.run();
 }

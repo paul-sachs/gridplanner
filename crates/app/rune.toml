@@ -1,0 +1,6 @@
+# `rune dev` settings (run from crates/app). Function-body edits in these files patch into the
+# running app; anything else (types, State fields, signatures, other crates) rebuilds and relaunches.
+[dev]
+patch = ["src/lib.rs", "src/panels.rs", "src/input.rs", "src/view3d.rs"]
+features = []
+bin = "gridplanner"

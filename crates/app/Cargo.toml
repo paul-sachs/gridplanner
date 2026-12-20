@@ -25,3 +25,5 @@ lean = ["rune/direct-metal", "rune/full-runtime", "rune/text-system-core", "rune
 tooling = ["rune/tooling"]
 # Pointer and key overlays for recorded demos (`--video demo.mp4 --pointer`).
 keys-overlay = ["rune/keys-overlay"]
+# Live function-body hot patching under `rune dev` (dev builds only; see README).
+hot = ["rune/hot"]
