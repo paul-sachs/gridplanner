@@ -443,7 +443,10 @@ fn tile_icon(p: crate::BinPreset, color: Color, u: UiTheme) -> El {
 /// The bins tray: drag a preset into the drawer, or click to add it.
 fn tray(s: &State, u: UiTheme, viewport: Option<[f32; 4]>) -> El {
     let _ = s;
-    let mut grid = el().key("tiles").w_full().equal_columns(2).gap(8.0);
+    // Rows of two rather than a grid: the web build's layout has no grid tracks.
+    let tile_w = (TRAY_W - 2.0 * GAP - 8.0) / 2.0;
+    let mut grid = col().key("tiles").w_full().gap(8.0);
+    let mut line = row().gap(8.0);
     for (i, &p) in PRESETS.iter().enumerate() {
         let (w, dd, h) = (p.w, p.d, p.h);
         let kind = gridplanner_core::shape_kind(w, dd, p.off);
@@ -457,6 +460,7 @@ fn tray(s: &State, u: UiTheme, viewport: Option<[f32; 4]>) -> El {
         };
         let tile = col()
             .key(key)
+            .w(tile_w)
             .h(66.0)
             .gap(5.0)
             .center()
@@ -472,7 +476,10 @@ fn tray(s: &State, u: UiTheme, viewport: Option<[f32; 4]>) -> El {
             .on_drag(move |s: &mut State, drag: &mut Drag, _: &mut Tx| {
                 crate::input::palette_drag(s, drag, p, viewport)
             });
-        grid = grid.child(tile);
+        line = line.child(tile);
+        if i % 2 == 1 || i + 1 == PRESETS.len() {
+            grid = grid.child(std::mem::replace(&mut line, row().gap(8.0)));
+        }
     }
     card(u, "tray")
         .pin(Some(GAP), Some(TOP), None, None)
@@ -1055,14 +1062,15 @@ fn setup(s: &State, u: UiTheme) -> El {
         if v < 0.05 { "none".into() } else { format!("{} {} {n}", fmt_len(v, d.units), d.units.suffix()) }
     };
     let leftover = format!("{} · {}", side(pl, pr, "left", "right"), side(pf, pb, "front", "back"));
-    let mut anchor = el().key("anchor").equal_columns(3).gap(3.0);
+    let mut anchor = col().key("anchor").gap(3.0);
     for j in 0..3 {
+        let mut line = row().gap(3.0);
         for i in 0..3 {
             let px = [Pad::Start, Pad::Even, Pad::End][i];
             // The top row is the back.
             let py = [Pad::End, Pad::Even, Pad::Start][j];
             let on = d.pad == [px, py];
-            anchor = anchor.child(
+            line = line.child(
                 el().key(format!("pad-{i}-{j}"))
                     .size(20.0, 20.0)
                     .radius(3.0)
@@ -1076,6 +1084,7 @@ fn setup(s: &State, u: UiTheme) -> El {
                     .on_press(move |s: &mut State| s.set_drawer(|d| d.pad = [px, py])),
             );
         }
+        anchor = anchor.child(line);
     }
     let mut baseplate = col()
         .key("baseplate")
