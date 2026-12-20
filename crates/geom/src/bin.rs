@@ -191,7 +191,7 @@ pub fn bin_ext_with(gx: u32, gy: u32, units: u32, ext: [f64; 4], inside: &Inside
     let floor = CAVITY_FLOOR;
     let cav = |z: f64, i: f64| Ring { z, ..inset(z, w, d, BIN_RADIUS, i) };
     let cavity = loft(
-        c,
+        [0.0, 0.0],
         &[
             cav(floor, WALL),
             cav((top - 1.9).max(floor + 0.2), WALL),

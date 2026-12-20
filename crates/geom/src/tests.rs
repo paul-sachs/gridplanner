@@ -539,3 +539,21 @@ fn kits_name_bins_by_their_insides() {
     );
     assert!(k.parts_list().contains("2 × bin-1x1x3-2div.stl") && k.parts_list().contains("label tab, scoop"));
 }
+
+#[test]
+fn extended_bins_keep_every_wall() {
+    // The cavity sits inside the extended outline: 1.2 mm walls all round, whichever sides extend.
+    for ext in [[0.0, 0.0, 9.0, 0.0], [0.0, 0.0, 9.0, 26.0], [26.0, 4.5, 0.0, 0.0]] {
+        let m = bin_ext(1, 1, 3, ext);
+        let z = 12.0;
+        let (cx, cy) = ((ext[2] - ext[0]) / 2.0, (ext[3] - ext[1]) / 2.0);
+        for (along_x, at, lo, hi) in
+            [(true, cy, -21.0 - ext[0], 21.0 + ext[2]), (false, cx, -21.0 - ext[1], 21.0 + ext[3])]
+        {
+            let s = section(&m, z, along_x, at);
+            assert_eq!(s.len(), 2, "{ext:?}: two walls across, not {s:?}");
+            assert!(close(s[0][0], lo + 0.25, 1e-6) && close(s[0][1] - s[0][0], 1.2, 1e-6), "{ext:?}: {s:?}");
+            assert!(close(s[1][1], hi - 0.25, 1e-6) && close(s[1][1] - s[1][0], 1.2, 1e-6), "{ext:?}: {s:?}");
+        }
+    }
+}
