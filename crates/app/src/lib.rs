@@ -1,13 +1,14 @@
 //! GridPlanner: plan a Gridfinity drawer in 3D and export a printable kit.
 
+mod estimate;
 pub(crate) mod input;
 mod panels;
 pub mod persist;
 mod view3d;
 
 use gridplanner_core::{
-    Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, Footprint, LIP, PITCH, Pad, Plan, Printer, UNIT,
-    Units, session_from_json, session_to_json,
+    Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, Footprint, LIP, PITCH, Pad, Plan, Print, Printer,
+    UNIT, Units, session_from_json, session_to_json,
 };
 use gridplanner_render3d::{Camera, MAX_PITCH, Preset, Vec3, ray_plane_y};
 use rune::tok;
@@ -271,6 +272,8 @@ pub struct State {
     pub epoch: u32,
     /// Saves the plan and camera as they change; `None` in headless and scripted runs.
     pub autosave: Option<persist::Autosave>,
+    /// The kit's plates and print totals, worked out in the background.
+    pub estimate: estimate::Estimate,
 }
 
 impl Default for State {
@@ -301,6 +304,7 @@ impl State {
             next_color: 0,
             epoch: 0,
             autosave: None,
+            estimate: Default::default(),
         };
         s.next_color = s.ed.plan.bins.len() as u8;
         s
@@ -340,6 +344,21 @@ impl State {
             }
             None => self.bad_fields[i] = true,
         }
+    }
+
+    /// Switches to another plan, keeping the autosave and the estimate's worker and cache.
+    pub fn replace_plan(&mut self, plan: Plan) {
+        let autosave = self.autosave.take();
+        let estimate = std::mem::take(&mut self.estimate);
+        *self = State::new(plan);
+        self.autosave = autosave;
+        self.estimate = estimate;
+    }
+
+    /// Changes the print settings (material, infill, walls, export choice) as one undo step.
+    pub fn set_print(&mut self, f: impl FnOnce(&mut Print)) {
+        self.ed.edit(|p| f(&mut p.print));
+        self.bump();
     }
 
     pub fn set_drawer(&mut self, f: impl FnOnce(&mut Drawer)) {
@@ -786,6 +805,20 @@ fn scene_top(s: &mut State) {
     s.camera(Preset::Top);
 }
 
+fn scene_kit_mini(s: &mut State) {
+    s.set_drawer(|d| d.printer = Printer::A1Mini);
+    s.set_print(|p| p.export = gridplanner_core::ExportFormat::ThreeMf);
+}
+
+fn scene_kit_custom(s: &mut State) {
+    s.set_drawer(|d| d.printer = Printer::Custom { width: 300.0, depth: 300.0 });
+    s.set_print(|p| {
+        p.material = gridplanner_core::Material::Petg;
+        p.infill = 0.25;
+        p.walls = 3;
+    });
+}
+
 fn scene_side(s: &mut State) {
     s.camera(Preset::Side);
 }
@@ -1004,7 +1037,14 @@ pub fn start() {
             ("editor-shaped", scene_editor_shaped),
             ("editor-shaped-3d", scene_editor_shaped_3d),
             ("editor-paint", scene_editor_paint),
+            ("kit-mini", scene_kit_mini),
+            ("kit-custom", scene_kit_custom),
         ],
+        setup: Some(|s: &mut State, waker| s.estimate.set_waker(waker)),
+        poll: Some(|s: &mut State, _, _: &mut Tx| {
+            let plan = s.ed.plan.clone();
+            s.estimate.poll(&plan)
+        }),
         ..AppSpec::new("GridPlanner", (1280.0, 800.0), State::default, view)
     };
     // macOS: the window buttons sit in the toolbar, centred on its 48 pt height; the toolbar

@@ -63,8 +63,10 @@ pub fn session(s: &State) -> Session {
 /// A state showing `session`, keeping `s`'s autosave.
 pub fn restore(s: &mut State, session: Session) {
     let autosave = s.autosave.take();
+    let estimate = std::mem::take(&mut s.estimate);
     *s = state_for(session.plan, session.view);
     s.autosave = autosave;
+    s.estimate = estimate;
 }
 
 fn state_for(plan: Plan, view: Option<View>) -> State {
