@@ -298,10 +298,19 @@ pub fn left(s: &State, viewport: Option<[f32; 4]>) -> El {
 
     let mut palette = section(t, "palette", "Add bins").child(note(t, "Drag into the drawer, or click to add."));
     let mut grid = row().key("tiles").w_full().gap(6.0).flex_wrap();
-    for (i, &(w, dd, h)) in PRESETS.iter().enumerate() {
+    for (i, &p) in PRESETS.iter().enumerate() {
         let color = swatch(i as u8);
+        let (w, dd, h) = (p.w, p.d, p.h);
+        let key = match gridplanner_core::shape_kind(w, dd, p.off) {
+            Some(k) => format!("preset-{k}-{w}x{dd}x{h}"),
+            None => format!("preset-{w}x{dd}x{h}"),
+        };
+        let what = match gridplanner_core::shape_kind(w, dd, p.off) {
+            Some(k) => format!("{k}-shaped bin "),
+            None => "Bin ".to_string(),
+        };
         let tile = row()
-            .key(format!("preset-{w}x{dd}x{h}"))
+            .key(key)
             .w(119.0)
             .h(34.0)
             .px(8.0)
@@ -312,11 +321,11 @@ pub fn left(s: &State, viewport: Option<[f32; 4]>) -> El {
             .border(1.0, t.card_border)
             .hover(t.hover)
             .press(t.press)
-            .label(format!("Bin {w} by {dd} by {h}"))
+            .label(format!("{what}{w} by {dd} by {h}"))
             .child(el().size(14.0, 14.0).radius(3.0).fill(color))
-            .child(text(format!("{w}×{dd}×{h}")).font(type_::LABEL).color(t.text))
+            .child(text(p.name()).font(type_::LABEL).color(t.text))
             .on_drag(move |s: &mut State, drag: &mut Drag, _: &mut Tx| {
-                crate::input::palette_drag(s, drag, (w, dd, h), viewport)
+                crate::input::palette_drag(s, drag, p, viewport)
             });
         grid = grid.child(tile);
     }
@@ -378,13 +387,15 @@ pub fn right(s: &State) -> El {
     let editing = s.editing.is_some();
     let mut inspector = section(t, "inspector", if editing { "Editing bin" } else { "Selected bin" });
     match s.selected.and_then(|id| plan.bin(id)) {
-        None => inspector = inspector.child(note(t, "Click a bin to select it. Drag bins to move them; they drop onto whatever is below. Hold ⌥ and drag a bin's side or top to resize it. Push a bin against a padded edge to grow it into the partial cell there. Camera controls are under View, below.")),
+        None => inspector = inspector.child(note(t, "Click a bin to select it. Drag bins to move them; they drop onto whatever is below. Hold ⌥ and drag a bin's side or top to resize it. Push a bin against a padded edge to grow it into the partial cell there. Press R to turn the selected bin a quarter. Camera controls are under View, below.")),
         Some(b) => {
             let d = plan.drawer;
             let top = plan.top_mm(b);
             let id = b.id;
             inspector = inspector.child(bin_title(t, plan, b));
-            if editing {
+            if editing && s.paint {
+                inspector = inspector.child(note(t, "Click a cell to turn it off, or an off cell to turn it back on; drag to paint several. Cells that would split the bin or close a hole in it stay as they are. Drag beside the bin to orbit around it."));
+            } else if editing {
                 inspector = inspector.child(note(t, "Drag across the bin to draw a wall; it snaps to the grid and runs to a wall when it ends near one. Drag a wall to move it; click it, or drag it off the bin, to delete it. Drag beside the bin to orbit around it."));
             } else {
                 inspector = inspector
@@ -585,6 +596,28 @@ fn bin_editor(s: &State, t: Theme, b: &Bin) -> El {
             |s| s.resize_edited(0, 0, 1),
         ))
         .child(note(t, &body_text(s.plan(), b)));
+    let cells = b.cell_list().len();
+    let shape_note = if s.paint {
+        "Click or drag over the bin's cells to turn them off, or back on. The bin stays in one piece; turning off a whole edge row shrinks it."
+    } else {
+        "Paint cells to make an L, U or any shape inside the bin's box."
+    };
+    let shape = section(t, "shape", "Shape")
+        .child(
+            row()
+                .key("edit-mode")
+                .gap(6.0)
+                .child(chip(t, "mode-walls", "Draw walls", !s.paint).on_press(|s: &mut State| {
+                    s.paint = false;
+                    s.bump();
+                }))
+                .child(chip(t, "mode-cells", "Paint cells", s.paint).on_press(|s: &mut State| {
+                    s.paint = true;
+                    s.bump();
+                })),
+        )
+        .child(text(plural(cells as i32, "cell")).key("cell-count").font(type_::LABEL).color(t.text_secondary))
+        .child(note(t, shape_note));
     let mut inside = section(t, "inside", "Inside");
     if !b.has_room_inside() {
         let mut msg = "Dividers, a label tab and a scoop need a bin 2u or taller.".to_string();
@@ -640,6 +673,7 @@ fn bin_editor(s: &State, t: Theme, b: &Bin) -> El {
             .padding(14.0)
             .gap(18.0)
             .child(size)
+            .child(shape)
             .child(inside)
             .scroll(ScrollSpec::default())
             .grow(1.0)

@@ -116,3 +116,132 @@ pub(crate) fn union(a: &Manifold, b: &Mesh) -> Manifold {
 pub(crate) fn subtract(a: &Manifold, b: &Mesh) -> Manifold {
     compute_boolean(a, &solid(b), OpType::Subtract).expect("subtract")
 }
+
+/// A rectilinear outline (counter-clockwise corners) for lofting at different insets: convex
+/// corners are rounded with radius `r` at inset 0 (and `r - inset` further in), inside corners
+/// stay sharp, as an opening of the polygon by a disc of radius `r` gives them.
+pub(crate) struct Outline {
+    /// The polygon pulled in by `r`: arcs are centred on its convex corners.
+    core: Vec<[f64; 2]>,
+    /// Each corner's inward normals of the edges into and out of it, and whether it is convex.
+    normals: Vec<([f64; 2], [f64; 2], bool)>,
+    r: f64,
+}
+
+impl Outline {
+    /// `poly` is the outline at inset 0, before rounding.
+    pub(crate) fn new(poly: &[[f64; 2]], r: f64) -> Outline {
+        let n = poly.len();
+        let unit = |a: [f64; 2], b: [f64; 2]| {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let l = dx.hypot(dy);
+            [dx / l, dy / l]
+        };
+        let mut core = Vec::with_capacity(n);
+        let mut normals = Vec::with_capacity(n);
+        for k in 0..n {
+            let (p, v, q) = (poly[(k + n - 1) % n], poly[k], poly[(k + 1) % n]);
+            let (d1, d2) = (unit(p, v), unit(v, q));
+            let (n1, n2) = ([-d1[1], d1[0]], [-d2[1], d2[0]]);
+            let convex = d1[0] * d2[1] - d1[1] * d2[0] > 0.0;
+            core.push([v[0] + r * (n1[0] + n2[0]), v[1] + r * (n1[1] + n2[1])]);
+            normals.push((n1, n2, convex));
+        }
+        Outline { core, normals, r }
+    }
+
+    /// The ring `inset` mm in from the rounded outline, at height `z`: the same number of points at
+    /// every inset, so rings loft into each other.
+    pub(crate) fn ring(&self, z: f64, inset: f64) -> Vec<[f64; 3]> {
+        let rho = (self.r - inset).max(0.3);
+        let mut out = Vec::new();
+        for (c, &(n1, n2, convex)) in self.core.iter().zip(&self.normals) {
+            if convex {
+                let a0 = (-n1[1]).atan2(-n1[0]);
+                let a1 = (-n2[1]).atan2(-n2[0]);
+                let mut sweep = a1 - a0;
+                while sweep <= 0.0 {
+                    sweep += std::f64::consts::TAU;
+                }
+                for i in 0..=SEG {
+                    let a = a0 + sweep * i as f64 / SEG as f64;
+                    out.push([c[0] + rho * a.cos(), c[1] + rho * a.sin(), z]);
+                }
+            } else {
+                out.push([c[0] - rho * (n1[0] + n2[0]), c[1] - rho * (n1[1] + n2[1]), z]);
+            }
+        }
+        out
+    }
+
+    /// A solid through rings of this outline: (z, inset) bottom to top.
+    pub(crate) fn loft(&self, rings: &[(f64, f64)]) -> Mesh {
+        loft_poly(rings.iter().map(|&(z, i)| self.ring(z, i)).collect())
+    }
+}
+
+/// Like [`loft_points`], for rings that may be concave: the end caps are ear-clipped.
+pub(crate) fn loft_poly(rings: Vec<Vec<[f64; 3]>>) -> Mesh {
+    let n = rings[0].len();
+    let k = rings.len();
+    let cap = triangulate(&rings[0].iter().map(|p| [p[0], p[1]]).collect::<Vec<_>>());
+    let mut m = Mesh::default();
+    for r in rings {
+        m.pos.extend(r);
+    }
+    for j in 0..k - 1 {
+        let (a, b) = (j * n, (j + 1) * n);
+        for i in 0..n {
+            let q = (i + 1) % n;
+            m.tri.push([a + i, a + q, b + q]);
+            m.tri.push([a + i, b + q, b + i]);
+        }
+    }
+    let last = (k - 1) * n;
+    for [a, b, c] in cap {
+        m.tri.push([a, c, b]);
+        m.tri.push([last + a, last + b, last + c]);
+    }
+    m
+}
+
+/// Ear-clipping triangulation of a simple counter-clockwise polygon: triangles of its indices,
+/// counter-clockwise.
+pub(crate) fn triangulate(p: &[[f64; 2]]) -> Vec<[usize; 3]> {
+    let cross = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let mut idx: Vec<usize> = (0..p.len()).collect();
+    let mut out = Vec::with_capacity(p.len().saturating_sub(2));
+    while idx.len() > 3 {
+        let n = idx.len();
+        let mut cut = None;
+        for k in 0..n {
+            let (a, b, c) = (idx[(k + n - 1) % n], idx[k], idx[(k + 1) % n]);
+            if cross(p[a], p[b], p[c]) <= 1e-12 {
+                continue;
+            }
+            let inside = idx.iter().any(|&o| {
+                o != a
+                    && o != b
+                    && o != c
+                    && cross(p[a], p[b], p[o]) >= -1e-12
+                    && cross(p[b], p[c], p[o]) >= -1e-12
+                    && cross(p[c], p[a], p[o]) >= -1e-12
+            });
+            if !inside {
+                cut = Some(k);
+                break;
+            }
+        }
+        // A degenerate remainder (collinear points): clip the flattest corner anyway.
+        let k = cut.unwrap_or(0);
+        let (a, b, c) = (idx[(k + n - 1) % n], idx[k], idx[(k + 1) % n]);
+        if cross(p[a], p[b], p[c]).abs() > 1e-12 {
+            out.push([a, b, c]);
+        }
+        idx.remove(k);
+    }
+    if idx.len() == 3 && cross(p[idx[0]], p[idx[1]], p[idx[2]]).abs() > 1e-12 {
+        out.push([idx[0], idx[1], idx[2]]);
+    }
+    out
+}

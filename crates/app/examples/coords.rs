@@ -4,6 +4,8 @@
 //! `cargo run -p gridplanner --example coords -- --bin X Y W D H  U V [U V ...]`: with a W × D × H
 //! bin added at cell (X, Y) open in the bin editor (top-down), points U V in the bin's mm.
 //! `--edit ID U V ...` does the same for a bin of the sample drawer.
+//! `--shaped U V ...`: after the shaped-bins script's setup (the L preset added and turned twice,
+//! the U preset added, its editor opened), points U V in the U's mm.
 
 use gridplanner::{State, bin_origin, inside_plane};
 use gridplanner_render3d::{Mat4, Vec4};
@@ -22,8 +24,14 @@ fn main() {
     let mut s = State::default();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let num = |a: &String| a.parse::<f64>().expect("numbers");
-    if args.first().is_some_and(|a| a == "--bin" || a == "--edit") {
-        let (id, used) = if args[0] == "--edit" {
+    if args.first().is_some_and(|a| a == "--bin" || a == "--edit" || a == "--shaped") {
+        let (id, used) = if args[0] == "--shaped" {
+            s.add_preset(gridplanner::PRESETS[8]);
+            s.rotate_selected();
+            s.rotate_selected();
+            s.add_preset(gridplanner::PRESETS[9]);
+            (s.selected.unwrap(), 1)
+        } else if args[0] == "--edit" {
             (num(&args[1]) as u32, 2)
         } else {
             let b: Vec<f64> = args[1..6].iter().map(num).collect();

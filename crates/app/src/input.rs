@@ -4,7 +4,7 @@ use gridplanner_core::{BIN_REST_Z, LIP, PITCH, UNIT};
 use gridplanner_render3d::{Camera, MAX_PITCH, MIN_PITCH, Vec3, ray_plane_y};
 use rune::{Cursor, Drag, El, GesturePhase, MagnifyEvent, Phase, PointerButton, PointerEvent, Tx, WheelEvent};
 
-use crate::{DIVIDER_GRAB, Gesture, Handle, MAX_UNITS, SLOT, State, bin_point, handle_at, pick};
+use crate::{BinPreset, DIVIDER_GRAB, Gesture, Handle, MAX_UNITS, SLOT, State, bin_point, handle_at, pick};
 
 /// Where a ray meets the plane n · p = w (`plane` = [n.x, n.y, n.z, w]), if in front of it.
 fn ray_plane(o: Vec3, d: Vec3, plane: [f32; 4]) -> Option<Vec3> {
@@ -57,7 +57,7 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
         Phase::Down if tx.button() == PointerButton::Middle || (d.press_mods.shift && !d.press_mods.alt) => {
             s.gesture = Gesture::Pan { from: s.cam };
         }
-        Phase::Down if open_editor(s, d, tx) || divider_down(s, d, tx) => {}
+        Phase::Down if open_editor(s, d, tx) || paint_down(s, d, tx) || divider_down(s, d, tx) => {}
         Phase::Down => {
             let primary = tx.button() == PointerButton::Primary;
             // While drawing dividers, drags off the bin only orbit.
@@ -101,6 +101,15 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                     }
                 }
             }
+            Gesture::Paint { id, on, last } => {
+                let cell = s.plan().bin(id).cloned().and_then(|b| paint_cell_at(s, &b, d));
+                if let Some(c) = cell
+                    && cell != last
+                {
+                    s.paint_cell(id, c, on);
+                    s.gesture = Gesture::Paint { id, on, last: cell };
+                }
+            }
             Gesture::DividerDraw { id, a, .. } => {
                 if let Some(b) = s.plan().bin(id).cloned()
                     && let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h)
@@ -112,8 +121,9 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 let Some(b) = s.plan().bin(id).cloned() else { return };
                 let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return };
                 let Some(div) = b.inside.dividers.get(index).copied() else { return };
-                let span = s.plan().inside_span(&b);
-                let snapped = b.inside.snap(span, p);
+                let fp = s.plan().footprint(&b);
+                let span = fp.span;
+                let snapped = b.inside.snap(&fp, p);
                 let (k, across) = match div.axis {
                     gridplanner_core::Axis::X => (1, span[1]),
                     gridplanner_core::Axis::Y => (0, span[0]),
@@ -154,11 +164,11 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                     let mut result = Ok(());
                     let mut drawn = false;
                     s.ed.edit(|p| {
-                        p.edit_inside(id, |inside, span| {
-                            let div = inside.stroke(span, a, b);
-                            if div.to - div.from >= 1.0 && inside.snap(span, a) != inside.snap(span, b) {
+                        p.edit_inside(id, |inside, fp| {
+                            let div = inside.stroke(fp, a, b);
+                            if div.to - div.from >= 1.0 && inside.snap(fp, a) != inside.snap(fp, b) {
                                 drawn = true;
-                                result = inside.add(span, div);
+                                result = inside.add(fp, div);
                             }
                         });
                     });
@@ -170,16 +180,18 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 Gesture::DividerMove { id, index, at, moved, off } if !d.cancelled => {
                     let mut result = Ok(());
                     s.ed.edit(|p| {
-                        p.edit_inside(id, |inside, span| {
+                        p.edit_inside(id, |inside, fp| {
                             if !moved || off {
                                 inside.remove(index);
                             } else {
-                                result = inside.move_to(span, index, at);
+                                result = inside.move_to(fp, index, at);
                             }
                         });
                     });
                     s.status = result.err().map(|e| e.message().to_string());
                 }
+                Gesture::Paint { .. } if d.cancelled => s.ed.cancel(),
+                Gesture::Paint { .. } => s.ed.end(),
                 Gesture::Resize { .. } if d.cancelled => s.ed.cancel(),
                 Gesture::Resize { .. } => s.ed.end(),
                 Gesture::Move { .. } => {
@@ -207,19 +219,47 @@ fn open_editor(s: &mut State, d: &Drag, tx: &Tx) -> bool {
     true
 }
 
+/// The cell of the extended grid under the pointer, if it is in the bin's box.
+fn paint_cell_at(s: &State, b: &gridplanner_core::Bin, d: &Drag) -> Option<(i32, i32)> {
+    let p = bin_point(s, b, d.x, d.y, d.w, d.h)?;
+    let (i, j) = s.plan().footprint(b).cell_at(p)?;
+    let c = b.cells();
+    Some((c[0] + i as i32, c[1] + j as i32))
+}
+
+/// A press while painting cells: turns the cell under it off (or back on, if it is off), and the
+/// drag carries on doing the same. Returns false when the press is off the bin's box.
+fn paint_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
+    if tx.button() != PointerButton::Primary || !s.paint {
+        return false;
+    }
+    let Some(b) = s.editing.and_then(|id| s.plan().bin(id)).cloned() else { return false };
+    let Some(cell) = paint_cell_at(s, &b, d) else { return false };
+    let on = !b.has(cell.0, cell.1);
+    s.ed.begin();
+    s.paint_cell(b.id, cell, on);
+    s.gesture = Gesture::Paint { id: b.id, on, last: Some(cell) };
+    true
+}
+
 /// A press while drawing dividers: on a divider it grabs it (drag to move, click or drag off the
 /// bin to delete), elsewhere on the bin it starts a new one. Returns false when the press is off
 /// the bin, so it orbits instead.
 fn divider_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
-    if tx.button() != PointerButton::Primary {
+    if tx.button() != PointerButton::Primary || s.paint {
         return false;
     }
     let Some(b) = s.editing.and_then(|id| s.plan().bin(id)).filter(|b| b.has_room_inside()).cloned() else {
         return false;
     };
     let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return false };
-    let span = s.plan().inside_span(&b);
+    let fp = s.plan().footprint(&b);
+    let span = fp.span;
     if p[0] < -2.0 || p[1] < -2.0 || p[0] > span[0] + 2.0 || p[1] > span[1] + 2.0 {
+        return false;
+    }
+    // Over a cell that is turned off, the press orbits.
+    if !fp.contains([p[0].clamp(0.0, span[0] - 1e-6), p[1].clamp(0.0, span[1] - 1e-6)]) {
         return false;
     }
     s.gesture = match b.inside.near(p, DIVIDER_GRAB) {
@@ -319,13 +359,13 @@ fn wheel_kind(s: &mut State, e: &WheelEvent) -> Wheel {
 
 /// Dragging a palette tile: a new bin follows the pointer over the viewport and drops on release;
 /// a click without dragging adds it at the first free spot.
-pub fn palette_drag(s: &mut State, d: &mut Drag, preset: (i32, i32, u32), viewport: Option<[f32; 4]>) {
+pub fn palette_drag(s: &mut State, d: &mut Drag, preset: BinPreset, viewport: Option<[f32; 4]>) {
     s.bump();
-    let (w, dd, h) = preset;
+    let (w, dd, h) = (preset.w, preset.d, preset.h);
     match d.phase {
         Phase::Down => {
             s.ed.begin();
-            s.gesture = Gesture::New { id: None, w, d: dd, h, moved: false };
+            s.gesture = Gesture::New { id: None, preset, moved: false };
         }
         Phase::Move => {
             let Gesture::New { id, moved, .. } = s.gesture else { return };
@@ -345,7 +385,7 @@ pub fn palette_drag(s: &mut State, d: &mut Drag, preset: (i32, i32, u32), viewpo
                 (None, Some(p)) => {
                     let (cx, cy) = cell_at(s, p, w, dd);
                     let color = s.take_color();
-                    let new = s.ed.plan.add(cx, cy, w, dd, h, color);
+                    let new = s.ed.plan.add_shaped(cx, cy, w, dd, preset.off, h, color);
                     s.ed.plan.place(new, cx, cy);
                     s.held = Some(new);
                     s.selected = Some(new);
@@ -364,7 +404,7 @@ pub fn palette_drag(s: &mut State, d: &mut Drag, preset: (i32, i32, u32), viewpo
                 }
                 (None, None) => None,
             };
-            s.gesture = Gesture::New { id, w, d: dd, h, moved };
+            s.gesture = Gesture::New { id, preset, moved };
         }
         Phase::Up => {
             match s.gesture {
@@ -375,7 +415,7 @@ pub fn palette_drag(s: &mut State, d: &mut Drag, preset: (i32, i32, u32), viewpo
                 }
                 Gesture::New { id: None, moved: false, .. } if !d.cancelled => {
                     s.ed.cancel();
-                    s.add_preset(w, dd, h);
+                    s.add_preset(preset);
                 }
                 _ => s.ed.cancel(),
             }

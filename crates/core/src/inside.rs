@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::PITCH;
+use crate::{Footprint, PITCH};
 
 /// Divider walls are this thick, like the bin's own walls.
 pub const DIVIDER_T: f64 = 1.2;
@@ -135,22 +135,25 @@ pub struct Inside {
     pub scoop: bool,
 }
 
-/// `span` is the bin's footprint on the grid in mm: [w × 42, d × 42].
+/// `fp` is the bin's footprint in mm: its box (whole cells and extensions) and, for a shaped
+/// bin, which cells are on. Dividers are clipped to the cells that are on.
 impl Inside {
     pub fn is_plain(&self) -> bool {
         self.dividers.is_empty() && !self.label && !self.scoop
     }
 
     /// The nearest grid point to `p`, inside the bin.
-    pub fn snap(&self, span: [f64; 2], p: [f64; 2]) -> [f64; 2] {
+    pub fn snap(&self, fp: &Footprint, p: [f64; 2]) -> [f64; 2] {
+        let span = fp.span;
         let s = self.grid.step();
         [0, 1].map(|k| ((p[k] / s).round() * s).clamp(0.0, span[k]))
     }
 
     /// A divider from `a` to `b` (snapped), along whichever axis the stroke mostly follows,
     /// with its line through `a`. Ends within the margin of a wall reach the wall.
-    pub fn stroke(&self, span: [f64; 2], a: [f64; 2], b: [f64; 2]) -> Divider {
-        let (a, b) = (self.snap(span, a), self.snap(span, b));
+    pub fn stroke(&self, fp: &Footprint, a: [f64; 2], b: [f64; 2]) -> Divider {
+        let span = fp.span;
+        let (a, b) = (self.snap(fp, a), self.snap(fp, b));
         let (axis, at, u0, u1, len) = if (b[0] - a[0]).abs() >= (b[1] - a[1]).abs() {
             (Axis::X, a[1], a[0], b[0], span[0])
         } else {
@@ -188,20 +191,58 @@ impl Inside {
         if close { Err(DividerError::TooClose) } else { Ok(()) }
     }
 
-    /// Adds a divider, merging it into any on the same line that it touches or overlaps.
-    pub fn add(&mut self, span: [f64; 2], d: Divider) -> Result<(), DividerError> {
-        self.check(span, &d, None)?;
-        self.dividers.push(d);
+    /// The parts of a divider that stand on the footprint: where the cells within the margin of
+    /// its line are all on. An end within the margin of a wall the footprint turns into reaches
+    /// that wall.
+    pub fn clip(fp: &Footprint, d: &Divider) -> Vec<Divider> {
+        if fp.is_rect() {
+            return vec![*d];
+        }
+        let run = Self::len(fp.span, d.axis)[0];
+        fp.runs(d.axis == Axis::X, d.at, DIVIDER_MARGIN)
+            .into_iter()
+            .filter_map(|[a, b]| {
+                let (mut from, mut to) = (d.from.max(a), d.to.min(b));
+                if a > 1e-9 && from - a < DIVIDER_MARGIN {
+                    from = a;
+                }
+                if b < run - 1e-9 && b - to < DIVIDER_MARGIN {
+                    to = b;
+                }
+                (to - from >= 1.0).then_some(Divider { from, to, ..*d })
+            })
+            .collect()
+    }
+
+    /// Adds a divider, merging it into any on the same line that it touches or overlaps. On a
+    /// shaped bin it is cut to the cells that are on, and may become several.
+    pub fn add(&mut self, fp: &Footprint, d: Divider) -> Result<(), DividerError> {
+        self.check(fp.span, &d, None)?;
+        let parts = Self::clip(fp, &d);
+        if parts.is_empty() {
+            return Err(DividerError::AtWall);
+        }
+        for p in &parts {
+            self.check(fp.span, p, None)?;
+        }
+        self.dividers.extend(parts);
         self.merge();
         Ok(())
     }
 
     /// Moves divider `i` to a new line.
-    pub fn move_to(&mut self, span: [f64; 2], i: usize, at: f64) -> Result<(), DividerError> {
+    pub fn move_to(&mut self, fp: &Footprint, i: usize, at: f64) -> Result<(), DividerError> {
         let Some(&d) = self.dividers.get(i) else { return Ok(()) };
         let d = Divider { at, ..d };
-        self.check(span, &d, Some(i))?;
-        self.dividers[i] = d;
+        self.check(fp.span, &d, Some(i))?;
+        let parts = Self::clip(fp, &d);
+        if parts.is_empty() {
+            return Err(DividerError::AtWall);
+        }
+        for p in &parts {
+            self.check(fp.span, p, Some(i))?;
+        }
+        self.dividers.splice(i..=i, parts);
         self.merge();
         Ok(())
     }
@@ -254,7 +295,8 @@ impl Inside {
         }
     }
 
-    pub fn fit(&mut self, span: [f64; 2]) {
+    pub fn fit(&mut self, fp: &Footprint) {
+        let span = fp.span;
         self.dividers.retain_mut(|d| {
             let [run, across] = Self::len(span, d.axis);
             if d.to > run - DIVIDER_MARGIN {
@@ -263,7 +305,7 @@ impl Inside {
             d.at >= DIVIDER_MARGIN - 1e-9 && d.at <= across - DIVIDER_MARGIN + 1e-9 && d.to - d.from >= 1.0
         });
         let all = std::mem::take(&mut self.dividers);
-        for d in all {
+        for d in all.iter().flat_map(|d| Self::clip(fp, d)) {
             if self.check(span, &d, None).is_ok() {
                 self.dividers.push(d);
             }

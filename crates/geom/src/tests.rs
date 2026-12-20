@@ -383,7 +383,7 @@ fn extended_bins_build_their_insides_across_the_extension() {
     // Span 51 × 68 mm: a wall front to back at 42 mm (the whole cell's edge) and one across at
     // 42 mm, both reaching the walls of the extension; a label tab and a scoop.
     let mut inside = Inside { label: true, scoop: true, ..Inside::default() };
-    let span = [51.0, 68.0];
+    let span = &Footprint::rect([51.0, 68.0]);
     inside.add(span, Divider { axis: Axis::Y, at: 42.0, from: 0.0, to: 68.0 }).unwrap();
     inside.add(span, Divider { axis: Axis::X, at: 42.0, from: 0.0, to: 51.0 }).unwrap();
     let m = bin_ext_with(1, 1, 4, ext, &inside);
@@ -509,7 +509,7 @@ fn insides_stay_below_the_stacking_lip() {
 fn kits_name_bins_by_their_insides() {
     let mut plan = Plan::new(Drawer { width: 300.0, depth: 200.0, height: 80.0, ..Drawer::default() });
     let ids: Vec<u32> = (0..5).map(|i| plan.add(i, 0, 1, 1, 3, 0)).collect();
-    let quarters = |inside: &mut Inside, span: [f64; 2]| {
+    let quarters = |inside: &mut Inside, span: &Footprint| {
         inside.add(span, line(Axis::X, 21.0, 0.0, 42.0)).unwrap();
         inside.add(span, line(Axis::Y, 21.0, 0.0, 42.0)).unwrap();
     };
@@ -540,6 +540,183 @@ fn kits_name_bins_by_their_insides() {
     assert!(k.parts_list().contains("2 × bin-1x1x3-2div.stl") && k.parts_list().contains("label tab, scoop"));
 }
 
+/// The shapes from the brief: an L, a U, a zig-zag (Z), a T, and a staircase.
+type Shape = (&'static str, [u32; 3], Vec<[i32; 2]>);
+
+fn shapes() -> Vec<Shape> {
+    vec![
+        ("L 2x2x3", [2, 2, 3], vec![[1, 1]]),
+        ("U 3x2x4", [3, 2, 4], vec![[1, 1]]),
+        ("Z 3x2x3", [3, 2, 3], vec![[0, 0], [2, 1]]),
+        ("T 3x2x2", [3, 2, 2], vec![[0, 0], [2, 0]]),
+        ("stairs 3x3x3", [3, 3, 3], vec![[1, 2], [2, 2], [2, 1]]),
+    ]
+}
+
+#[test]
+fn the_shaped_path_builds_a_rectangle_like_the_plain_one() {
+    for (gx, gy, u, ext) in [(1, 1, 3, [0.0; 4]), (3, 2, 6, [0.0; 4]), (2, 1, 3, [0.0, 0.0, 9.0, 26.0])] {
+        let plain = bin_ext(gx, gy, u, ext);
+        let general = crate::bin::build(gx, gy, u, ext, &[], &Inside::default(), true);
+        let c = assert_watertight("general rectangle", &general);
+        assert_eq!(c.euler, 2);
+        let (a, b) = (c.volume_mm3, check(&plain).volume_mm3);
+        assert!((a - b).abs() < 1e-6 * b, "{gx}x{gy}x{u}: {a} vs {b}");
+        assert_eq!(general.bounds(), plain.bounds());
+    }
+}
+
+#[test]
+fn shaped_bins_are_watertight_and_follow_their_cells() {
+    for (name, [gx, gy, u], off) in shapes() {
+        let m = bin_shape_with(gx, gy, u, [0.0; 4], &off, &Inside::default());
+        let c = assert_watertight(name, &m);
+        assert_eq!(c.euler, 2, "{name}: one solid with no holes");
+        let full = bin(gx, gy, u);
+        // Bounded by its box, at the full height.
+        let (lo, hi) = m.bounds();
+        assert!(close(hi[2], u as f64 * UNIT + LIP, 1e-6) && close(lo[2], 0.0, 1e-9));
+        let (flo, fhi) = full.bounds();
+        assert!(lo[0] >= flo[0] - 1e-6 && hi[0] <= fhi[0] + 1e-6 && lo[1] >= flo[1] - 1e-6 && hi[1] <= fhi[1] + 1e-6);
+        // A standard foot under every cell that is on: 35.6 mm squares (rounded) at the base.
+        let cells = (gx * gy) as usize - off.len();
+        let foot = slice_area(&bin(1, 1, u), 0.05);
+        assert!(close(slice_area(&m, 0.05), cells as f64 * foot, 1e-3 * foot), "{name}: feet");
+        // At every height its section is the box's, less the cells that are off: the walls, the
+        // cavity and the stacking lip all follow the outline.
+        let cell_box = |i: i32, j: i32| {
+            let (x0, y0) = (-(gx as f64) * 21.0 + i as f64 * 42.0, -(gy as f64) * 21.0 + j as f64 * 42.0);
+            [x0 + 21.0, y0 + 21.0]
+        };
+        for z in [FOOT_H + 2.0, u as f64 * UNIT - 3.0, u as f64 * UNIT + 1.5, u as f64 * UNIT + 3.5] {
+            for j in 0..gy as i32 {
+                for i in 0..gx as i32 {
+                    let [cx, cy] = cell_box(i, j);
+                    let solid = section(&m, z, true, cy);
+                    let hit = |x: f64| solid.iter().any(|s| s[0] <= x && x <= s[1]);
+                    if off.contains(&[i, j]) {
+                        assert!(!hit(cx), "{name}: material in the off cell {i},{j} at z {z}");
+                    } else {
+                        assert!(!hit(cx), "{name}: cell {i},{j} is hollow at z {z}");
+                    }
+                }
+            }
+        }
+        // A wall along every side of a cell that meets an off cell: in the L the notch's two
+        // inner walls stand where the cells meet.
+        if name.starts_with('L') {
+            let z = u as f64 * UNIT - 3.0;
+            let along_back_row = section(&m, z, true, 21.0);
+            assert!(
+                along_back_row.iter().any(|s| s[0] < -0.25 - 1.0 && close(s[1], -0.25, 1e-6)),
+                "{along_back_row:?}"
+            );
+            assert!(along_back_row.iter().all(|s| s[1] <= -0.25 + 1e-6), "nothing right of the notch's wall");
+            let up_right_column = section(&m, z, false, 21.0);
+            assert!(up_right_column.iter().any(|s| close(s[1], -0.25, 1e-6)), "{up_right_column:?}");
+        }
+        // Compared with the full box it lost about the off cells' share.
+        let share = check(&m).volume_mm3 / check(&full).volume_mm3;
+        let cells_share = cells as f64 / (gx * gy) as f64;
+        assert!(share > cells_share * 0.9 && share < cells_share * 1.15, "{name}: {share} of the box's volume");
+    }
+}
+
+#[test]
+fn a_shaped_bin_stacks_on_its_twin() {
+    use boolmesh::prelude::{OpType, compute_boolean};
+    let meet = |lower: &Mesh, upper: &Mesh| {
+        let both = compute_boolean(&crate::shape::solid(lower), &crate::shape::solid(upper), OpType::Intersect)
+            .expect("intersect");
+        check(&crate::shape::mesh(&both)).volume_mm3
+    };
+    let per_side = meet(&bin(1, 1, 3), &bin(1, 1, 2).translate([0.0, 0.0, 21.0])) / 4.0;
+    for (name, [gx, gy, u], off) in shapes() {
+        let lower = bin_shape_with(gx, gy, u, [0.0; 4], &off, &Inside::default());
+        let upper =
+            bin_shape_with(gx, gy, 2, [0.0; 4], &off, &Inside::default()).translate([0.0, 0.0, u as f64 * UNIT]);
+        let overlap = meet(&lower, &upper);
+        // Stacked at the nominal level, a foot's lowest chamfer meets the lip's slope along each
+        // outer side of its cell, as on a plain bin: the same amount per outer cell side, so
+        // nothing more (at the inside corners) than a plain bin's.
+        let on = |i: i32, j: i32| (0..gx as i32).contains(&i) && (0..gy as i32).contains(&j) && !off.contains(&[i, j]);
+        let sides: usize = (0..gy as i32)
+            .flat_map(|j| (0..gx as i32).map(move |i| (i, j)))
+            .filter(|&(i, j)| on(i, j))
+            .map(|(i, j)| [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)].iter().filter(|&&(a, b)| !on(a, b)).count())
+            .sum();
+        assert!(overlap < per_side * sides as f64 * 1.03, "{name}: the upper bin's feet hit the lip by {overlap} mm³");
+        // And its feet sit in the lip, not on top of it: the feet go down past the lip's top.
+        assert!(slice_area(&upper, u as f64 * UNIT + 1.0) > 100.0, "{name}");
+    }
+}
+
+#[test]
+fn shaped_bins_put_tab_and_scoop_on_straight_walls_and_clip_dividers() {
+    // The U, 3 × 2 open at the back middle, with a wall down its left arm.
+    let off = [[1, 1]];
+    let mut plan = Plan::new(Drawer { width: 300.0, depth: 200.0, height: 80.0, ..Drawer::default() });
+    let id = plan.add_shaped(0, 0, 3, 2, &off, 4, 0);
+    plan.edit_inside(id, |i, fp| {
+        i.label = true;
+        i.scoop = true;
+        i.add(fp, line(Axis::X, 63.0, 0.0, 126.0)).unwrap();
+        i.add(fp, line(Axis::Y, 105.0, 0.0, 84.0)).unwrap();
+    });
+    let inside = plan.bin(id).unwrap().inside.clone();
+    assert_eq!(inside.dividers.len(), 3, "the X wall splits round the notch: {:?}", inside.dividers);
+    let m = bin_shape_with(3, 2, 4, [0.0; 4], &off, &inside);
+    let c = assert_watertight("U with insides", &m);
+    let plain = bin_shape_with(3, 2, 4, [0.0; 4], &off, &Inside::default());
+    assert!(c.volume_mm3 > check(&plain).volume_mm3 + 500.0);
+    assert_eq!(m.bounds(), plain.bounds(), "insides stay inside the outline");
+    // The tab is on the left arm's back wall (the longest back wall, farthest back), the scoop
+    // along the whole front wall.
+    let z = inside_top(4) - 0.5;
+    let left_arm = section(&m, z, false, -42.0);
+    assert!(left_arm.iter().any(|s| s[1] - s[0] > 12.0 && close(s[1], 41.75, 1e-6)), "tab: {left_arm:?}");
+    let right_arm = section(&m, z, false, 35.0);
+    assert!(right_arm.iter().all(|s| s[1] - s[0] < 3.0), "no tab on the right arm: {right_arm:?}");
+    let front = section(&m, CAVITY_FLOOR + 2.0, true, -41.75 + 1.2 + 1.0);
+    assert!(front.iter().any(|s| s[1] - s[0] > 100.0), "scoop spans the front: {front:?}");
+    // Nothing pokes into the notch.
+    for z in [CAVITY_FLOOR + 1.0, z] {
+        let notch = section(&m, z, true, 21.0);
+        assert!(notch.iter().all(|s| s[1] < -21.0 + 0.1 || s[0] > 21.0 - 0.1), "{z}: {notch:?}");
+    }
+    // Stacking is unaffected from just under the top up through the lip.
+    let top = 4.0 * UNIT;
+    for z in [top - 0.5, top + 1.5, top + 4.2] {
+        let (a, b) = (slice_area(&m, z), slice_area(&plain, z));
+        assert!((a - b).abs() < 1e-6 * b, "{z}: {a} vs {b}");
+    }
+}
+
+#[test]
+fn shaped_bins_extend_and_export_with_their_shape_in_the_name() {
+    let mut plan =
+        Plan::new(Drawer { width: 472.0, depth: 363.0, height: 100.0, pad: [Pad::End, Pad::End], ..Drawer::default() });
+    let l = plan.add_shaped(0, 0, 2, 2, &[[1, 1]], 3, 0);
+    plan.add_shaped(3, 0, 2, 2, &[[1, 1]], 3, 1);
+    plan.add_shaped(6, 0, 3, 2, &[[1, 1]], 4, 2);
+    let z = plan.add_shaped(8, 6, 3, 2, &[[0, 0], [2, 1]], 3, 3);
+    plan.place(z, 9, 7);
+    let _ = l;
+    let zb = plan.bin(z).unwrap().clone();
+    assert_eq!(zb.ext, [false, false, true, true]);
+    let ext = plan.ext_mm(&zb);
+    let m = bin_shape_with(3, 2, 3, ext, &zb.off, &Inside::default());
+    assert_watertight("extended Z", &m);
+    let (lo, hi) = m.bounds();
+    assert!(close(hi[0], 63.0 + 9.0 - 0.25, 1e-6) && close(hi[1], 42.0 + 26.0 - 0.25, 1e-6), "{lo:?} {hi:?}");
+
+    let k = kit(&plan);
+    let names: Vec<&str> = k.files.iter().map(|f| f.0.as_str()).filter(|n| n.starts_with("bin-")).collect();
+    assert_eq!(names, ["bin-2x2x3-L.stl", "bin-3x2x3-r9-b26-Z.stl", "bin-3x2x4-U.stl"]);
+    let list = k.parts_list();
+    assert!(list.contains("2 × bin-2x2x3-L.stl") && list.contains("L-shaped, 3 of 4 cells"), "{list}");
+    assert!(list.contains("■■·\n      ·■■"), "{list}");
+}
 #[test]
 fn extended_bins_keep_every_wall() {
     // The cavity sits inside the extended outline: 1.2 mm walls all round, whichever sides extend.

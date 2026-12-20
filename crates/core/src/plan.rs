@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::shape::{self, Footprint, ShapeError};
 use crate::{BIN_REST_Z, Drawer, GridLayout, INSIDE_MIN_UNITS, Inside, LIP, UNIT};
 
 fn no_ext(e: &[bool; 4]) -> bool {
@@ -10,7 +11,7 @@ fn no_ext(e: &[bool; 4]) -> bool {
 /// in the left (front) padding and cell `cols` (`rows`) the one in the right (back) padding.
 pub type Span = [i32; 4];
 
-/// A plain rectangular bin sitting in the drawer.
+/// A bin sitting in the drawer: a box of whole cells, maybe with some turned off (a shaped bin).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bin {
     pub id: u32,
@@ -32,6 +33,11 @@ pub struct Bin {
     /// extensions). Only a side touching the grid's edge can extend.
     #[serde(default, skip_serializing_if = "no_ext")]
     pub ext: [bool; 4],
+    /// Cells of its box that are turned off, [column, row] from (x, y), sorted (plan format 4;
+    /// absent in older plans and for rectangular bins). The rest stay one piece with no holes. A
+    /// side's extension grows only the cells along that side that are on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<[i32; 2]>,
     /// Dividers, label tab and scoop (plan format 2; absent in older plans), in mm from the
     /// front-left corner of the bin's whole footprint, extensions included.
     #[serde(default)]
@@ -44,15 +50,55 @@ impl Bin {
         self.z + self.h
     }
 
-    /// The cells it covers on the extended grid, partial cells included.
+    /// The box of cells it covers on the extended grid, partial cells included (a shaped bin
+    /// covers only some of them: see `has`).
     pub fn cells(&self) -> Span {
         let e = self.ext.map(i32::from);
         [self.x - e[0], self.y - e[1], self.x + self.w + e[2], self.y + self.d + e[3]]
     }
 
+    /// Whether a cell of the extended grid is part of the bin. A partial cell is when the whole
+    /// cell beside it is.
+    pub fn has(&self, x: i32, y: i32) -> bool {
+        let s = self.cells();
+        if x < s[0] || x >= s[2] || y < s[1] || y >= s[3] {
+            return false;
+        }
+        let i = (x - self.x).clamp(0, self.w - 1);
+        let j = (y - self.y).clamp(0, self.d - 1);
+        !self.off.contains(&[i, j])
+    }
+
+    /// Every cell of the extended grid it covers, row by row.
+    pub fn cell_list(&self) -> Vec<(i32, i32)> {
+        let s = self.cells();
+        (s[1]..s[3]).flat_map(|y| (s[0]..s[2]).map(move |x| (x, y))).filter(|&(x, y)| self.has(x, y)).collect()
+    }
+
+    /// Whether it covers any cell of a span.
     pub fn overlaps(&self, s: Span) -> bool {
         let o = self.cells();
-        o[0] < s[2] && s[0] < o[2] && o[1] < s[3] && s[1] < o[3]
+        let (x0, y0, x1, y1) = (o[0].max(s[0]), o[1].max(s[1]), o[2].min(s[2]), o[3].min(s[3]));
+        (y0..y1).any(|y| (x0..x1).any(|x| self.has(x, y)))
+    }
+
+    /// Whether two bins share a cell.
+    pub fn meets(&self, other: &Bin) -> bool {
+        other.overlaps(self.cells()) && self.cell_list().iter().any(|&(x, y)| other.has(x, y))
+    }
+
+    /// Whether some cells of its box are turned off.
+    pub fn is_shaped(&self) -> bool {
+        !self.off.is_empty()
+    }
+
+    /// Keeps the off cells inside the box; if they no longer leave one tight, whole piece (a
+    /// resize cut through the shape), the bin goes back to a rectangle.
+    fn fit_off(&mut self) {
+        shape::tidy(self.w, self.d, &mut self.off);
+        if shape::check(self.w, self.d, &self.off).is_err() || !shape::is_tight(self.w, self.d, &self.off) {
+            self.off.clear();
+        }
     }
 
     /// Whether the bin is tall enough for its dividers, tab and scoop to be built.
@@ -76,7 +122,20 @@ impl Bin {
         }
     }
 
-    /// Takes a footprint on the extended grid (at least one whole cell each way).
+    /// Takes a new box on the extended grid for a resize, keeping off cells where they are in
+    /// the drawer.
+    fn reshape(&mut self, s: Span, g: &GridLayout) {
+        let (x, y) = (self.x, self.y);
+        self.set_cells(s, g);
+        let (dx, dy) = (x - self.x, y - self.y);
+        for c in &mut self.off {
+            *c = [c[0] + dx, c[1] + dy];
+        }
+        self.fit_off();
+    }
+
+    /// Takes a footprint on the extended grid (at least one whole cell each way); its shape
+    /// moves with it.
     fn set_cells(&mut self, s: Span, g: &GridLayout) {
         let (x0, x1) = (s[0].max(0), s[2].min(g.cols));
         let (y0, y1) = (s[1].max(0), s[3].min(g.rows));
@@ -200,11 +259,28 @@ impl Plan {
         [f[2] - f[0], f[3] - f[1]]
     }
 
-    /// Edits a bin's insides, given its span; returns what `f` returns, or None for no such bin.
-    pub fn edit_inside<R>(&mut self, id: u32, f: impl FnOnce(&mut Inside, [f64; 2]) -> R) -> Option<R> {
+    /// What a bin's insides are laid out in: its box in mm (extensions included) and which of
+    /// its cells are on.
+    pub fn footprint(&self, b: &Bin) -> Footprint {
+        let s = b.cells();
+        let g = self.grid();
+        let xs: Vec<f64> = (s[0]..=s[2]).map(|l| g.line_mm(0, l)).collect();
+        let ys: Vec<f64> = (s[1]..=s[3]).map(|l| g.line_mm(1, l)).collect();
+        let on = (s[1]..s[3]).flat_map(|y| (s[0]..s[2]).map(move |x| b.has(x, y))).collect();
+        Footprint {
+            span: [xs[xs.len() - 1] - xs[0], ys[ys.len() - 1] - ys[0]],
+            xs: xs.iter().map(|v| v - xs[0]).collect(),
+            ys: ys.iter().map(|v| v - ys[0]).collect(),
+            on,
+        }
+    }
+
+    /// Edits a bin's insides, given its footprint; returns what `f` returns, or None for no such
+    /// bin.
+    pub fn edit_inside<R>(&mut self, id: u32, f: impl FnOnce(&mut Inside, &Footprint) -> R) -> Option<R> {
         let i = self.index(id)?;
-        let span = self.inside_span(&self.bins[i]);
-        Some(f(&mut self.bins[i].inside, span))
+        let fp = self.footprint(&self.bins[i]);
+        Some(f(&mut self.bins[i].inside, &fp))
     }
 
     /// What a bin's insides are measured against before a reshape: its extensions and span.
@@ -216,17 +292,20 @@ impl Plan {
     /// shift with the footprint's corner, and walls they met follow the bin's outer walls into
     /// (or out of) the partial cell. Then they are fitted to the new span.
     fn refit_inside(&mut self, i: usize, (ext, span): ([f64; 4], [f64; 2])) {
-        let (now, new_span) = self.inside_frame(i);
-        let inside = &mut self.bins[i].inside;
+        let now = self.ext_mm(&self.bins[i]);
         if now != ext {
-            inside.shift([now[0] - ext[0], now[1] - ext[1]], span);
+            self.bins[i].inside.shift([now[0] - ext[0], now[1] - ext[1]], span);
         }
-        inside.fit(new_span);
+        let fp = self.footprint(&self.bins[i]);
+        self.bins[i].inside.fit(&fp);
     }
 
-    /// The bin's size, with any extensions: "2×1×3 +9R +26B".
+    /// The bin's size, with its shape and any extensions: "2×1×3 +9R +26B", "2×2×3 L".
     pub fn label(&self, b: &Bin) -> String {
         let mut out = format!("{}×{}×{}", b.w, b.d, b.h);
+        if let Some(k) = shape::kind(b.w, b.d, &b.off) {
+            out.push_str(&format!(" {k}"));
+        }
         for (k, mm) in self.ext_mm(b).iter().enumerate() {
             if b.ext[k] {
                 out.push_str(&format!(" +{}{}", fmt_mm(*mm), ["L", "F", "R", "B"][k]));
@@ -253,22 +332,19 @@ impl Plan {
         self.bins.iter().filter(|b| Some(b.id) != except && b.overlaps(s)).map(Bin::top).max().unwrap_or(0)
     }
 
+    /// The level a bin's own cells come to rest at, ignoring itself.
+    fn rest_level_of(&self, b: &Bin) -> u32 {
+        self.bins.iter().filter(|o| o.id != b.id && o.meets(b)).map(Bin::top).max().unwrap_or(0)
+    }
+
     /// The top of what is under one cell below `below`, if anything (excluding `except`).
     fn cell_top(&self, x: i32, y: i32, below: u32, except: u32) -> Option<u32> {
-        self.bins
-            .iter()
-            .filter(|b| b.id != except && b.overlaps([x, y, x + 1, y + 1]) && b.top() <= below)
-            .map(Bin::top)
-            .max()
+        self.bins.iter().filter(|b| b.id != except && b.has(x, y) && b.top() <= below).map(Bin::top).max()
     }
 
     /// The tops under each cell of a bin's footprint, partial cells included, row by row.
     fn under(&self, b: &Bin) -> Vec<Option<u32>> {
-        let s = b.cells();
-        (s[1]..s[3])
-            .flat_map(|y| (s[0]..s[2]).map(move |x| (x, y)))
-            .map(|(x, y)| self.cell_top(x, y, b.z, b.id))
-            .collect()
+        b.cell_list().into_iter().map(|(x, y)| self.cell_top(x, y, b.z, b.id)).collect()
     }
 
     /// Whether every cell under the bin is held at exactly its level. Partial cells count like
@@ -304,8 +380,8 @@ impl Plan {
         order.sort_by_key(|&i| (self.bins[i].z, self.bins[i].id));
         let mut placed: Vec<usize> = Vec::with_capacity(order.len());
         for i in order {
-            let s = self.bins[i].cells();
-            let z = placed.iter().map(|&j| &self.bins[j]).filter(|o| o.overlaps(s)).map(Bin::top).max().unwrap_or(0);
+            let b = &self.bins[i];
+            let z = placed.iter().map(|&j| &self.bins[j]).filter(|o| o.meets(b)).map(Bin::top).max().unwrap_or(0);
             self.bins[i].z = z;
             placed.push(i);
         }
@@ -314,22 +390,62 @@ impl Plan {
     /// Adds a bin of whole cells at a cell, clamped into the grid and dropped on whatever is
     /// there. Returns its id.
     pub fn add(&mut self, x: i32, y: i32, w: i32, d: i32, h: u32, color: u8) -> u32 {
+        self.add_shaped(x, y, w, d, &[], h, color)
+    }
+
+    /// Adds a shaped bin: a `w` × `d` box with the `off` cells turned off (ignored if they don't
+    /// leave a valid shape, or the box doesn't fit the grid).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_shaped(&mut self, x: i32, y: i32, w: i32, d: i32, off: &[[i32; 2]], h: u32, color: u8) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
         let g = self.grid();
         let (w, d) = (w.clamp(1, g.cols.max(1)), d.clamp(1, g.rows.max(1)));
         let (x, y) = self.clamp(x, y, w, d);
-        let z = self.rest_level([x, y, x + w, y + d], None);
-        self.bins.push(Bin { id, x, y, w, d, h: h.max(1), z, color, ext: [false; 4], inside: Inside::default() });
+        let mut b = Bin {
+            id,
+            x,
+            y,
+            w,
+            d,
+            h: h.max(1),
+            z: 0,
+            color,
+            ext: [false; 4],
+            off: off.to_vec(),
+            inside: Inside::default(),
+        };
+        b.fit_off();
+        b.z = self.rest_level_of(&b);
+        self.bins.push(b);
         id
     }
 
     /// A free floor spot for a new footprint, scanning front-left first.
     pub fn free_spot(&self, w: i32, d: i32) -> Option<(i32, i32)> {
+        self.free_spot_shaped(w, d, &[])
+    }
+
+    /// A free floor spot for a shaped footprint (see `add_shaped`), scanning front-left first.
+    pub fn free_spot_shaped(&self, w: i32, d: i32, off: &[[i32; 2]]) -> Option<(i32, i32)> {
         let g = self.grid();
-        (0..=g.rows - d)
-            .flat_map(|y| (0..=g.cols - w).map(move |x| (x, y)))
-            .find(|&(x, y)| self.rest_level([x, y, x + w, y + d], None) == 0)
+        let probe = |x: i32, y: i32| Bin {
+            id: u32::MAX,
+            x,
+            y,
+            w,
+            d,
+            h: 1,
+            z: 0,
+            color: 0,
+            ext: [false; 4],
+            off: off.to_vec(),
+            inside: Inside::default(),
+        };
+        (0..=g.rows - d).flat_map(|y| (0..=g.cols - w).map(move |x| (x, y))).find(|&(x, y)| {
+            let b = probe(x, y);
+            !self.bins.iter().any(|o| o.meets(&b))
+        })
     }
 
     /// Where a bin of `w` × `d` whole cells lands for a corner on the extended grid (see
@@ -368,10 +484,8 @@ impl Plan {
         let before = self.inside_frame(i);
         let id = self.bins[i].id;
         self.settle(Some(id));
-        let z = self.rest_level(span, Some(id));
-        let b = &mut self.bins[i];
-        b.set_cells(span, &g);
-        b.z = z;
+        self.bins[i].set_cells(span, &g);
+        self.bins[i].z = self.rest_level_of(&self.bins[i]);
         self.refit_inside(i, before);
     }
 
@@ -385,6 +499,7 @@ impl Plan {
         let (x, y) = self.clamp(self.bins[i].x, self.bins[i].y, w, d);
         let b = &mut self.bins[i];
         (b.x, b.y, b.w, b.d, b.h) = (x, y, w, d, h.max(1));
+        b.fit_off();
         b.drop_stale_ext(&g);
         self.refit_inside(i, before);
         self.settle(None);
@@ -418,7 +533,7 @@ impl Plan {
         }
         if s != self.bins[i].cells() {
             let before = self.inside_frame(i);
-            self.bins[i].set_cells(s, &g);
+            self.bins[i].reshape(s, &g);
             self.refit_inside(i, before);
             self.settle(None);
         }
@@ -443,7 +558,7 @@ impl Plan {
         }
         if s != self.bins[i].cells() {
             let before = self.inside_frame(i);
-            self.bins[i].set_cells(s, &g);
+            self.bins[i].reshape(s, &g);
             self.refit_inside(i, before);
             self.settle(None);
         }
@@ -485,9 +600,115 @@ impl Plan {
                 b.d = b.d.min(g.rows);
                 b.y = b.y.clamp(0, g.rows - b.d);
             }
+            b.fit_off();
             b.drop_stale_ext(&g);
             self.refit_inside(i, before);
         }
+        self.settle(None);
+    }
+
+    /// Turns a cell of a bin on or off (painting its shape): `x`, `y` on the extended grid, a
+    /// partial cell standing for the whole cell beside it. Turning off a whole edge row or column
+    /// shrinks the box. Returns whether anything changed, or why it can't.
+    pub fn paint(&mut self, id: u32, x: i32, y: i32, on: bool) -> Result<bool, ShapeError> {
+        let Some(i) = self.index(id) else { return Ok(false) };
+        let b = &self.bins[i];
+        let s = b.cells();
+        if x < s[0] || x >= s[2] || y < s[1] || y >= s[3] {
+            return Err(ShapeError::Outside);
+        }
+        let c = [(x - b.x).clamp(0, b.w - 1), (y - b.y).clamp(0, b.d - 1)];
+        if b.off.contains(&c) != on {
+            return Ok(false);
+        }
+        let mut off = b.off.clone();
+        if on {
+            off.retain(|o| *o != c);
+        } else {
+            off.push(c);
+        }
+        shape::check(b.w, b.d, &off)?;
+        let g = self.grid();
+        let before = self.inside_frame(i);
+        let corner = self.footprint_mm(&self.bins[i]);
+        let b = &mut self.bins[i];
+        let (cut, size) = shape::trim(b.w, b.d, &mut off);
+        let span = [b.x + cut[0], b.y + cut[1], b.x + cut[0] + size[0], b.y + cut[1] + size[1]];
+        // Extensions stay on sides still at the grid's edge.
+        let ext = b.ext;
+        let s = [
+            span[0] - (ext[0] && span[0] == 0) as i32,
+            span[1] - (ext[1] && span[1] == 0) as i32,
+            span[2] + (ext[2] && span[2] == g.cols) as i32,
+            span[3] + (ext[3] && span[3] == g.rows) as i32,
+        ];
+        b.set_cells(s, &g);
+        b.off = off;
+        b.drop_stale_ext(&g);
+        // Dividers stay where they are in the drawer as the box's corner moves in.
+        let now = self.footprint_mm(&self.bins[i]);
+        let by = [corner[0] - now[0], corner[1] - now[1]];
+        if by != [0.0, 0.0] {
+            self.bins[i].inside.shift(by, before.1);
+        }
+        let fp = self.footprint(&self.bins[i]);
+        self.bins[i].inside.fit(&fp);
+        self.settle(None);
+        Ok(true)
+    }
+
+    /// Turns a bin a quarter clockwise (seen from above) about its middle: its shape, its
+    /// extensions (kept where the turned side still meets a partial cell) and its dividers.
+    pub fn rotate(&mut self, id: u32) {
+        let Some(i) = self.index(id) else { return };
+        let g = self.grid();
+        let old = self.bins[i].clone();
+        let span = self.inside_span(&old);
+        let (w, d) = (old.d.min(g.cols.max(1)), old.w.min(g.rows.max(1)));
+        if (w, d) != (old.d, old.w) {
+            return;
+        }
+        let cx2 = 2 * old.x + old.w;
+        let cy2 = 2 * old.y + old.d;
+        let (x, y) = self.clamp((cx2 - w).div_euclid(2), (cy2 - d).div_euclid(2), w, d);
+        let e = old.ext;
+        // Clockwise: the left side turns to the back, the back to the right, and so on.
+        let ext = [e[1], e[2], e[3], e[0]];
+        // An extended side that lands a cell short of its edge (rounding about the middle) moves
+        // out to it, so a bin in a corner stays there.
+        let nudge = |c: i32, n: i32, size: i32, lo: bool, hi: bool| {
+            if lo && c == 1 {
+                0
+            } else if hi && c + size == n - 1 {
+                c + 1
+            } else {
+                c
+            }
+        };
+        let x = nudge(x, g.cols, w, ext[0], ext[2]);
+        let y = nudge(y, g.rows, d, ext[1], ext[3]);
+        let b = &mut self.bins[i];
+        b.off = shape::rotate_cw(old.w, old.d, &old.off);
+        (b.x, b.y, b.w, b.d) = (x, y, w, d);
+        b.ext = ext;
+        b.drop_stale_ext(&g);
+        let new_span = self.inside_span(&self.bins[i]);
+        let inside = &mut self.bins[i].inside;
+        for dv in &mut inside.dividers {
+            // A point (u, v) moves to (v, W - u) in the turned bin; stretch for extensions that
+            // came or went.
+            let k = [new_span[0] / span[1], new_span[1] / span[0]];
+            let [[u0, v0], [u1, v1]] = dv.ends();
+            let p = [v0 * k[0], (span[0] - u0) * k[1]];
+            let q = [v1 * k[0], (span[0] - u1) * k[1]];
+            dv.axis = if dv.axis == crate::Axis::X { crate::Axis::Y } else { crate::Axis::X };
+            let (along, across) = if dv.axis == crate::Axis::X { (0, 1) } else { (1, 0) };
+            dv.at = p[across];
+            dv.from = p[along].min(q[along]);
+            dv.to = p[along].max(q[along]);
+        }
+        let fp = self.footprint(&self.bins[i]);
+        self.bins[i].inside.fit(&fp);
         self.settle(None);
     }
 }
