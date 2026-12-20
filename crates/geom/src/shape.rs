@@ -40,7 +40,7 @@ fn ring_points(c: [f64; 2], g: Ring) -> Vec<[f64; 3]> {
 
 /// A closed solid through rings of equal point counts (bottom to top, each counter-clockwise),
 /// capped by fans from each end ring's centroid.
-fn loft_points(rings: Vec<Vec<[f64; 3]>>) -> Mesh {
+pub(crate) fn loft_points(rings: Vec<Vec<[f64; 3]>>) -> Mesh {
     let n = rings[0].len();
     let mut m = Mesh::default();
     let centroid = |r: &[[f64; 3]]| {
@@ -85,17 +85,6 @@ pub(crate) fn prism(poly: &[[f64; 2]], z0: f64, z1: f64) -> Mesh {
 
 pub(crate) fn cuboid(x0: f64, y0: f64, x1: f64, y1: f64, z0: f64, z1: f64) -> Mesh {
     prism(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]], z0, z1)
-}
-
-pub(crate) fn cylinder(c: [f64; 2], r: f64, z0: f64, z1: f64) -> Mesh {
-    let n = 32;
-    let poly: Vec<[f64; 2]> = (0..n)
-        .map(|i| {
-            let a = std::f64::consts::TAU * i as f64 / n as f64;
-            [c[0] + r * a.cos(), c[1] + r * a.sin()]
-        })
-        .collect();
-    prism(&poly, z0, z1)
 }
 
 pub(crate) fn solid(m: &Mesh) -> Manifold {

@@ -120,10 +120,10 @@ fn fixed(plan: &Plan, pocket: &FlatMesh) -> Vec<Vertex> {
         // Seams: dark lines along sides shared with another piece.
         let seam = [0.10, 0.16, 0.30, 0.0];
         let [rx0, ry0, rx1, ry1] = p.rect.map(|v| v as f32);
-        if matches!(p.edges[2], Edge::Seam(_)) {
+        if p.edges[2] == Edge::Seam {
             sc.cuboid(Vec3::new(rx1 - 0.7, top - 0.2, ry0), Vec3::new(rx1 + 0.7, top + 0.3, ry1), seam);
         }
-        if matches!(p.edges[3], Edge::Seam(_)) {
+        if p.edges[3] == Edge::Seam {
             sc.cuboid(Vec3::new(rx0, top - 0.2, ry1 - 0.7), Vec3::new(rx1, top + 0.3, ry1 + 0.7), seam);
         }
     }

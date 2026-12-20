@@ -87,6 +87,30 @@ pub struct Drawer {
     /// How the app shows lengths; the plan always stores mm.
     #[serde(default)]
     pub units: Units,
+    /// The drawer already has a baseplate: the plan still lays bins out on its grid, but the kit
+    /// leaves the baseplate and pins out.
+    #[serde(default)]
+    pub have_baseplate: bool,
+    /// Filament pin holes joining baseplate pieces: tapered from \`mouth\` at the seam to \`end\`.
+    #[serde(default)]
+    pub pins: Pins,
+}
+
+/// Tapered holes for filament pins across each seam. The defaults are KrissGrab's: his published
+/// best fit of 2.25 mm narrowing to 1.75 mm, and the 14.6 mm depth of his pin test plates, for
+/// pins of 1.75 mm filament 20–24 mm long (PLA).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pins {
+    pub mouth: f64,
+    pub end: f64,
+    /// Depth of each hole from the seam face, including its 0.6 mm countersink.
+    pub depth: f64,
+}
+
+impl Default for Pins {
+    fn default() -> Self {
+        Pins { mouth: 2.25, end: 1.75, depth: 14.6 }
+    }
 }
 
 impl Default for Drawer {
@@ -98,6 +122,8 @@ impl Default for Drawer {
             clearance: 2.0,
             printer: Printer::BambuLarge,
             units: Units::Mm,
+            have_baseplate: false,
+            pins: Pins::default(),
         }
     }
 }

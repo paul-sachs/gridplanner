@@ -8,7 +8,7 @@ mod mesh;
 mod shape;
 mod zip;
 
-pub use baseplate::{FLOOR_H, STRIP_W, piece, pocket_walls};
+pub use baseplate::{PIN_CHAMFER, PIN_Z, piece, pin_fit_test, pin_positions, pocket_walls};
 pub use bin::{BIN_CLEARANCE, BIN_RADIUS, FOOT_H, bin};
 pub use kit::{Kit, kit};
 pub use mesh::{Check, Mesh, check};

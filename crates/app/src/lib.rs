@@ -45,11 +45,23 @@ pub enum Field {
     Clearance,
     BedWidth,
     BedDepth,
+    PinMouth,
+    PinEnd,
+    PinDepth,
 }
 
 impl Field {
-    pub const ALL: [Field; 6] =
-        [Field::Width, Field::Depth, Field::Height, Field::Clearance, Field::BedWidth, Field::BedDepth];
+    pub const ALL: [Field; 9] = [
+        Field::Width,
+        Field::Depth,
+        Field::Height,
+        Field::Clearance,
+        Field::BedWidth,
+        Field::BedDepth,
+        Field::PinMouth,
+        Field::PinEnd,
+        Field::PinDepth,
+    ];
 
     fn tag(self) -> &'static str {
         match self {
@@ -59,6 +71,9 @@ impl Field {
             Field::Clearance => "clearance",
             Field::BedWidth => "bed-width",
             Field::BedDepth => "bed-depth",
+            Field::PinMouth => "pin-mouth",
+            Field::PinEnd => "pin-end",
+            Field::PinDepth => "pin-depth",
         }
     }
 
@@ -72,6 +87,9 @@ impl Field {
             Field::Clearance => d.clearance,
             Field::BedWidth => bed[0],
             Field::BedDepth => bed[1],
+            Field::PinMouth => d.pins.mouth,
+            Field::PinEnd => d.pins.end,
+            Field::PinDepth => d.pins.depth,
         }
     }
 
@@ -90,6 +108,17 @@ impl Field {
                 }
                 d.printer = Printer::Custom { width: w, depth: dd };
             }
+            Field::PinMouth => d.pins.mouth = mm,
+            Field::PinEnd => d.pins.end = mm,
+            Field::PinDepth => d.pins.depth = mm,
+        }
+    }
+
+    /// Pin holes are always edited in mm: their sizes are a few tenths apart.
+    pub fn units(self, drawer: Units) -> Units {
+        match self {
+            Field::PinMouth | Field::PinEnd | Field::PinDepth => Units::Mm,
+            _ => drawer,
         }
     }
 
@@ -97,6 +126,9 @@ impl Field {
         match self {
             Field::Clearance => (0.0..=200.0).contains(&mm),
             Field::BedWidth | Field::BedDepth => (50.0..=2000.0).contains(&mm),
+            // Holes must stay inside the 4.3 mm wall arms with some wall left.
+            Field::PinMouth | Field::PinEnd => (1.0..=3.0).contains(&mm),
+            Field::PinDepth => (3.0..=20.0).contains(&mm),
             _ => (10.0..=3000.0).contains(&mm),
         }
     }
@@ -109,8 +141,8 @@ pub struct State {
     pub selected: Option<u32>,
     /// The bin being dragged: drawn lifted, with its landing spot marked.
     pub held: Option<u32>,
-    pub fields: [TextEdit; 6],
-    pub bad_fields: [bool; 6],
+    pub fields: [TextEdit; 9],
+    pub bad_fields: [bool; 9],
     pub status: Option<String>,
     pub next_color: u8,
     /// Bumped on every change the 3D view must repaint for.
@@ -125,7 +157,7 @@ impl Default for State {
 
 impl State {
     pub fn new(plan: Plan) -> State {
-        let fields = Field::ALL.map(|f| TextEdit::new(fmt_len(f.get(&plan.drawer), plan.drawer.units)));
+        let fields = Field::ALL.map(|f| TextEdit::new(fmt_len(f.get(&plan.drawer), f.units(plan.drawer.units))));
         let mut s = State {
             cam: Camera::framing(Preset::Iso, drawer_size(&plan.drawer)),
             ed: Editor::new(plan),
@@ -133,7 +165,7 @@ impl State {
             selected: None,
             held: None,
             fields,
-            bad_fields: [false; 6],
+            bad_fields: [false; 9],
             status: None,
             next_color: 0,
             epoch: 0,
@@ -154,7 +186,7 @@ impl State {
     pub fn sync_fields(&mut self) {
         let d = self.ed.plan.drawer;
         for (i, f) in Field::ALL.into_iter().enumerate() {
-            self.fields[i].replace_text(fmt_len(f.get(&d), d.units));
+            self.fields[i].replace_text(fmt_len(f.get(&d), f.units(d.units)));
             self.bad_fields[i] = false;
         }
     }
@@ -162,7 +194,7 @@ impl State {
     /// Applies a drawer field the user typed into.
     pub fn apply_field(&mut self, f: Field) {
         let i = Field::ALL.iter().position(|x| *x == f).unwrap_or(0);
-        let units = self.ed.plan.drawer.units;
+        let units = f.units(self.ed.plan.drawer.units);
         let parsed = self.fields[i].text.trim().replace(',', ".").parse::<f64>().ok().map(|v| units.to_mm(v));
         match parsed.filter(|mm| f.valid(*mm)) {
             Some(mm) => {
@@ -253,8 +285,8 @@ pub fn fmt_len(mm: f64, units: Units) -> String {
     let v = units.from_mm(mm);
     match units {
         Units::Mm => {
-            let s = format!("{v:.1}");
-            s.strip_suffix(".0").map(str::to_string).unwrap_or(s)
+            let s = format!("{v:.2}");
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
         }
         Units::Inch => {
             let s = format!("{v:.3}");
@@ -311,6 +343,7 @@ pub fn sample_plan() -> Plan {
         clearance: 2.0,
         printer: Printer::A1Mini,
         units: Units::Mm,
+        ..Drawer::default()
     });
     p.add(0, 0, 2, 1, 3, 0);
     p.add(2, 0, 1, 1, 3, 1);

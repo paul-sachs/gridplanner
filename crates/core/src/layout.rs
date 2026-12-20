@@ -45,14 +45,8 @@ impl GridLayout {
 pub enum Edge {
     /// The drawer wall.
     Drawer,
-    /// Another piece. `Male` sides carry the joint knobs, `Female` sides the sockets.
-    Seam(Seam),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Seam {
-    Male,
-    Female,
+    /// Another piece, joined to this one by pins.
+    Seam,
 }
 
 /// One printable baseplate piece.
@@ -74,20 +68,10 @@ impl Piece {
         [self.rect[2] - self.rect[0], self.rect[3] - self.rect[1]]
     }
 
-    /// Footprint on the bed, including knobs sticking out of male sides.
-    pub fn print_size(&self) -> [f64; 2] {
-        let [w, d] = self.size();
-        let reach = |e: Edge| if e == Edge::Seam(Seam::Male) { KNOB_REACH } else { 0.0 };
-        [w + reach(self.edges[0]) + reach(self.edges[2]), d + reach(self.edges[1]) + reach(self.edges[3])]
-    }
-
     pub fn name(&self) -> String {
         format!("baseplate-{}{}", (b'A' + self.index[1] as u8) as char, self.index[0] + 1)
     }
 }
-
-/// How far a joint knob reaches past its seam, in mm.
-pub const KNOB_REACH: f64 = 10.0;
 
 /// The baseplate split into pieces that fit the printer.
 #[derive(Clone, Debug, PartialEq)]
@@ -122,21 +106,12 @@ impl PlateLayout {
                 let x1 = if ix + 1 == xb.len() { grid.plate[2] } else { grid.grid[0] + c1 as f64 * PITCH };
                 let y0 = if iy == 0 { grid.plate[1] } else { grid.grid[1] + r0 as f64 * PITCH };
                 let y1 = if iy + 1 == yb.len() { grid.plate[3] } else { grid.grid[1] + r1 as f64 * PITCH };
-                let side = |first: bool, low: bool| match (first, low) {
-                    (true, _) => Edge::Drawer,
-                    (false, true) => Edge::Seam(Seam::Female),
-                    (false, false) => Edge::Seam(Seam::Male),
-                };
-                let edges = [
-                    side(ix == 0, true),
-                    side(iy == 0, true),
-                    side(ix + 1 == xb.len(), false),
-                    side(iy + 1 == yb.len(), false),
-                ];
+                let side = |outer: bool| if outer { Edge::Drawer } else { Edge::Seam };
+                let edges = [side(ix == 0), side(iy == 0), side(ix + 1 == xb.len()), side(iy + 1 == yb.len())];
                 pieces.push(Piece { index: [ix, iy], rect: [x0, y0, x1, y1], cols: [c0, c1], rows: [r0, r1], edges });
             }
         }
-        let fits = pieces.iter().all(|p| fits_bed(p.print_size(), usable));
+        let fits = pieces.iter().all(|p| fits_bed(p.size(), usable));
         PlateLayout { grid, pieces, fits }
     }
 }
@@ -159,8 +134,7 @@ fn bounds(s: &Split, cells: i32) -> Vec<(i32, i32)> {
     edges.windows(2).map(|w| (w[0], w[1])).collect()
 }
 
-/// Splits one axis into as few pieces as fit `cap`, balancing their widths. Every piece but the
-/// last grows by a knob's reach on its far side.
+/// Splits one axis into as few pieces as fit `cap`, balancing their widths.
 fn split_axis(cells: i32, p0: f64, p1: f64, g0: f64, cap: f64) -> Split {
     let n = cells.max(0) as usize;
     let edge = |i: usize| {
@@ -172,7 +146,7 @@ fn split_axis(cells: i32, p0: f64, p1: f64, g0: f64, cap: f64) -> Split {
             g0 + i as f64 * PITCH
         }
     };
-    let width = |a: usize, b: usize| edge(b) - edge(a) + if b < n { KNOB_REACH } else { 0.0 };
+    let width = |a: usize, b: usize| edge(b) - edge(a);
     if n <= 1 {
         return Split { cuts: vec![], fits: width(0, n) <= cap + 1e-6 };
     }

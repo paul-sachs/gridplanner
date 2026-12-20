@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use gridplanner_core::{Edge, LIP, PITCH, Plan, PlateLayout, UNIT};
+use gridplanner_core::{LIP, PITCH, Plan, PlateLayout, UNIT};
 
-use crate::{bin, piece};
+use crate::{bin, piece, pin_fit_test, pin_positions};
 
 /// The files of a kit, ready to zip.
 pub struct Kit {
@@ -46,40 +46,10 @@ pub fn kit(plan: &Plan) -> Kit {
     let [bw, bd] = d.printer.bed();
     let _ = writeln!(list, "Printer: {} ({bw:.0} × {bd:.0} mm bed)\n", d.printer.name());
 
-    let _ =
-        writeln!(list, "Baseplate: {} piece{}", layout.pieces.len(), if layout.pieces.len() == 1 { "" } else { "s" });
-    if !layout.fits {
-        let _ = writeln!(list, "  WARNING: some pieces are larger than the printer's bed.");
-    }
-    for p in &layout.pieces {
-        let m = piece(&g, p);
-        let (lo, _) = m.bounds();
-        let m = m.translate([-lo[0], -lo[1], -lo[2]]);
-        let [w, dd] = p.size();
-        let [pw, pd] = p.print_size();
-        let joints: Vec<&str> = ["left", "front", "right", "back"]
-            .iter()
-            .zip(p.edges)
-            .filter_map(|(n, e)| match e {
-                Edge::Seam(gridplanner_core::Seam::Male) => Some(*n),
-                _ => None,
-            })
-            .collect();
-        let name = format!("{}.stl", p.name());
-        let _ = writeln!(
-            list,
-            "  {name:<20} {w:>6.1} × {dd:>6.1} mm ({pw:.1} × {pd:.1} with knobs), {} × {} cells{}",
-            p.cols[1] - p.cols[0],
-            p.rows[1] - p.rows[0],
-            if joints.is_empty() { String::new() } else { format!(", knobs on {}", joints.join(" + ")) }
-        );
-        files.push((name, m.stl(&p.name())));
-    }
-    if layout.pieces.len() > 1 {
-        let _ = writeln!(
-            list,
-            "  Assembly: letters are rows front to back, numbers columns left to right. Lay A1 in the\n  front-left corner, then press each next piece down over the knobs of its neighbours.",
-        );
+    if d.have_baseplate {
+        let _ = writeln!(list, "Baseplate: you already have one, so the kit leaves it and its pins out.\n");
+    } else {
+        baseplate(plan, &layout, &mut list, &mut files);
     }
 
     let mut bins: BTreeMap<(i32, i32, u32), usize> = BTreeMap::new();
@@ -104,4 +74,64 @@ pub fn kit(plan: &Plan) -> Kit {
     }
     files.insert(0, ("parts-list.txt".to_string(), list.into_bytes()));
     Kit { layout, files }
+}
+
+/// Every baseplate piece, the pin count, and the pin-fit test bar.
+fn baseplate(plan: &Plan, layout: &PlateLayout, list: &mut String, files: &mut Vec<(String, Vec<u8>)>) {
+    let g = layout.grid;
+    let pins = plan.drawer.pins;
+    let n = layout.pieces.len();
+    let _ =
+        writeln!(list, "Baseplate: {n} piece{} (plain frame, standard 4.65 mm profile)", if n == 1 { "" } else { "s" });
+    if !layout.fits {
+        let _ = writeln!(list, "  WARNING: some pieces are larger than the printer's bed.");
+    }
+    let mut pin_count = 0;
+    let mut unpinned = Vec::new();
+    for p in &layout.pieces {
+        let m = piece(&g, p, &pins);
+        let (lo, _) = m.bounds();
+        let m = m.translate([-lo[0], -lo[1], -lo[2]]);
+        let [w, dd] = p.size();
+        let at = pin_positions(&g, p);
+        // Each pin joins two pieces: count it on the right and back seams only.
+        pin_count += at[2].len() + at[3].len();
+        for (k, side) in ["left", "front", "right", "back"].iter().enumerate() {
+            if p.edges[k] == gridplanner_core::Edge::Seam && at[k].is_empty() && k >= 2 {
+                unpinned.push(format!("{} {side}", p.name()));
+            }
+        }
+        let name = format!("{}.stl", p.name());
+        let _ = writeln!(
+            list,
+            "  {name:<20} {w:>6.1} × {dd:>6.1} mm, {} × {} cells",
+            p.cols[1] - p.cols[0],
+            p.rows[1] - p.rows[0]
+        );
+        files.push((name, m.stl(&p.name())));
+    }
+    if n > 1 {
+        let _ = writeln!(
+            list,
+            "  Assembly: letters are rows front to back, numbers columns left to right (A1 front-left).\n  Pins: {pin_count} × {:.2} mm filament, about {:.0} mm long (PETG a few mm longer), pushed into the\n  {:.2} → {:.2} mm tapered holes ({:.1} mm deep) on each side of a seam.",
+            pins.end,
+            1.5 * pins.depth,
+            pins.mouth,
+            pins.end,
+            pins.depth
+        );
+        if !unpinned.is_empty() {
+            let _ =
+                writeln!(list, "  No room for pins on: {} (a one-cell seam with thin padding).", unpinned.join(", "));
+        }
+        let (test, mouths) = pin_fit_test(&pins);
+        let list_m: Vec<String> = mouths.iter().map(|m| format!("{m:.2}")).collect();
+        let _ = writeln!(
+            list,
+            "  pin-fit-test.stl: holes left to right with mouths {} mm; print it first and set the mouth that grips best.",
+            list_m.join(" / ")
+        );
+        files.push(("pin-fit-test.stl".to_string(), test.stl("pin fit test")));
+    }
+    let _ = writeln!(list);
 }

@@ -29,7 +29,7 @@ fn grid_is_centred_and_padding_absorbs_the_leftover() {
 fn check_layout(d: &Drawer) -> PlateLayout {
     let l = PlateLayout::new(d);
     let g = l.grid;
-    assert!(l.fits, "{:?} doesn't fit {:?}", l.pieces.iter().map(Piece::print_size).collect::<Vec<_>>(), d.printer);
+    assert!(l.fits, "{:?} doesn't fit {:?}", l.pieces.iter().map(Piece::size).collect::<Vec<_>>(), d.printer);
     let area: f64 = l.pieces.iter().map(|p| p.size()[0] * p.size()[1]).sum();
     let plate = (g.plate[2] - g.plate[0]) * (g.plate[3] - g.plate[1]);
     assert!((area - plate).abs() < 1e-6, "pieces tile the plate");
@@ -37,7 +37,7 @@ fn check_layout(d: &Drawer) -> PlateLayout {
     assert_eq!(cells, g.cols * g.rows);
     let usable = d.printer.usable();
     for p in &l.pieces {
-        let [w, h] = p.print_size();
+        let [w, h] = p.size();
         assert!((w <= usable[0] && h <= usable[1]) || (w <= usable[1] && h <= usable[0]));
         // Inner edges fall on cell boundaries.
         for (k, e) in p.edges.iter().enumerate() {
@@ -50,16 +50,17 @@ fn check_layout(d: &Drawer) -> PlateLayout {
             assert!((cells - cells.round()).abs() < 1e-9, "seam at {v} is on the grid");
         }
     }
-    // A male side always faces a female side.
+    // Neighbours share their seam.
     for a in &l.pieces {
-        if a.edges[2] == Edge::Seam(Seam::Male) {
+        if a.edges[2] == Edge::Seam {
             let b = l.pieces.iter().find(|b| b.index == [a.index[0] + 1, a.index[1]]).unwrap();
-            assert_eq!(b.edges[0], Edge::Seam(Seam::Female));
+            assert_eq!(b.edges[0], Edge::Seam);
             assert_eq!(a.rect[2], b.rect[0]);
         }
-        if a.edges[3] == Edge::Seam(Seam::Male) {
+        if a.edges[3] == Edge::Seam {
             let b = l.pieces.iter().find(|b| b.index == [a.index[0], a.index[1] + 1]).unwrap();
-            assert_eq!(b.edges[1], Edge::Seam(Seam::Female));
+            assert_eq!(b.edges[1], Edge::Seam);
+            assert_eq!(a.rect[3], b.rect[1]);
         }
     }
     l
@@ -70,9 +71,9 @@ fn baseplate_splits_into_as_few_pieces_as_fit_the_bed() {
     let mut d = drawer(600.0, 420.0, 60.0);
     d.printer = Printer::A1Mini;
     let l = check_layout(&d);
-    // 14 × 9 cells; 170 mm usable holds 3 cells plus a knob (and edge padding) per piece.
+    // 14 × 9 cells; 170 mm usable holds 4 inner cells, or 3 beside the edge padding.
     assert_eq!((l.grid.cols, l.grid.rows), (14, 9));
-    assert_eq!(l.pieces.len(), 5 * 3);
+    assert_eq!(l.pieces.len(), 4 * 3);
 
     d.printer = Printer::BambuLarge;
     let l = check_layout(&d);
@@ -153,15 +154,15 @@ fn stacks_taller_than_the_drawer_are_flagged() {
     let mut p = plan();
     p.drawer.height = 70.0;
     p.drawer.clearance = 2.0;
-    // 68 mm usable: lip at 2.05 + 7u + 4.4.
-    assert_eq!(p.max_units(), 8);
-    let a = p.add(0, 0, 1, 1, 8, 0);
+    // 68 mm usable: bins stand on the floor at standard height, lip at 7u + 4.4.
+    assert_eq!(p.max_units(), 9);
+    let a = p.add(0, 0, 1, 1, 9, 0);
     assert!(p.issues().is_empty());
-    assert!((p.top_mm(p.bin(a).unwrap()) - 62.45).abs() < 1e-9);
-    p.resize(a, 1, 1, 9);
+    assert!((p.top_mm(p.bin(a).unwrap()) - 67.4).abs() < 1e-9);
+    p.resize(a, 1, 1, 10);
     assert!(matches!(p.issues()[..], [Issue::TooTall { .. }]));
     p.resize(a, 1, 1, 4);
-    let b = p.add(0, 0, 1, 1, 5, 0);
+    let b = p.add(0, 0, 1, 1, 6, 0);
     assert_eq!(p.bin(b).unwrap().z, 4);
     let issues = p.issues();
     assert!(
@@ -250,11 +251,22 @@ fn plans_round_trip_through_versioned_json() {
     let mut p = plan();
     p.drawer.printer = Printer::Custom { width: 200.0, depth: 190.0 };
     p.drawer.units = Units::Inch;
+    p.drawer.have_baseplate = true;
+    p.drawer.pins.depth = 12.0;
     p.add(0, 0, 2, 1, 3, 2);
     p.add(0, 0, 1, 1, 2, 1);
     let s = to_json(&p);
     assert!(s.contains("\"version\": 1"));
     assert_eq!(from_json(&s).unwrap(), p);
+
+    // Plans written before the baseplate options existed still load, with the defaults.
+    let old = s.replace("\"have_baseplate\": true,", "").replace(
+        &format!("\"pins\": {}", serde_json::to_string_pretty(&p.drawer.pins).unwrap().replace('\n', "\n      ")),
+        "\"x\": 0",
+    );
+    let loaded = from_json(&old).unwrap();
+    assert!(!loaded.drawer.have_baseplate);
+    assert_eq!(loaded.drawer.pins, Pins::default());
 
     assert!(matches!(from_json("{}"), Err(FileError::NotAPlan)));
     let newer = s.replace("\"version\": 1", "\"version\": 99");

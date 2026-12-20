@@ -4,8 +4,8 @@
 use gridplanner_core::{Drawer, Plan, Printer, from_json};
 
 fn main() {
-    let mut args = std::env::args().skip(1);
-    let plan = match args.next().filter(|a| a.ends_with(".json")) {
+    let mut args = std::env::args().skip(1).peekable();
+    let plan = match args.next_if(|a| a.ends_with(".json")) {
         Some(path) => from_json(&std::fs::read_to_string(&path).expect("read plan")).expect("parse plan"),
         None => {
             let mut p = Plan::new(Drawer {

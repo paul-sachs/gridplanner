@@ -93,7 +93,7 @@ fn field(s: &State, t: Theme, f: Field, label: &str) -> El {
         .gap(8.0)
         .child(text(label).font(type_::BODY).color(t.text).grow(1.0))
         .child(input)
-        .child(text(s.plan().drawer.units.suffix()).font(type_::LABEL).color(t.text_secondary).w(20.0))
+        .child(text(f.units(s.plan().drawer.units).suffix()).font(type_::LABEL).color(t.text_secondary).w(20.0))
 }
 
 pub fn toolbar(s: &State) -> El {
@@ -166,6 +166,29 @@ pub fn left(s: &State, viewport: Option<[f32; 4]>) -> El {
             printers.child(field(s, t, Field::BedWidth, "Bed width")).child(field(s, t, Field::BedDepth, "Bed depth"));
     }
 
+    let mut baseplate = section(t, "baseplate", "Baseplate").child(
+        row()
+            .key("have")
+            .gap(6.0)
+            .child(
+                chip(t, "print-plate", "Print one", !d.have_baseplate)
+                    .on_press(|s: &mut State| s.set_drawer(|d| d.have_baseplate = false)),
+            )
+            .child(
+                chip(t, "have-plate", "I already have one", d.have_baseplate)
+                    .on_press(|s: &mut State| s.set_drawer(|d| d.have_baseplate = true)),
+            ),
+    );
+    if d.have_baseplate {
+        baseplate = baseplate.child(note(t, "Bins are laid out on your plate's grid; the kit exports bins only."));
+    } else {
+        baseplate = baseplate
+            .child(note(t, "Pieces join with 1.75 mm filament pins in tapered holes across each seam."))
+            .child(field(s, t, Field::PinMouth, "Hole mouth"))
+            .child(field(s, t, Field::PinEnd, "Hole end"))
+            .child(field(s, t, Field::PinDepth, "Hole depth"));
+    }
+
     let layout = PlateLayout::new(&d);
     let g = layout.grid;
     let [pl, pf, pr, pb] = g.padding();
@@ -193,11 +216,15 @@ pub fn left(s: &State, viewport: Option<[f32; 4]>) -> El {
         ))
         .child(note(
             t,
-            &format!(
-                "Baseplate: {} piece{} ({cols} × {rows})",
-                layout.pieces.len(),
-                if layout.pieces.len() == 1 { "" } else { "s" }
-            ),
+            &if d.have_baseplate {
+                "Baseplate: yours (not exported)".to_string()
+            } else {
+                format!(
+                    "Baseplate: {} piece{} ({cols} × {rows})",
+                    layout.pieces.len(),
+                    if layout.pieces.len() == 1 { "" } else { "s" }
+                )
+            },
         ))
         .child(note(
             t,
@@ -250,6 +277,7 @@ pub fn left(s: &State, viewport: Option<[f32; 4]>) -> El {
             .gap(18.0)
             .child(drawer)
             .child(printers)
+            .child(baseplate)
             .child(summary)
             .child(palette)
             .scroll(ScrollSpec::default())
@@ -360,7 +388,19 @@ pub fn right(s: &State) -> El {
         );
     }
     let count = plan.bins.len();
-    let bins = section(t, "kit", "Kit").child(note(t, &format!("{count} bin{} · {} baseplate piece(s). Export writes one STL per piece and per bin size, plus parts-list.txt.", if count == 1 { "" } else { "s" }, PlateLayout::new(&plan.drawer).pieces.len())));
+    let kit_note = if plan.drawer.have_baseplate {
+        format!(
+            "{count} bin{}. Export writes one STL per bin size, plus parts-list.txt.",
+            if count == 1 { "" } else { "s" }
+        )
+    } else {
+        format!(
+            "{count} bin{} · {} baseplate piece(s). Export writes one STL per piece and per bin size, a pin-fit test, plus parts-list.txt.",
+            if count == 1 { "" } else { "s" },
+            PlateLayout::new(&plan.drawer).pieces.len()
+        )
+    };
+    let bins = section(t, "kit", "Kit").child(note(t, &kit_note));
 
     col().key("right").w(PANEL_W).h_full().fill(t.bg).child(
         col()
