@@ -4,7 +4,7 @@ mod input;
 mod panels;
 mod view3d;
 
-use gridplanner_core::{BIN_REST_Z, Bin, Drawer, Editor, LIP, PITCH, Plan, Printer, UNIT, Units};
+use gridplanner_core::{BIN_REST_Z, Bin, Drawer, Editor, LIP, PITCH, Pad, Plan, Printer, UNIT, Units};
 use gridplanner_render3d::{Camera, Preset, Vec3};
 use rune::tok;
 use rune::{App, AppSpec, Cx, El, Key, KeyEvent, TextEdit, Tx, col, row};
@@ -48,10 +48,11 @@ pub enum Field {
     PinMouth,
     PinEnd,
     PinDepth,
+    WallGap,
 }
 
 impl Field {
-    pub const ALL: [Field; 9] = [
+    pub const ALL: [Field; 10] = [
         Field::Width,
         Field::Depth,
         Field::Height,
@@ -61,6 +62,7 @@ impl Field {
         Field::PinMouth,
         Field::PinEnd,
         Field::PinDepth,
+        Field::WallGap,
     ];
 
     fn tag(self) -> &'static str {
@@ -74,6 +76,7 @@ impl Field {
             Field::PinMouth => "pin-mouth",
             Field::PinEnd => "pin-end",
             Field::PinDepth => "pin-depth",
+            Field::WallGap => "wall-gap",
         }
     }
 
@@ -90,6 +93,7 @@ impl Field {
             Field::PinMouth => d.pins.mouth,
             Field::PinEnd => d.pins.end,
             Field::PinDepth => d.pins.depth,
+            Field::WallGap => d.wall_gap,
         }
     }
 
@@ -111,6 +115,7 @@ impl Field {
             Field::PinMouth => d.pins.mouth = mm,
             Field::PinEnd => d.pins.end = mm,
             Field::PinDepth => d.pins.depth = mm,
+            Field::WallGap => d.wall_gap = mm,
         }
     }
 
@@ -129,6 +134,7 @@ impl Field {
             // Holes must stay inside the 4.3 mm wall arms with some wall left.
             Field::PinMouth | Field::PinEnd => (1.0..=3.0).contains(&mm),
             Field::PinDepth => (3.0..=20.0).contains(&mm),
+            Field::WallGap => (0.0..=5.0).contains(&mm),
             _ => (10.0..=3000.0).contains(&mm),
         }
     }
@@ -141,8 +147,8 @@ pub struct State {
     pub selected: Option<u32>,
     /// The bin being dragged: drawn lifted, with its landing spot marked.
     pub held: Option<u32>,
-    pub fields: [TextEdit; 9],
-    pub bad_fields: [bool; 9],
+    pub fields: [TextEdit; 10],
+    pub bad_fields: [bool; 10],
     pub status: Option<String>,
     pub next_color: u8,
     /// Bumped on every change the 3D view must repaint for.
@@ -165,7 +171,7 @@ impl State {
             selected: None,
             held: None,
             fields,
-            bad_fields: [false; 9],
+            bad_fields: [false; 10],
             status: None,
             next_color: 0,
             epoch: 0,
@@ -334,15 +340,17 @@ pub fn pick(s: &State, x: f32, y: f32, w: f32, h: f32, except: Option<u32>) -> O
         .map(|(t, id)| (id, o + d * t))
 }
 
-/// A sample drawer that shows stacking with mixed heights.
+/// A sample drawer that shows stacking with mixed heights: Paul's 472 × 363 × 100 drawer, padded
+/// right and back as his KrissGrab frame is.
 pub fn sample_plan() -> Plan {
     let mut p = Plan::new(Drawer {
-        width: 380.0,
-        depth: 300.0,
-        height: 75.0,
+        width: 472.0,
+        depth: 363.0,
+        height: 100.0,
         clearance: 2.0,
-        printer: Printer::A1Mini,
+        printer: Printer::BambuLarge,
         units: Units::Mm,
+        pad: [Pad::End, Pad::End],
         ..Drawer::default()
     });
     p.add(0, 0, 2, 1, 3, 0);

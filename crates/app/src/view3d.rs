@@ -11,9 +11,10 @@ use crate::{COLORS, SLOT, State, bin_box};
 
 fn drawer_key(d: &Drawer) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    for v in [d.width, d.depth, d.height, d.clearance, d.printer.bed()[0], d.printer.bed()[1]] {
+    for v in [d.width, d.depth, d.height, d.clearance, d.printer.bed()[0], d.printer.bed()[1], d.wall_gap] {
         v.to_bits().hash(&mut h);
     }
+    d.pad.hash(&mut h);
     h.finish()
 }
 
@@ -21,7 +22,6 @@ fn drawer_key(d: &Drawer) -> u64 {
 pub struct View3d {
     viewport: Viewport3d,
     bins: HashMap<(i32, i32, u32), FlatMesh>,
-    pocket: Option<FlatMesh>,
     /// Where each bin is drawn, easing toward where the plan puts it.
     shown: HashMap<u32, Vec3>,
     cam: Option<Camera>,
@@ -29,7 +29,7 @@ pub struct View3d {
 }
 
 /// The drawer, its walls and the baseplate preview: rebuilt only when the drawer changes.
-fn fixed(plan: &Plan, pocket: &FlatMesh) -> Vec<Vertex> {
+fn fixed(plan: &Plan) -> Vec<Vertex> {
     let mut sc = Scene::default();
     let d = plan.drawer;
     let (w, dd, h) = (d.width as f32, d.depth as f32, d.height as f32);
@@ -94,28 +94,8 @@ fn fixed(plan: &Plan, pocket: &FlatMesh) -> Vec<Vertex> {
             Vec3::X,
             shade,
         );
-        // The top face outside the grid (padding), as up to four strips.
-        let o0 = g.cell_origin(p.cols[0], p.rows[0]).map(|v| v as f32);
-        let o1 = g.cell_origin(p.cols[1], p.rows[1]).map(|v| v as f32);
-        let (gx0, gy0, gx1, gy1) = (o0[0].max(x0), o0[1].max(y0), o1[0].min(x1), o1[1].min(y1));
-        let mut strip = |a: f32, b: f32, c: f32, e: f32| {
-            if c - a > 0.05 && e - b > 0.05 {
-                sc.quad(
-                    [Vec3::new(a, top, b), Vec3::new(a, top, e), Vec3::new(c, top, e), Vec3::new(c, top, b)],
-                    Vec3::Y,
-                    shade,
-                );
-            }
-        };
-        strip(x0, y0, gx0, y1);
-        strip(gx1, y0, x1, y1);
-        strip(gx0, y0, gx1, gy0);
-        strip(gx0, gy1, gx1, y1);
-        for cx in p.cols[0]..p.cols[1] {
-            for cy in p.rows[0]..p.rows[1] {
-                let o = g.cell_origin(cx, cy);
-                sc.mesh(pocket, Vec3::new((o[0] + PITCH / 2.0) as f32, 0.0, (o[1] + PITCH / 2.0) as f32), shade);
-            }
+        for o in gridplanner_geom::openings(&g, p) {
+            sc.mesh(&FlatMesh::new(&gridplanner_geom::pocket_walls(&o)), Vec3::ZERO, shade);
         }
         // Seams: dark lines along sides shared with another piece.
         let seam = [0.10, 0.16, 0.30, 0.0];
@@ -196,10 +176,9 @@ impl Compositor<State> for View3d {
         }
         let cam = *cam;
         let live = self.live(&f.rt.state, dt);
-        let pocket = self.pocket.get_or_insert_with(|| FlatMesh::new(&gridplanner_geom::pocket_walls([0.0, 0.0])));
         let plan = f.rt.state.ed.plan.clone();
         let key = drawer_key(&plan.drawer);
-        self.viewport.render(f, SLOT, |aspect| cam.view_proj(aspect), key, || fixed(&plan, pocket), &live);
+        self.viewport.render(f, SLOT, |aspect| cam.view_proj(aspect), key, || fixed(&plan), &live);
         if self.viewport.take_resized() {
             self.moving = true;
         }

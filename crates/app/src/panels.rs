@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 
-use gridplanner_core::{Issue, PITCH, Plan, PlateLayout, Printer, UNIT, Units, from_json, to_json};
+use gridplanner_core::{Issue, PITCH, Pad, Plan, PlateLayout, Printer, UNIT, Units, from_json, to_json};
 use gridplanner_render3d::Preset;
 use rune::tok::{self, Theme, radius, type_};
 use rune::{
@@ -166,19 +166,34 @@ pub fn left(s: &State, viewport: Option<[f32; 4]>) -> El {
             printers.child(field(s, t, Field::BedWidth, "Bed width")).child(field(s, t, Field::BedDepth, "Bed depth"));
     }
 
-    let mut baseplate = section(t, "baseplate", "Baseplate").child(
-        row()
-            .key("have")
-            .gap(6.0)
-            .child(
-                chip(t, "print-plate", "Print one", !d.have_baseplate)
-                    .on_press(|s: &mut State| s.set_drawer(|d| d.have_baseplate = false)),
-            )
-            .child(
-                chip(t, "have-plate", "I already have one", d.have_baseplate)
-                    .on_press(|s: &mut State| s.set_drawer(|d| d.have_baseplate = true)),
-            ),
-    );
+    let pad_row = |axis: usize, labels: [&'static str; 3]| {
+        let mut r = row().key(format!("pad-{axis}")).gap(6.0);
+        for (k, (pad, label)) in [Pad::Start, Pad::Even, Pad::End].into_iter().zip(labels).enumerate() {
+            r = r.child(
+                chip(t, &format!("pad-{axis}-{k}"), label, d.pad[axis] == pad)
+                    .on_press(move |s: &mut State| s.set_drawer(|d| d.pad[axis] = pad)),
+            );
+        }
+        r
+    };
+    let mut baseplate = section(t, "baseplate", "Baseplate")
+        .child(note(t, "Padding (where the leftover beside whole cells goes)"))
+        .child(pad_row(0, ["Left", "Even", "Right"]))
+        .child(pad_row(1, ["Front", "Even", "Back"]))
+        .child(field(s, t, Field::WallGap, "Wall gap"))
+        .child(
+            row()
+                .key("have")
+                .gap(6.0)
+                .child(
+                    chip(t, "print-plate", "Print one", !d.have_baseplate)
+                        .on_press(|s: &mut State| s.set_drawer(|d| d.have_baseplate = false)),
+                )
+                .child(
+                    chip(t, "have-plate", "I already have one", d.have_baseplate)
+                        .on_press(|s: &mut State| s.set_drawer(|d| d.have_baseplate = true)),
+                ),
+        );
     if d.have_baseplate {
         baseplate = baseplate.child(note(t, "Bins are laid out on your plate's grid; the kit exports bins only."));
     } else {

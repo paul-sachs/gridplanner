@@ -38,9 +38,10 @@ impl Printer {
         }
     }
 
-    /// The area a part may cover, leaving a margin for brims and the purge line.
+    /// The area a part may cover, leaving 2 mm all round: a 256 mm bed takes six cells (252 mm)
+    /// like KrissGrab's tiling.
     pub fn usable(&self) -> [f64; 2] {
-        self.bed().map(|v| (v - 10.0).max(0.0))
+        self.bed().map(|v| (v - 4.0).max(0.0))
     }
 }
 
@@ -91,9 +92,32 @@ pub struct Drawer {
     /// leaves the baseplate and pins out.
     #[serde(default)]
     pub have_baseplate: bool,
-    /// Filament pin holes joining baseplate pieces: tapered from \`mouth\` at the seam to \`end\`.
+    /// Filament pin holes joining baseplate pieces: tapered from `mouth` at the seam to `end`.
     #[serde(default)]
     pub pins: Pins,
+    /// Gap between the baseplate and each drawer wall, in mm.
+    #[serde(default = "default_wall_gap")]
+    pub wall_gap: f64,
+    /// Where the leftover beside the whole cells goes, across (x) and front to back (y).
+    #[serde(default)]
+    pub pad: [Pad; 2],
+}
+
+fn default_wall_gap() -> f64 {
+    0.5
+}
+
+/// Where the padding goes on one axis, as KrissGrab's "fit distribution".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pad {
+    /// Split evenly on both sides.
+    #[default]
+    Even,
+    /// All on the left (x) or front (y).
+    Start,
+    /// All on the right (x) or back (y).
+    End,
 }
 
 /// Tapered holes for filament pins across each seam. The defaults are KrissGrab's: his published
@@ -124,6 +148,8 @@ impl Default for Drawer {
             units: Units::Mm,
             have_baseplate: false,
             pins: Pins::default(),
+            wall_gap: default_wall_gap(),
+            pad: [Pad::Even; 2],
         }
     }
 }

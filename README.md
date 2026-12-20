@@ -18,14 +18,26 @@ Status: early development (slice 1: drawer in, printable kit out).
 
 ## The baseplate
 
-A spacerless baseplate fills the drawer: whole 42 mm cells, centred, with the leftover absorbed by
-padding on the edge pieces. It splits on cell boundaries into as few pieces as fit the bed. Each
-piece is a plain frame with the standard 0.7 / 1.8 / 2.15 mm profile (4.65 mm tall), so bins sit at
-standard height. Pieces join the way KrissGrab's Spacerless generator does it: a tapered hole on
-every grid line that crosses a seam, running into the wall arm 2.1 mm above the floor, with a 0.6 mm
-countersink, then narrowing from 2.25 mm to 1.75 mm over 14.6 mm. A 20–24 mm length of 1.75 mm
-filament pushed into both sides holds the seam. The hole sizes are editable per drawer, and the kit
-includes `pin-fit-test.stl` (mouths 2.15–2.35 mm) to tune them for your printer.
+The baseplate is made the way KrissGrab's [Spacerless Gridfinity Baseplate Generator](https://makerworld.com/en/models/2213671)
+makes it, so pieces are interchangeable with a frame printed from it:
+
+- **Fit:** whole 42 mm cells fill the drawer less a wall gap (default 0.5 mm a side). The leftover
+  goes evenly or all to one side per axis (Left / Even / Right, Front / Even / Back).
+- **Profile:** the 0.7 / 1.8 / 2.15 mm profile cut flat at 4.2 mm, so bins sit at standard height.
+- **Padding:** partial cells of the same profile. Padding of 11 mm or more gets a rim at the drawer
+  wall; narrower padding is left open there, and a corner where either padding is narrow is open.
+- **Split:** from the front-left, each piece takes as many whole cells as fit the bed (2 mm margin
+  a side), padding included; the last takes the rest.
+- **Labels:** each piece has its column/row (counted from the back-left, `1/1`) cut through a thin
+  plate in its back-left cell.
+- **Pins:** a tapered hole on every grid line strictly inside each seam, running into the wall arm
+  2.1 mm above the floor: a 0.6 mm countersink, then 2.25 mm narrowing to 1.75 mm over 14.6 mm.
+  A 20–24 mm length of 1.75 mm filament pushed into both sides holds the seam. Hole sizes are
+  editable, and the kit includes `pin-fit-test.stl` (mouths 2.15–2.35 mm).
+
+`crates/geom/tests/fixtures/krissgrab-472x363.json` holds measurements of a 472 × 363 mm frame from
+KrissGrab's generator (outlines, labels, hole positions, volumes, slice areas); a test checks our
+pieces against it.
 
 If the drawer already has a baseplate, choose "I already have one": bins are still laid out on the
 same grid and padding, and the kit is bins only.

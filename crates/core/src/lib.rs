@@ -7,7 +7,7 @@ mod file;
 mod layout;
 mod plan;
 
-pub use drawer::{Drawer, Pins, Printer, Units};
+pub use drawer::{Drawer, Pad, Pins, Printer, Units};
 pub use editor::Editor;
 pub use file::{FileError, PLAN_VERSION, from_json, to_json};
 pub use layout::{Edge, GridLayout, Piece, PlateLayout};
@@ -19,13 +19,12 @@ pub const PITCH: f64 = 42.0;
 pub const UNIT: f64 = 7.0;
 /// Height of a bin's stacking lip above its top unit, in mm.
 pub const LIP: f64 = 4.4;
-/// Standard Gridfinity baseplate height: a plain frame of the 0.7 / 1.8 / 2.15 mm profile.
-pub const BASEPLATE_H: f64 = 4.65;
+/// Baseplate height: the 0.7 / 1.8 / 2.15 mm profile with its top 0.45 mm left flat, as
+/// KrissGrab's Spacerless generator makes it (0.9 mm wide ridges between cells).
+pub const BASEPLATE_H: f64 = 4.2;
 /// Where a seated bin's bottom sits above the drawer floor: on a plain frame, bins stand at the
 /// standard height, on the floor.
 pub const BIN_REST_Z: f64 = 0.0;
-/// How much smaller than the drawer the baseplate is in each axis, so it drops in.
-pub const FIT_GAP: f64 = 0.5;
 
 #[cfg(test)]
 mod tests;

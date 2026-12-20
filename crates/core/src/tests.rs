@@ -12,13 +12,20 @@ fn plan() -> Plan {
 fn grid_is_centred_and_padding_absorbs_the_leftover() {
     let g = GridLayout::new(&drawer(300.0, 220.0, 60.0));
     assert_eq!((g.cols, g.rows), (7, 5));
-    assert_eq!(g.plate, [0.25, 0.25, 299.75, 219.75]);
+    assert_eq!(g.plate, [0.5, 0.5, 299.5, 219.5]);
     let [l, f, r, b] = g.padding();
-    assert!((l - 2.75).abs() < 1e-9 && (r - 2.75).abs() < 1e-9, "{l} {r}");
-    assert!((f - 4.75).abs() < 1e-9 && (b - 4.75).abs() < 1e-9);
+    assert!((l - 2.5).abs() < 1e-9 && (r - 2.5).abs() < 1e-9, "{l} {r}");
+    assert!((f - 4.5).abs() < 1e-9 && (b - 4.5).abs() < 1e-9);
     assert!((g.grid[0] - 3.0).abs() < 1e-9);
 
-    let exact = GridLayout::new(&drawer(420.5, 84.5, 60.0));
+    // Padding all on one side, as KrissGrab's "Right only" / "Up only".
+    let mut d = drawer(300.0, 220.0, 60.0);
+    d.pad = [Pad::End, Pad::Start];
+    let g = GridLayout::new(&d);
+    let [l, f, r, b] = g.padding();
+    assert!(l.abs() < 1e-9 && (r - 5.0).abs() < 1e-9 && (f - 9.0).abs() < 1e-9 && b.abs() < 1e-9, "{:?}", g.padding());
+
+    let exact = GridLayout::new(&drawer(421.0, 85.0, 60.0));
     assert_eq!((exact.cols, exact.rows), (10, 2));
     assert!(exact.padding().iter().all(|p| p.abs() < 1e-9));
 
@@ -90,6 +97,29 @@ fn baseplate_splits_into_as_few_pieces_as_fit_the_bed() {
     check_layout(&d);
     d.printer = Printer::Custom { width: 120.0, depth: 300.0 };
     check_layout(&d);
+}
+
+/// Paul's drawer through KrissGrab's generator (auto-fit 472 × 363, 0.5 mm a side, "Right only",
+/// "Up only", 256 mm bed) gave four tiles: 6 + 5 columns, 6 + 2 rows, 9 mm padding on the right
+/// and 26 mm at the back.
+#[test]
+fn pauls_drawer_splits_like_krissgrab() {
+    let mut d = drawer(472.0, 363.0, 100.0);
+    d.pad = [Pad::End, Pad::End];
+    let l = check_layout(&d);
+    assert_eq!((l.grid.cols, l.grid.rows), (11, 8));
+    let pad = l.grid.padding();
+    assert!(pad[0].abs() < 1e-9 && (pad[2] - 9.0).abs() < 1e-9 && pad[1].abs() < 1e-9 && (pad[3] - 26.0).abs() < 1e-9);
+    let got: Vec<(String, [f64; 2])> = l.pieces.iter().map(|p| (p.label(2), p.size())).collect();
+    assert_eq!(
+        got,
+        [
+            ("1/2".to_string(), [252.0, 252.0]),
+            ("2/2".to_string(), [219.0, 252.0]),
+            ("1/1".to_string(), [252.0, 110.0]),
+            ("2/1".to_string(), [219.0, 110.0]),
+        ]
+    );
 }
 
 #[test]

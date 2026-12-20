@@ -42,13 +42,25 @@ fn layout(width: f64, depth: f64, printer: Printer) -> (Drawer, PlateLayout) {
 fn a_single_piece_baseplate_fills_the_drawer() {
     let (d, l) = layout(200.0, 150.0, Printer::BambuLarge);
     assert_eq!(l.pieces.len(), 1);
-    let m = piece(&l.grid, &l.pieces[0], &d.pins);
+    let m = piece(&l.grid, &l.pieces[0], &d.pins, "");
     let c = assert_watertight("plate", &m);
     let [w, dd, h] = m.size();
-    assert!(close(w, 199.5, 1e-6) && close(dd, 149.5, 1e-6), "{w} × {dd}");
-    assert!(close(h, BASEPLATE_H, 1e-6) && close(BASEPLATE_H, 4.65, 1e-9), "a standard-height plain frame");
-    // 4 × 3 openings through one body: genus 12. No seams, so no pin holes.
-    assert_eq!(c.euler, 2 - 2 * 12, "{c:?}");
+    assert!(close(w, 199.0, 1e-6) && close(dd, 149.0, 1e-6), "{w} × {dd}");
+    assert!(close(h, BASEPLATE_H, 1e-6) && close(BASEPLATE_H, 4.2, 1e-9), "KrissGrab's 4.2 mm frame");
+    // 4 × 3 cells, with 15.5 mm padding at the sides and 11.5 mm front and back: wide enough for
+    // rims, so every partial cell is a closed opening too. 30 openings through one body.
+    let pad = l.grid.padding();
+    assert!(close(pad[0], 15.5, 1e-9) && close(pad[1], 11.5, 1e-9), "{pad:?}");
+    assert_eq!(openings(&l.grid, &l.pieces[0]).len(), 12 + 2 * 4 + 2 * 3 + 4);
+    assert_eq!(c.euler, 2 - 2 * 30, "{c:?}");
+
+    // Narrow padding is open at the drawer wall: those partial cells break through the edge.
+    let mut d = d;
+    d.width = 4.0 * 42.0 + 10.0;
+    let l = PlateLayout::new(&d);
+    let o = openings(&l.grid, &l.pieces[0]);
+    assert!(o.iter().filter(|o| o.open[0]).count() == 3 + 2 && o.iter().filter(|o| o.bare).count() == 4, "{o:?}");
+    assert_watertight("narrow", &piece(&l.grid, &l.pieces[0], &d.pins, "1/1"));
 }
 
 /// Volume of the part of a pin hole inside a piece (from the seam face to its end), as the
@@ -64,23 +76,27 @@ fn hole_volume(pins: &Pins) -> f64 {
 fn split_pieces_are_watertight_with_pin_holes_inside_the_frame() {
     let (d, l) = layout(400.0, 300.0, Printer::A1Mini);
     assert!(l.pieces.len() >= 4, "{}", l.pieces.len());
-    let meshes: Vec<Mesh> = l.pieces.iter().map(|p| piece(&l.grid, p, &d.pins)).collect();
+    let meshes: Vec<Mesh> = l.pieces.iter().map(|p| piece(&l.grid, p, &d.pins, &l.label(p))).collect();
     let mut total_pins = 0;
     for (p, m) in l.pieces.iter().zip(&meshes) {
-        assert_watertight(&p.name(), m);
+        assert_watertight(&l.name(p), m);
         let (lo, hi) = m.bounds();
         let [px, py] = p.size();
-        assert!(close(hi[0] - lo[0], px, 1e-6) && close(hi[1] - lo[1], py, 1e-6), "{} {:?}", p.name(), (lo, hi));
+        assert!(close(hi[0] - lo[0], px, 1e-6) && close(hi[1] - lo[1], py, 1e-6), "{} {:?}", l.name(p), (lo, hi));
         assert!(close(lo[2], 0.0, 1e-9) && close(hi[2], BASEPLATE_H, 1e-6));
         // Every hole lies wholly inside the frame's material: the piece loses exactly the holes'
         // volume, so none breaks into a cell opening or out of the top or bottom.
         let holes: usize = pin_positions(&l.grid, p).iter().map(Vec::len).sum();
-        assert!(holes > 0, "{} has seams, so it has pin holes", p.name());
+        assert!(holes > 0, "{} has seams, so it has pin holes", l.name(p));
         total_pins += holes;
-        let full = check(&crate::baseplate::piece_with(&l.grid, p, &d.pins, false)).volume_mm3;
+        let full = check(&crate::baseplate::piece_with(&l.grid, p, &d.pins, false, &l.label(p))).volume_mm3;
         let lost = full - check(m).volume_mm3;
         let expected = holes as f64 * hole_volume(&d.pins);
-        assert!((lost - expected).abs() < 0.01 * expected, "{}: lost {lost:.2} mm³, holes are {expected:.2}", p.name());
+        assert!(
+            (lost - expected).abs() < 0.01 * expected,
+            "{}: lost {lost:.2} mm³, holes are {expected:.2}",
+            l.name(p)
+        );
     }
     assert_eq!(total_pins % 2, 0, "each pin has a hole on both sides of its seam");
     // Neighbours meet at the seam without overlapping.
@@ -117,6 +133,7 @@ fn kits_zip_every_part_with_a_parts_list() {
     let names: Vec<&str> = k.files.iter().map(|f| f.0.as_str()).collect();
     assert_eq!(names[0], "parts-list.txt");
     assert!(names.contains(&"bin-2x1x3.stl") && names.contains(&"bin-1x1x6.stl"));
+    assert!(names.contains(&"baseplate-1-1.stl"), "{names:?}");
     assert_eq!(names.iter().filter(|n| n.starts_with("baseplate-")).count(), k.layout.pieces.len());
     assert!(k.layout.pieces.len() > 1 && names.contains(&"pin-fit-test.stl"));
     let list = k.parts_list();
@@ -143,6 +160,95 @@ fn kits_zip_every_part_with_a_parts_list() {
     );
     assert!(k.parts_list().contains("already have"));
     assert_eq!(k.files.len(), 3);
+}
+
+/// Material area of a horizontal slice through a mesh at `z`, by scanlines 0.5 mm apart.
+fn slice_area(m: &Mesh, z: f64) -> f64 {
+    let mut segs = Vec::new();
+    for t in &m.tri {
+        let p = t.map(|i| m.pos[i]);
+        let mut pts = Vec::new();
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let (za, zb) = (p[a][2] - z, p[b][2] - z);
+            if (za < 0.0) != (zb < 0.0) {
+                let u = za / (za - zb);
+                pts.push([p[a][0] + u * (p[b][0] - p[a][0]), p[a][1] + u * (p[b][1] - p[a][1])]);
+            }
+        }
+        if pts.len() == 2 {
+            segs.push([pts[0], pts[1]]);
+        }
+    }
+    let (lo, hi) = m.bounds();
+    let mut area = 0.0;
+    let mut y = lo[1] + 0.25;
+    while y < hi[1] {
+        let mut xs: Vec<f64> = segs
+            .iter()
+            .filter(|[a, b]| (a[1] < y) != (b[1] < y))
+            .map(|[a, b]| a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]))
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        area += xs.chunks(2).filter(|c| c.len() == 2).map(|c| (c[1] - c[0]) * 0.5).sum::<f64>();
+        y += 0.5;
+    }
+    area
+}
+
+/// Paul's frame, regenerated with KrissGrab's Spacerless generator from his settings and measured
+/// (tests/fixtures/krissgrab-472x363.json): our pieces for the same drawer must be interchangeable
+/// with his. Outlines, labels, heights and pin-hole positions match exactly; volume within 0.5 %
+/// and slice areas within 1 % (corner arcs use fewer segments than his).
+#[test]
+fn pauls_frame_matches_krissgrab() {
+    let fx: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/krissgrab-472x363.json")).unwrap();
+    let d = Drawer {
+        width: 472.0,
+        depth: 363.0,
+        height: 100.0,
+        printer: Printer::BambuLarge,
+        wall_gap: 0.5,
+        pad: [Pad::End, Pad::End],
+        ..Drawer::default()
+    };
+    let l = PlateLayout::new(&d);
+    let theirs = fx["pieces"].as_array().unwrap();
+    assert_eq!(l.pieces.len(), theirs.len());
+    let f = |v: &serde_json::Value| v.as_f64().unwrap();
+    for t in theirs {
+        let label = t["label"].as_str().unwrap();
+        let p = l.pieces.iter().find(|p| l.label(p) == label).unwrap_or_else(|| panic!("no piece {label}"));
+        let rect: Vec<f64> = t["rect"].as_array().unwrap().iter().map(f).collect();
+        for k in 0..4 {
+            assert!(close(p.rect[k], rect[k], 0.01), "{label} outline {:?} vs {rect:?}", p.rect);
+        }
+        let m = piece(&l.grid, p, &d.pins, label);
+        assert_watertight(label, &m);
+        assert!(close(m.size()[2], f(&t["height"]), 0.01));
+        let mut ours: Vec<[f64; 2]> = Vec::new();
+        for (k, along) in pin_positions(&l.grid, p).iter().enumerate() {
+            for &v in along {
+                ours.push(if k % 2 == 0 { [p.rect[k], v] } else { [v, p.rect[k]] });
+            }
+        }
+        let mut want: Vec<[f64; 2]> =
+            t["hole_mouths"].as_array().unwrap().iter().map(|h| [f(&h[0]), f(&h[1])]).collect();
+        let key = |a: &[f64; 2], b: &[f64; 2]| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1]));
+        ours.sort_by(key);
+        want.sort_by(key);
+        assert_eq!(ours.len(), want.len(), "{label} holes {ours:?} vs {want:?}");
+        for (a, b) in ours.iter().zip(&want) {
+            assert!(close(a[0], b[0], 0.01) && close(a[1], b[1], 0.01), "{label} hole {a:?} vs {b:?}");
+        }
+        let v = check(&m).volume_mm3;
+        let tv = f(&t["volume_mm3"]);
+        assert!((v - tv).abs() < 0.005 * tv, "{label} volume {v:.0} vs {tv:.0}");
+        for (z, a) in t["slice_area_mm2"].as_object().unwrap() {
+            let z: f64 = z.parse().unwrap();
+            let ours = slice_area(&m, z);
+            assert!((ours - f(a)).abs() < 0.01 * f(a), "{label} slice at {z}: {ours:.0} vs {}", f(a));
+        }
+    }
 }
 
 #[test]

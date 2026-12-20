@@ -1,7 +1,7 @@
 //! Writes the kit for a plan file (or a sample drawer) as a zip and loose STLs.
 //! `cargo run --release -p gridplanner-geom --example kit -- [plan.json] [out-dir]`
 
-use gridplanner_core::{Drawer, Plan, Printer, from_json};
+use gridplanner_core::{Drawer, Pad, Plan, Printer, from_json};
 
 fn main() {
     let mut args = std::env::args().skip(1).peekable();
@@ -9,10 +9,11 @@ fn main() {
         Some(path) => from_json(&std::fs::read_to_string(&path).expect("read plan")).expect("parse plan"),
         None => {
             let mut p = Plan::new(Drawer {
-                width: 400.0,
-                depth: 300.0,
-                height: 70.0,
-                printer: Printer::A1Mini,
+                width: 472.0,
+                depth: 363.0,
+                height: 100.0,
+                printer: Printer::BambuLarge,
+                pad: [Pad::End, Pad::End],
                 ..Drawer::default()
             });
             p.add(0, 0, 2, 1, 3, 0);

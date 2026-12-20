@@ -1,8 +1,9 @@
 //! Where the grid sits in the drawer, and how the baseplate splits into printable pieces.
 
-use crate::{Drawer, FIT_GAP, PITCH};
+use crate::{Drawer, PITCH, Pad};
 
-/// The grid inside a drawer: whole cells, centred, with the leftover absorbed by padding.
+/// The grid inside a drawer: whole cells, with the leftover absorbed by padding on the sides the
+/// drawer's `pad` picks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GridLayout {
     pub cols: i32,
@@ -15,15 +16,21 @@ pub struct GridLayout {
 
 impl GridLayout {
     pub fn new(d: &Drawer) -> GridLayout {
-        let fit = |len: f64| {
-            let plate = (len - FIT_GAP).max(0.0);
+        let fit = |len: f64, pad: Pad| {
+            let plate = (len - 2.0 * d.wall_gap).max(0.0);
             let cells = (plate / PITCH + 1e-9).floor() as i32;
             let x0 = (len - plate) / 2.0;
-            let g0 = x0 + (plate - cells as f64 * PITCH) / 2.0;
+            let left = plate - cells as f64 * PITCH;
+            let g0 = x0
+                + match pad {
+                    Pad::Even => left / 2.0,
+                    Pad::Start => left,
+                    Pad::End => 0.0,
+                };
             (cells, x0, x0 + plate, g0, g0 + cells as f64 * PITCH)
         };
-        let (cols, px0, px1, gx0, gx1) = fit(d.width);
-        let (rows, py0, py1, gy0, gy1) = fit(d.depth);
+        let (cols, px0, px1, gx0, gx1) = fit(d.width, d.pad[0]);
+        let (rows, py0, py1, gy0, gy1) = fit(d.depth, d.pad[1]);
         GridLayout { cols, rows, plate: [px0, py0, px1, py1], grid: [gx0, gy0, gx1, gy1] }
     }
 
@@ -54,7 +61,7 @@ pub enum Edge {
 pub struct Piece {
     /// Column and row of the piece in the split, from the front-left.
     pub index: [usize; 2],
-    /// Outline in drawer coordinates: [x0, y0, x1, y1] mm, without joint knobs.
+    /// Outline in drawer coordinates: [x0, y0, x1, y1] mm.
     pub rect: [f64; 4],
     /// The cells it holds: columns cols[0]..cols[1], rows rows[0]..rows[1].
     pub cols: [i32; 2],
@@ -68,8 +75,13 @@ impl Piece {
         [self.rect[2] - self.rect[0], self.rect[3] - self.rect[1]]
     }
 
-    pub fn name(&self) -> String {
-        format!("baseplate-{}{}", (b'A' + self.index[1] as u8) as char, self.index[0] + 1)
+    /// KrissGrab's tile label: column from the left / row from the back, both from 1.
+    pub fn label(&self, rows: usize) -> String {
+        format!("{}/{}", self.index[0] + 1, rows - self.index[1])
+    }
+
+    pub fn name(&self, rows: usize) -> String {
+        format!("baseplate-{}", self.label(rows).replace('/', "-"))
     }
 }
 
@@ -116,6 +128,23 @@ impl PlateLayout {
     }
 }
 
+impl PlateLayout {
+    /// Rows of pieces, front to back.
+    pub fn piece_rows(&self) -> usize {
+        self.pieces.iter().map(|p| p.index[1] + 1).max().unwrap_or(0)
+    }
+
+    /// A piece's label, KrissGrab's "column/row" from the back-left.
+    pub fn label(&self, p: &Piece) -> String {
+        p.label(self.piece_rows())
+    }
+
+    /// A piece's file name, without extension.
+    pub fn name(&self, p: &Piece) -> String {
+        p.name(self.piece_rows())
+    }
+}
+
 fn fits_bed(size: [f64; 2], bed: [f64; 2]) -> bool {
     let e = 1e-6;
     (size[0] <= bed[0] + e && size[1] <= bed[1] + e) || (size[0] <= bed[1] + e && size[1] <= bed[0] + e)
@@ -134,10 +163,11 @@ fn bounds(s: &Split, cells: i32) -> Vec<(i32, i32)> {
     edges.windows(2).map(|w| (w[0], w[1])).collect()
 }
 
-/// Splits one axis into as few pieces as fit `cap`, balancing their widths.
+/// Splits one axis the way KrissGrab's tiling does: from the left (or front), each piece takes as
+/// many whole cells as fit `cap`, padding included, and the last takes what is left.
 fn split_axis(cells: i32, p0: f64, p1: f64, g0: f64, cap: f64) -> Split {
-    let n = cells.max(0) as usize;
-    let edge = |i: usize| {
+    let n = cells.max(0);
+    let edge = |i: i32| {
         if i == 0 {
             p0
         } else if i == n {
@@ -146,41 +176,22 @@ fn split_axis(cells: i32, p0: f64, p1: f64, g0: f64, cap: f64) -> Split {
             g0 + i as f64 * PITCH
         }
     };
-    let width = |a: usize, b: usize| edge(b) - edge(a);
-    if n <= 1 {
-        return Split { cuts: vec![], fits: width(0, n) <= cap + 1e-6 };
-    }
-    for k in 1..=n {
-        // best[j][i]: the smallest worst width covering cells 0..i with j pieces, and the last cut.
-        let mut best = vec![vec![(f64::INFINITY, 0usize); n + 1]; k + 1];
-        best[0][0] = (0.0, 0);
-        for j in 1..=k {
-            for i in j..=n {
-                for c in (j - 1)..i {
-                    let prev = best[j - 1][c].0;
-                    if !prev.is_finite() {
-                        continue;
-                    }
-                    let w = prev.max(width(c, i));
-                    if w < best[j][i].0 {
-                        best[j][i] = (w, c);
-                    }
-                }
-            }
+    let mut cuts = Vec::new();
+    let mut fits = true;
+    let mut start = 0;
+    while start < n {
+        let mut end = start + 1;
+        while end < n && edge(end + 1) - edge(start) <= cap + 1e-6 {
+            end += 1;
         }
-        if best[k][n].0 <= cap + 1e-6 || k == n {
-            let mut cuts = Vec::new();
-            let mut i = n;
-            for j in (1..=k).rev() {
-                let c = best[j][i].1;
-                if c > 0 {
-                    cuts.push(c as i32);
-                }
-                i = c;
-            }
-            cuts.reverse();
-            return Split { cuts, fits: best[k][n].0 <= cap + 1e-6 };
+        fits &= edge(end) - edge(start) <= cap + 1e-6;
+        if end < n {
+            cuts.push(end);
         }
+        start = end;
     }
-    unreachable!()
+    if n == 0 {
+        fits = p1 - p0 <= cap + 1e-6;
+    }
+    Split { cuts, fits }
 }
