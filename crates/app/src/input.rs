@@ -339,10 +339,16 @@ enum Wheel {
 /// notched mouse wheel sends line steps with no phases. A free-spinning wheel sends precise
 /// deltas without phases, so it zooms like a wheel. ⌘ (or Ctrl, which Rune turns into a pinch)
 /// makes any scroll zoom.
+///
+/// Browsers send no phases, but they do tell a notched wheel apart: its events come in line
+/// units, or as pixels matching the legacy `wheelDelta` notch steps, which Rune reports as not
+/// precise (or a notch). So on the web every precise scroll is taken as a trackpad and pans, a
+/// free-spinning wheel included; a trackpad pinch arrives as Ctrl-scroll, which Rune turns into a
+/// pinch that zooms.
 fn wheel_kind(s: &mut State, e: &WheelEvent) -> Wheel {
     if !e.precise || e.notch || e.ticks.is_some() {
         s.trackpad = false;
-    } else if e.phase == GesturePhase::Began && !e.momentum {
+    } else if cfg!(target_arch = "wasm32") || (e.phase == GesturePhase::Began && !e.momentum) {
         s.trackpad = true;
     }
     let fingers = e.touch || (e.precise && (s.trackpad || e.momentum));

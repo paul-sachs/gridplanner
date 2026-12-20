@@ -30,3 +30,29 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p gridplanner-render3d -p gridplanner --all-targets -- -D warnings
       - run: cargo clippy -p gridplanner --features hot --all-targets -- -D warnings
+
+  web:
+    name: web build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: web
+      - name: Install wasm-bindgen-cli (the version in Cargo.lock) and binaryen
+        run: |
+          version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
+          cd "$RUNNER_TEMP"
+          curl -sSfL "https://github.com/rustwasm/wasm-bindgen/releases/download/$version/wasm-bindgen-$version-x86_64-unknown-linux-musl.tar.gz" | tar xz
+          echo "$PWD/wasm-bindgen-$version-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+          curl -sSfL "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN}/binaryen-version_${BINARYEN}-x86_64-linux.tar.gz" | tar xz
+          echo "$PWD/binaryen-version_${BINARYEN}/bin" >> "$GITHUB_PATH"
+        env:
+          BINARYEN: "134.a"
+      - run: scripts/web-build.sh --out target/web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gridplanner-web
+          path: target/web
+          if-no-files-found: error

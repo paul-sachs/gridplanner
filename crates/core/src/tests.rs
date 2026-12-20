@@ -1051,3 +1051,87 @@ fn print_settings_round_trip_and_version_1_to_4_plans_get_defaults() {
     let p = from_json(&partial).unwrap();
     assert_eq!((p.print.infill, p.print.walls), (0.4, 2));
 }
+
+/// A busy drawer: shaped, extended and stacked bins with dividers, tabs and scoops.
+fn busy_plan() -> Plan {
+    let mut p = pauls_plan();
+    p.print = Print { material: Material::Petg, infill: 0.2, walls: 3, export: ExportFormat::ThreeMf };
+    for i in 0..10 {
+        let id = p.add(i, 0, 1, 2, 3 + (i as u32 % 3), i as u8);
+        p.edit_inside(id, |inside, span| {
+            inside.label = true;
+            inside.scoop = i % 2 == 0;
+            inside.add(span, Divider { axis: Axis::X, at: 42.0, from: 0.0, to: span[0] }).unwrap();
+        });
+    }
+    p.add_shaped(0, 3, 3, 2, &U, 3, 1);
+    p.add_shaped(4, 3, 2, 2, &L, 4, 2);
+    let r = p.add(9, 3, 2, 1, 3, 3);
+    p.place(r, 10, 3);
+    p.add(0, 3, 2, 1, 2, 4);
+    p
+}
+
+/// A link to the plan file `json` as some build wrote it, encoded the way links are.
+fn raw_link(version: u32, json: &str) -> String {
+    use base64::Engine as _;
+    let packed = miniz_oxide::deflate::compress_to_vec(json.as_bytes(), 6);
+    format!(
+        "https://example.org/gp/#plan={version}.{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(packed)
+    )
+}
+
+#[test]
+fn share_links_round_trip_the_whole_plan() {
+    let p = busy_plan();
+    let url = share_link("https://paul-sachs.github.io/gridplanner/?x=1#old", &p);
+    assert!(url.starts_with(&format!("https://paul-sachs.github.io/gridplanner/?x=1#plan={LINK_VERSION}.")), "{url}");
+    assert!(url.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:/?=#&".contains(&b)), "URL-safe: {url}");
+    assert!(is_link(&url));
+    assert_eq!(from_link(&url).unwrap(), p);
+    // A link about as long as a tweet for a busy drawer, well under the warning length.
+    assert!(url.len() < 2000 && url.len() < LONG_LINK, "{} chars", url.len());
+
+    // The bare fragment, with or without '#', a link wrapped over lines by a chat app, and
+    // other fragment keys around it all open too.
+    let frag = url.split_once('#').unwrap().1;
+    assert_eq!(from_link(frag).unwrap(), p);
+    assert_eq!(from_link(&format!("#{frag}")).unwrap(), p);
+    let (a, b) = url.split_at(url.len() / 2);
+    assert_eq!(from_link(&format!("  {a}\n  {b}\n")).unwrap(), p);
+    assert_eq!(from_link(&format!("https://x.org/#view=top&{frag}&zoom=2")).unwrap(), p);
+}
+
+#[test]
+fn old_plans_in_share_links_migrate_and_bad_links_are_errors() {
+    // A link made when plans were format 1 opens through the normal migration.
+    let v1 = r#"{"format":"gridplanner","version":1,"plan":{"drawer":{"width":220,"depth":178,"height":70,
+        "clearance":2,"printer":{"kind":"a1_mini"},"units":"mm"},"bins":[{"id":1,"x":0,"y":0,"w":2,"d":1,"h":3,"z":0,"color":1}],"next_id":2}}"#;
+    let old = from_link(&raw_link(1, v1)).expect("format 1 plans in links load");
+    assert_eq!((old.bins.len(), old.print), (1, Print::default()));
+    assert!(old.bins[0].inside.is_plain() && old.bins[0].off.is_empty());
+
+    // Newer links and newer plans say to update.
+    let url = share_link("https://x.org/", &plan());
+    let newer = url.replace(&format!("plan={LINK_VERSION}."), &format!("plan={}.", LINK_VERSION + 1));
+    assert!(matches!(from_link(&newer), Err(ShareError::NewerLink(v)) if v == LINK_VERSION + 1));
+    let next = PLAN_VERSION + 1;
+    let newer_plan = to_json(&plan()).replace(&format!("\"version\": {PLAN_VERSION}"), &format!("\"version\": {next}"));
+    assert!(
+        matches!(from_link(&raw_link(1, &newer_plan)), Err(ShareError::Plan(FileError::NewerVersion(v))) if v == next)
+    );
+
+    // Cut short, damaged, not a link, or not a plan.
+    let short = &url[..url.len() - 12];
+    assert!(matches!(from_link(short), Err(ShareError::Damaged)), "{:?}", from_link(short));
+    assert!(matches!(from_link(&url.replace("plan=1.", "plan=1.!!")), Err(ShareError::Damaged)));
+    assert!(matches!(from_link("https://x.org/#plan=one.abc"), Err(ShareError::Damaged)));
+    assert!(matches!(from_link("https://paul-sachs.github.io/gridplanner/"), Err(ShareError::NotALink)));
+    assert!(matches!(from_link("hello"), Err(ShareError::NotALink)));
+    assert!(!is_link("https://x.org/#view=top"));
+    assert!(matches!(from_link(&raw_link(1, r#"{"format":"other"}"#)), Err(ShareError::Plan(FileError::NotAPlan))));
+    // A link that inflates past the cap is refused rather than filling memory.
+    let bomb = format!(r#"{{"format":"gridplanner","pad":"{}"}}"#, " ".repeat(5 << 20));
+    assert!(matches!(from_link(&raw_link(1, &bomb)), Err(ShareError::Damaged)));
+}

@@ -1,22 +1,43 @@
 //! Autosave and restore of the open plan and camera.
 //!
 //! The session lives in the platform app-data dir (`GRIDPLANNER_SESSION` overrides the path). A
-//! worker thread writes it, debounced, so drags and orbits cost one write once they settle.
+//! worker thread writes it, debounced, so drags and orbits cost one write once they settle. The
+//! web build keeps it in the browser's localStorage instead (`web.rs`).
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::cell::Cell;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread;
 use std::time::Duration;
 
-use gridplanner_core::{Plan, Session, View, session_from_json, session_to_json};
+use gridplanner_core::{Plan, Session, View};
+#[cfg(not(target_arch = "wasm32"))]
+use gridplanner_core::{session_from_json, session_to_json};
 use gridplanner_render3d::{Camera, Vec3};
 
 use crate::State;
+#[cfg(target_arch = "wasm32")]
+pub use crate::web::Autosave;
 
-const DEBOUNCE: Duration = Duration::from_millis(600);
+pub(crate) const DEBOUNCE: Duration = Duration::from_millis(600);
+
+/// Changes whenever the plan or the camera does.
+pub(crate) fn change_key(s: &State) -> u64 {
+    let mut h = DefaultHasher::new();
+    s.epoch.hash(&mut h);
+    for v in [s.cam.yaw, s.cam.pitch, s.cam.dist, s.cam.target.x, s.cam.target.y, s.cam.target.z] {
+        v.to_bits().hash(&mut h);
+    }
+    h.finish()
+}
 
 /// Where the session file lives, or `None` where there's no file system to keep it in.
 pub fn path() -> Option<PathBuf> {
@@ -39,6 +60,7 @@ pub fn path() -> Option<PathBuf> {
 
 /// The saved session at `path`. A file that can't be read as a session is moved aside to
 /// `*.unreadable` (so a newer app's file isn't overwritten) and the app starts from its demo.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load(path: &Path) -> Option<Session> {
     let text = fs::read_to_string(path).ok()?;
     match session_from_json(&text) {
@@ -69,7 +91,7 @@ pub fn restore(s: &mut State, session: Session) {
     s.estimate = estimate;
 }
 
-fn state_for(plan: Plan, view: Option<View>) -> State {
+pub(crate) fn state_for(plan: Plan, view: Option<View>) -> State {
     let mut s = State::new(plan);
     if let Some(v) = view {
         // The saved target carries the pan; a hand-edited or stale one is pulled back near the
@@ -81,6 +103,7 @@ fn state_for(plan: Plan, view: Option<View>) -> State {
 
 /// The first state of a windowed run: the saved session if there is one, else the demo, either
 /// way autosaving to `path`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn initial(path: PathBuf) -> State {
     let mut s = match load(&path) {
         Some(session) => state_for(session.plan, session.view),
@@ -90,17 +113,20 @@ pub fn initial(path: PathBuf) -> State {
     s
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum Msg {
     Save(String),
     Flush(SyncSender<()>),
 }
 
 /// Hands sessions to the writer thread whenever the plan or camera changes.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Autosave {
     tx: Sender<Msg>,
     seen: Cell<u64>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Autosave {
     pub fn spawn(path: PathBuf) -> Autosave {
         let (tx, rx) = mpsc::channel();
@@ -113,12 +139,7 @@ impl Autosave {
 
     /// Queues a save if the plan or camera changed since the last call.
     pub fn notice(&self, s: &State) {
-        let mut h = DefaultHasher::new();
-        s.epoch.hash(&mut h);
-        for v in [s.cam.yaw, s.cam.pitch, s.cam.dist, s.cam.target.x, s.cam.target.y, s.cam.target.z] {
-            v.to_bits().hash(&mut h);
-        }
-        let key = h.finish();
+        let key = change_key(s);
         if key != self.seen.replace(key) {
             self.tx.send(Msg::Save(session_to_json(&session(s)))).ok();
         }
@@ -134,6 +155,7 @@ impl Autosave {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn writer(path: &Path, rx: &mpsc::Receiver<Msg>) {
     let mut written = fs::read_to_string(path).unwrap_or_default();
     let mut pending: Option<String> = None;
@@ -161,6 +183,7 @@ fn writer(path: &Path, rx: &mpsc::Receiver<Msg>) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn write(path: &Path, written: &mut String, json: Option<String>) {
     let Some(json) = json.filter(|j| j != written) else { return };
     let tmp = path.with_extension("json.tmp");

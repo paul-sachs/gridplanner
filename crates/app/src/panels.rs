@@ -1,10 +1,13 @@
 //! The toolbar, the drawer-setup and palette panel, and the inspector panel.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::{Read, Write};
 
+#[cfg(not(target_arch = "wasm32"))]
+use gridplanner_core::from_json;
 use gridplanner_core::{
     Bin, DividerGrid, ExportFormat, Issue, Material, PITCH, Pad, Plan, PlateLayout, Print, Printer, UNIT, Units,
-    from_json, to_json,
+    to_json,
 };
 use gridplanner_geom::{PartKind, Plate, PrintSummary, filament_weight, fmt_minutes, footprint};
 use gridplanner_render3d::Preset;
@@ -152,7 +155,30 @@ pub fn toolbar(s: &State, inset: f32) -> El {
         .child(button(t, "redo", "Redo", ed.can_redo()).help("Redo (⇧⌘Z)").on_press(|s: &mut State| s.redo()))
         .child(el().w(12.0))
         .child(views)
-        .child(text(status).key("status").font(type_::LABEL).color(t.text_secondary).grow(1.0).ml(12.0))
+        .child(match &s.link {
+            Some(field) => link_field(t, field),
+            None => text(status)
+                .key("status")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .max_lines(2)
+                .w(0.0)
+                .grow(1.0)
+                .ml(12.0),
+        })
+        .child(
+            button(t, "share", "Copy link", true)
+                .help("Copy a link that opens this plan in the web version of GridPlanner")
+                .on_press(|s: &mut State, tx: &mut Tx| s.copy_share_link(tx)),
+        )
+        .child(
+            button(t, "open-link", "Open link…", true)
+                .fill(if s.link.is_some() { t.control_off } else { t.card })
+                .help("Paste a GridPlanner share link to open its plan")
+                .on_press(|s: &mut State| {
+                    s.link = if s.link.is_some() { None } else { Some(TextEdit::new(String::new())) };
+                }),
+        )
         .child(button(t, "open", "Open…", true).on_press(open_plan))
         .child(button(t, "save", "Save…", true).on_press(save_plan))
         .child(
@@ -161,6 +187,37 @@ pub fn toolbar(s: &State, inset: f32) -> El {
                 .help(export_help(s.plan().print.export))
                 .on_press(export_kit),
         )
+}
+
+/// Where a share link is pasted, with Open and Cancel.
+fn link_field(t: Theme, field: &TextEdit) -> El {
+    let input = text_input(field, type_::BODY)
+        .key("link-input")
+        .label("Share link")
+        .placeholder("Paste a GridPlanner share link", t.text_secondary)
+        .color(t.text)
+        .single_line()
+        .w(0.0)
+        .grow(1.0)
+        .h(28.0)
+        .align_y(rune::Align::Center)
+        .px(8.0)
+        .radius(radius::SM)
+        .fill(t.bg)
+        .border(1.0, t.card_border)
+        .focus_border(tok::accent(0, true))
+        .on_edit(|s: &mut State| s.link.get_or_insert_with(|| TextEdit::new(String::new())))
+        .on_submit(|s: &mut State, _: &mut Tx| s.open_link_field());
+    row()
+        .key("link-row")
+        .w(0.0)
+        .grow(1.0)
+        .ml(12.0)
+        .gap(6.0)
+        .center_y()
+        .child(input)
+        .child(button(t, "link-open", "Open", true).on_press(|s: &mut State| s.open_link_field()))
+        .child(button(t, "link-cancel", "Cancel", true).on_press(|s: &mut State| s.link = None))
 }
 
 pub fn left(s: &State, viewport: Option<[f32; 4]>) -> El {
@@ -677,6 +734,7 @@ fn options(title: &str, name: &str, kind: &str, ext: &str) -> FileDialogOptions 
     o
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn write_all(r: FileHandleResult, bytes: impl FnOnce() -> Vec<u8>) -> Result<Option<String>, String> {
     let Some(h) = r.map_err(|e| format!("{e:?}"))? else { return Ok(None) };
     let mut w = h.writer().map_err(|e| e.to_string())?;
@@ -694,34 +752,52 @@ fn export_help(f: ExportFormat) -> &'static str {
     }
 }
 
+/// The file an export writes, and what it holds in words.
+fn kit_file(plan: &Plan, format: ExportFormat) -> (Vec<u8>, String) {
+    let kit = gridplanner_geom::kit(plan);
+    let stls = kit.files.len() - 1;
+    let plates = kit.summary.plates.len();
+    let on = format!("{plates} plate{}", if plates == 1 { "" } else { "s" });
+    match format {
+        ExportFormat::Stl => (kit.zip(), format!("{stls} STLs + parts list")),
+        ExportFormat::ThreeMf => (kit.three_mf(), format!("a 3MF project on {on}")),
+        ExportFormat::Both => (kit.zip_with_project(), format!("{stls} STLs, parts list and a 3MF project on {on}")),
+    }
+}
+
+/// The export's file name and type: a zip, or the 3MF project alone.
+fn kit_name(format: ExportFormat) -> (&'static str, &'static str, &'static str) {
+    match format {
+        ExportFormat::ThreeMf => (gridplanner_geom::PROJECT_NAME, "3MF project", "3mf"),
+        _ => ("gridplanner-kit.zip", "Zip archive", "zip"),
+    }
+}
+
+/// On the web the kit downloads.
+#[cfg(target_arch = "wasm32")]
+pub fn export_kit(s: &mut State, _: &mut Tx) {
+    let format = s.plan().print.export;
+    let (name, _, ext) = kit_name(format);
+    let (bytes, what) = kit_file(s.plan(), format);
+    let mime = if ext == "3mf" { "model/3mf" } else { "application/zip" };
+    s.status = Some(match crate::web::download(name, mime, &bytes) {
+        Ok(()) => format!("Downloaded {what} as {name}"),
+        Err(e) => format!("Export failed: {e}"),
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn export_kit(s: &mut State, tx: &mut Tx) {
     let format = s.plan().print.export;
-    let dialog = match format {
-        ExportFormat::ThreeMf => options("Export print project", gridplanner_geom::PROJECT_NAME, "3MF project", "3mf"),
-        _ => options("Export printable kit", "gridplanner-kit.zip", "Zip archive", "zip"),
-    };
-    tx.pick_save_file(dialog, move |s: &mut State, r: FileHandleResult, _: &mut Tx| {
+    let (name, kind, ext) = kit_name(format);
+    let title = if format == ExportFormat::ThreeMf { "Export print project" } else { "Export printable kit" };
+    tx.pick_save_file(options(title, name, kind, ext), move |s: &mut State, r: FileHandleResult, _: &mut Tx| {
         let plan = s.plan().clone();
         let mut what = String::new();
         let result = write_all(r, || {
-            let kit = gridplanner_geom::kit(&plan);
-            let stls = kit.files.len() - 1;
-            let plates = kit.summary.plates.len();
-            let on = format!("{plates} plate{}", if plates == 1 { "" } else { "s" });
-            match format {
-                ExportFormat::Stl => {
-                    what = format!("{stls} STLs + parts list");
-                    kit.zip()
-                }
-                ExportFormat::ThreeMf => {
-                    what = format!("a 3MF project on {on}");
-                    kit.three_mf()
-                }
-                ExportFormat::Both => {
-                    what = format!("{stls} STLs, parts list and a 3MF project on {on}");
-                    kit.zip_with_project()
-                }
-            }
+            let (bytes, w) = kit_file(&plan, format);
+            what = w;
+            bytes
         });
         s.status = match result {
             Ok(Some(name)) => Some(format!("Exported {what} to {name}")),
@@ -891,6 +967,25 @@ fn plate_row(t: Theme, sum: &PrintSummary, i: usize, plate: &Plate) -> El {
     row().key(format!("plate-{i}")).w_full().gap(10.0).child(thumb).child(info)
 }
 
+/// On the web the plan file downloads.
+#[cfg(target_arch = "wasm32")]
+pub fn save_plan(s: &mut State, _: &mut Tx) {
+    let name = "drawer.gridplan.json";
+    s.status = Some(match crate::web::download(name, "application/json", to_json(s.plan()).as_bytes()) {
+        Ok(()) => format!("Downloaded {name}"),
+        Err(e) => format!("Save failed: {e}"),
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn open_plan(_: &mut State, tx: &mut Tx) {
+    tx.pick_file(
+        options("Open plan", "", "GridPlanner plan", "json"),
+        |_: &mut State, r: FileHandleResult, _: &mut Tx| crate::web::open_picked(r),
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_plan(_: &mut State, tx: &mut Tx) {
     tx.pick_save_file(
         options("Save plan", "drawer.gridplan.json", "GridPlanner plan", "json"),
@@ -905,6 +1000,7 @@ pub fn save_plan(_: &mut State, tx: &mut Tx) {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn open_plan(_: &mut State, tx: &mut Tx) {
     tx.pick_file(
         options("Open plan", "", "GridPlanner plan", "json"),

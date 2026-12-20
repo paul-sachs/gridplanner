@@ -16,6 +16,9 @@ gridplanner-render3d = { path = "../render3d" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "CssStyleDeclaration", "Document", "Element", "HtmlAnchorElement", "HtmlElement", "Storage", "Url", "Window", "console"] }
 
 [features]
 default = ["full"]
@@ -23,6 +26,9 @@ full = ["rune/default"]
 # A small native macOS build (about 7 MB); add `tooling` for headless snapshots in release.
 lean = ["rune/direct-metal", "rune/full-runtime", "rune/text-system-core", "rune/metal-wgsl-compiler", "rune/wgsl-compiler", "rune/uber-shaders", "rune/text-edit", "rune/text-selection"]
 tooling = ["rune/tooling"]
+# The web build (scripts/web-build.sh): WebGPU, text fields and the bundled Inter font, without
+# Rune's media, PDF, spellcheck and devtools.
+web = ["rune/full-runtime", "rune/wgsl-compiler", "rune/uber-shaders", "rune/web-browser", "rune/embedded-sans", "rune/text-edit", "rune/text-selection"]
 # Pointer and key overlays for recorded demos (`--video demo.mp4 --pointer`).
 keys-overlay = ["rune/keys-overlay"]
 # Live function-body hot patching under `rune dev` (dev builds only; see README).
