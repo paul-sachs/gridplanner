@@ -373,7 +373,24 @@
    "name": "Escape"
   },
   {
+   "t": 18.9,
+   "hold": "alt+shift"
+  },
+  {
    "t": 19.0,
+   "type": "drag",
+   "x": 760,
+   "y": 410,
+   "dx": 70,
+   "dy": 0,
+   "dur": 0.6
+  },
+  {
+   "t": 19.8,
+   "hold": ""
+  },
+  {
+   "t": 20.6,
    "type": "mark",
    "name": "end"
   }

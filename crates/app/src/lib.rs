@@ -390,11 +390,12 @@ impl State {
         self.fly_quick = true;
     }
 
-    /// `cam` with its target kept near the drawer, so panning can't lose it, and its distance in
+    /// `cam` with its target kept within 30 mm of the drawer's box, so the point the view centres
+    /// on is always in or right beside the drawer and panning can't lose it; and its distance in
     /// range.
     pub fn clamped(&self, mut cam: Camera) -> Camera {
         let d = drawer_size(&self.ed.plan.drawer);
-        let m = 40.0 + 0.25 * d.x.max(d.z);
+        let m = 30.0;
         cam.target = cam.target.clamp(Vec3::new(-m, -20.0, -(d.z + m)), Vec3::new(d.x + m, d.y + m, m));
         cam.dist = cam.dist.clamp(MIN_DIST, MAX_DIST);
         cam
