@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Printer {
+    /// FlashForge Creator 5 Pro: 256 × 256 mm with no excluded areas (FlashForge's user guide, and
+    /// the printable_area of its OrcaSlicer and Flash Studio machine profiles).
+    #[serde(rename = "flashforge_creator_5_pro")]
+    FlashForgeCreator5Pro,
     /// Bambu Lab A1 mini, 180 × 180 mm.
     A1Mini,
     /// Bambu Lab A1, P1P/P1S, X1: 256 × 256 mm.
@@ -17,10 +21,12 @@ pub enum Printer {
 }
 
 impl Printer {
-    pub const PRESETS: [Printer; 3] = [Printer::A1Mini, Printer::BambuLarge, Printer::PrusaMk4];
+    pub const PRESETS: [Printer; 4] =
+        [Printer::FlashForgeCreator5Pro, Printer::A1Mini, Printer::BambuLarge, Printer::PrusaMk4];
 
     pub fn name(&self) -> &'static str {
         match self {
+            Printer::FlashForgeCreator5Pro => "FlashForge Creator 5 Pro",
             Printer::A1Mini => "Bambu A1 mini",
             Printer::BambuLarge => "Bambu A1 / P1 / X1",
             Printer::PrusaMk4 => "Prusa MK4",
@@ -31,6 +37,7 @@ impl Printer {
     /// Bed size in mm.
     pub fn bed(&self) -> [f64; 2] {
         match *self {
+            Printer::FlashForgeCreator5Pro => [256.0, 256.0],
             Printer::A1Mini => [180.0, 180.0],
             Printer::BambuLarge => [256.0, 256.0],
             Printer::PrusaMk4 => [250.0, 210.0],
@@ -144,7 +151,7 @@ impl Default for Drawer {
             depth: 220.0,
             height: 70.0,
             clearance: 2.0,
-            printer: Printer::BambuLarge,
+            printer: Printer::FlashForgeCreator5Pro,
             units: Units::Mm,
             have_baseplate: false,
             pins: Pins::default(),

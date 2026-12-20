@@ -821,6 +821,35 @@ fn every_part_is_packed_once_on_the_bed_with_gaps_and_clear_of_the_exclusion_zon
     assert_eq!(s.pins, 15);
 }
 
+/// On the Creator 5 Pro (no excluded area) every part, the 252 × 252 piece included, packs clear
+/// of the bed edge with nothing flagged, and plates get a time.
+#[test]
+fn creator_5_pro_takes_the_full_krissgrab_pieces_with_nothing_flagged() {
+    let printer = Printer::FlashForgeCreator5Pro;
+    assert_eq!(crate::plates::exclusion(&printer), None);
+    let k = kit(&sample_kit_plan(printer));
+    let s = &k.summary;
+    let bed = printer.bed();
+    let pieces: Vec<[f64; 3]> =
+        s.parts.iter().zip(&s.stats).filter(|(p, _)| p.kind == PartKind::Baseplate).map(|(_, st)| st.size).collect();
+    assert!(pieces.iter().any(|p| close(p[0], 252.0, 1e-6) && close(p[1], 252.0, 1e-6)), "{pieces:?}");
+    for plate in &s.plates {
+        assert!(!plate.oversize && !plate.in_exclusion, "{} flagged", plate.name);
+        assert!(plate.minutes.is_some_and(|m| m > 0.0), "{} has no time", plate.name);
+        for i in &plate.items {
+            let b = footprint(i, &s.stats[i.part]);
+            let e = PLATE_EDGE - 1e-6;
+            assert!(
+                b[0] >= e && b[1] >= e && b[2] <= bed[0] - e && b[3] <= bed[1] - e,
+                "{} off the bed: {b:?}",
+                plate.name
+            );
+        }
+    }
+    assert_eq!(s.part_count(), 4 + 1 + 6);
+    assert!(k.parts_list().contains("FlashForge Creator 5 Pro (256 × 256 mm bed)"));
+}
+
 #[test]
 fn packing_uses_fewest_plates_and_turns_parts_to_fit() {
     let plan_of = |n: i32, printer: Printer| {

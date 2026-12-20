@@ -628,6 +628,7 @@ pub fn plate_minutes(items: &[Placement], stats: &[PartStats], print: &Print, pr
         Printer::A1Mini => (700.0, 0.94),
         Printer::BambuLarge => (400.0, 0.95),
         Printer::PrusaMk4 => (1975.0, 1.24),
+        Printer::FlashForgeCreator5Pro => (0.0, 0.93),
         Printer::Custom { .. } => return None,
     };
     if items.is_empty() {
@@ -652,7 +653,9 @@ pub fn plate_minutes(items: &[Placement], stats: &[PartStats], print: &Print, pr
 // plates and single parts (15% and 40% infill, 2 and 4 walls): RMS error 6%, worst 13%. Each
 // preset printer then gets its own start-up time and speed scale, fitted the same way: A1 mini
 // (51 plates, RMS 5%), X1 Carbon (15 plates, about 5% faster than the A1, so the A1/P1/X1 preset
-// sits between them, within about 10% of each), Prusa MK4 (30 plates, RMS 4%).
+// sits between them, within about 10% of each), Prusa MK4 (30 plates, RMS 4%), FlashForge
+// Creator 5 Pro (36 plates against FlashForge's "0.20mm Standard @FF C5" profile, RMS 9%, worst
+// 30% on a short plate at 40% infill; Orca counts no start-up time for its start G-code).
 /// Per mm of skin and of sparse infill line, s.
 const SKIN_S_PER_MM: f64 = 0.0126;
 const SPARSE_S_PER_MM: f64 = 0.0143;

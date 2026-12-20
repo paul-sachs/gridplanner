@@ -734,7 +734,7 @@ pub fn sample_plan() -> Plan {
         depth: 363.0,
         height: 100.0,
         clearance: 2.0,
-        printer: Printer::BambuLarge,
+        printer: Printer::FlashForgeCreator5Pro,
         units: Units::Mm,
         pad: [Pad::End, Pad::End],
         ..Drawer::default()
