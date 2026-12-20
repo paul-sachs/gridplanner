@@ -2,7 +2,7 @@
 
 Plan a whole [Gridfinity](https://gridfinity.xyz) drawer in 3D: enter the drawer's inner size and your printer, drag bins in, stack them with mixed heights, and export a printable kit — a baseplate split for your bed plus every bin.
 
-Status: early development (slice 2: dividers, label tabs and scoops).
+Status: early development (slice 4: 3MF plates, print totals, share links and the web build).
 
 ## What works
 
@@ -18,8 +18,10 @@ Status: early development (slice 2: dividers, label tabs and scoops).
   - The view's centre stays within 30 mm of the drawer, and the pan is saved with the camera.
   - Rune doesn't name the scrolling device, so a scroll counts as a trackpad when it is
     point-precise and starts with a gesture phase (or coasts as momentum). A free-spinning wheel
-    sends precise deltas with no phase and zooms like a wheel. On the web, browsers send no
-    phases, so two-finger scrolling zooms there; ⇧-drag and the keys still pan.
+    sends precise deltas with no phase and zooms like a wheel. Browsers send no phases, so the
+    web build goes by the event's units instead: a pixel-precise scroll (a trackpad) pans, and a
+    notched wheel (line steps, or pixels in the legacy 120-per-notch steps) zooms; a trackpad
+    pinch arrives as Ctrl-scroll and zooms. A free-spinning precise wheel pans there.
 - Drag bins in from the palette (or click to add), drag to move with grid snapping; bins fall onto
   whatever is under them, mixed heights included. Select a bin to change its size or delete it.
 - Shaped bins (KrissGrab's "Crazy Grid"): the palette has an L and a U, and in the bin editor
@@ -43,6 +45,15 @@ Status: early development (slice 2: dividers, label tabs and scoops).
   toolbar. Done or Esc flies back to the drawer. Walls keep 5 mm from the outer walls and 4 mm
   from parallel walls they overlap. Dividers and the tab stop 1 mm below the stacking lip, so bins
   still stack; bins under 2u are built plain.
+- Share links: **Copy link** puts a link on the clipboard that opens the whole plan in the web
+  build, with no server: the plan file's compact JSON, deflated and base64url-encoded, in the
+  URL's fragment (`#plan=1.…`, where `1` is the link format; the plan inside keeps its own format
+  version, so links from older builds open through the same migration as old files). A busy
+  drawer makes a link of about 1–2 thousand characters; past 8,000 the app warns that chat apps
+  may cut it and suggests sending the plan file. Opening a link (in the web build, or with
+  **Open link…** and a pasted link on the desktop) replaces the plan as one undoable step, so Undo
+  brings back the plan you had. The web build then drops the fragment from the address bar, and
+  your edits autosave as usual.
 - Undo / redo (⌘Z / ⇧⌘Z), save and open plans (versioned JSON; format 2 adds bin insides, 3 extensions
   into partial cells, 4 shaped bins, 5 print settings; older plans still open).
 - Export kit: pick **STL zip**, **3MF project** or **Both** in the Kit panel.
@@ -107,7 +118,7 @@ height.
 - `crates/core` — drawer + plan model, grid placement, gravity stacking, support/height validation, undo/redo. No UI.
 - `crates/geom` — Gridfinity part generators (baseplate, bins), STL and 3MF export, plate packing and print estimates.
 - `crates/render3d` — the 3D scene hosted inside the [Rune](https://github.com/anomalyco/rune) UI.
-- `crates/app` — the Rune desktop (and later web) app.
+- `crates/app` — the Rune app, desktop and web (`web.rs` holds the browser side).
 
 ## Build
 
@@ -123,6 +134,36 @@ cargo build --profile release-lean -p gridplanner --no-default-features --featur
 Headless (debug builds include Rune's tooling): `target/debug/gridplanner --snap out.png --scene issues`,
 `--tree tree.json`, or `--script crates/app/scripts/demo.json --video demo.mp4` (add
 `--features keys-overlay` and `--pointer` to show the pointer).
+
+## Web build
+
+The same app runs in the browser over WebGPU (current Chrome and Edge; Safari 26+; Firefox where
+WebGPU is on). Browsers without WebGPU get a "needs WebGPU" page instead of a blank 3D view.
+
+```sh
+scripts/web-build.sh                      # → target/web (about 5 MB of wasm gzipped)
+python3 -m http.server -d target/web      # then open http://localhost:8000
+```
+
+It needs the `wasm32-unknown-unknown` target (`rust-toolchain.toml` adds it), `wasm-bindgen-cli`
+at the version in `Cargo.lock` (`cargo install wasm-bindgen-cli --version <it> --locked`; the
+script checks), Python 3.11+ as `python3`, and optionally binaryen's `wasm-opt` on `PATH`. The script
+runs Rune's own `web-build.sh` (from the Rune checkout Cargo fetched, so it always matches the pinned
+rev) with the app's lean `web` feature set and Rune's `--size` preset, then puts our page
+([`crates/app/web/index.html`](crates/app/web/index.html)) over Rune's. Pass `--dev` for a fast
+debug build. CI builds it on every push and uploads it as the `gridplanner-web` artifact.
+
+On the web:
+
+- The autosave lives in the browser's localStorage (`gridplanner.session`); an unreadable one is
+  kept aside as `gridplanner.session.unreadable`.
+- Save… downloads `drawer.gridplan.json`; Export kit… downloads the zip or the 3MF; Open… is the
+  browser's file picker.
+- A share link opens its plan on load, and when a new link is pasted into the address bar of an
+  open tab.
+
+`.github/workflows/pages.yml` publishes the build to GitHub Pages. It only runs by hand ("Run
+workflow" on the Actions tab) and needs Settings → Pages → Source set to "GitHub Actions".
 
 ## Development
 

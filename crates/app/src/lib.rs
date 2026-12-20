@@ -5,10 +5,12 @@ pub(crate) mod input;
 mod panels;
 pub mod persist;
 mod view3d;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 use gridplanner_core::{
-    Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, Footprint, LIP, PITCH, Pad, Plan, Print, Printer,
-    UNIT, Units, session_from_json, session_to_json,
+    Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, Footprint, LIP, LONG_LINK, PITCH, Pad, Plan, Print,
+    Printer, UNIT, Units, from_link, session_from_json, session_to_json, share_link,
 };
 use gridplanner_render3d::{Camera, MAX_PITCH, Preset, Vec3, ray_plane_y};
 use rune::tok;
@@ -274,6 +276,8 @@ pub struct State {
     pub autosave: Option<persist::Autosave>,
     /// The kit's plates and print totals, worked out in the background.
     pub estimate: estimate::Estimate,
+    /// The "Open link" field, while it shows: a share link being pasted in.
+    pub link: Option<TextEdit>,
 }
 
 impl Default for State {
@@ -305,6 +309,7 @@ impl State {
             epoch: 0,
             autosave: None,
             estimate: Default::default(),
+            link: None,
         };
         s.next_color = s.ed.plan.bins.len() as u8;
         s
@@ -353,6 +358,46 @@ impl State {
         *self = State::new(plan);
         self.autosave = autosave;
         self.estimate = estimate;
+    }
+
+    /// Opens a plan from a share link as one undoable step, so undo brings back the plan that was
+    /// open before.
+    pub fn open_shared(&mut self, plan: Plan) {
+        if self.ed.in_gesture() {
+            self.ed.cancel();
+        }
+        self.gesture = Gesture::Idle;
+        self.held = None;
+        self.hover = None;
+        self.editing = None;
+        self.cam_before = None;
+        self.selected = None;
+        self.ed.edit(|p| *p = plan);
+        self.next_color = self.ed.plan.bins.len() as u8;
+        self.sync_fields();
+        self.camera(Preset::Iso);
+        self.status = Some("Opened a shared plan; Undo brings back the one you had".into());
+    }
+
+    /// Copies a link that opens this plan in the web build, warning when it is long enough that
+    /// chat apps may cut it.
+    pub fn copy_share_link(&mut self, tx: &mut Tx) {
+        let url = share_link(&share_base(), self.plan());
+        self.status = Some(copied_status(url.len()));
+        tx.copy(url);
+    }
+
+    /// Opens the share link typed or pasted into the "Open link" field.
+    pub fn open_link_field(&mut self) {
+        let Some(text) = self.link.as_ref().map(|t| t.text.clone()) else { return };
+        match from_link(&text) {
+            Ok(plan) => {
+                self.link = None;
+                self.open_shared(plan);
+            }
+            Err(e) => self.status = Some(format!("Couldn't open the link: {e}")),
+        }
+        self.bump();
     }
 
     /// Changes the print settings (material, infill, walls, export choice) as one undo step.
@@ -626,6 +671,25 @@ pub fn grid_lines(grid: DividerGrid, span: f64) -> Vec<f64> {
     let step = if grid == DividerGrid::Mm { PITCH / 8.0 } else { grid.step() };
     let n = (span / step).round() as i32;
     (1..n).map(|i| i as f64 * step).collect()
+}
+
+/// What the status line says after copying a share link `n` characters long.
+fn copied_status(n: usize) -> String {
+    if n > LONG_LINK {
+        format!(
+            "Copied a long share link ({n} characters): some apps cut links that long, so Save… a plan file to share it"
+        )
+    } else {
+        format!("Copied a share link ({n} characters)")
+    }
+}
+
+/// The page share links open in: the published web build, or on the web this page.
+pub fn share_base() -> String {
+    #[cfg(target_arch = "wasm32")]
+    return web::base_url();
+    #[cfg(not(target_arch = "wasm32"))]
+    gridplanner_core::WEB_URL.to_string()
 }
 
 /// The drawer's inside as a world-space box size (x, height, depth).
@@ -929,6 +993,16 @@ fn scene_editor_paint(s: &mut State) {
     }
 }
 
+fn scene_open_link(s: &mut State) {
+    let link = share_link(gridplanner_core::WEB_URL, &shaped_plan());
+    s.link = Some(TextEdit::new(link));
+    s.status = None;
+}
+
+fn scene_long_link(s: &mut State) {
+    s.status = Some(copied_status(LONG_LINK + 1234));
+}
+
 fn scene_inches(s: &mut State) {
     s.set_drawer(|d| d.units = Units::Inch);
 }
@@ -1039,6 +1113,8 @@ pub fn start() {
             ("editor-paint", scene_editor_paint),
             ("kit-mini", scene_kit_mini),
             ("kit-custom", scene_kit_custom),
+            ("open-link", scene_open_link),
+            ("long-link", scene_long_link),
         ],
         setup: Some(|s: &mut State, waker| s.estimate.set_waker(waker)),
         poll: Some(|s: &mut State, _, _: &mut Tx| {
@@ -1058,6 +1134,11 @@ pub fn start() {
             }
         },
     );
+    #[cfg(target_arch = "wasm32")]
+    {
+        app = web::install(app);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(path) = persist::path().filter(|_| !rune::is_headless()) {
         app = app
             .init(move || persist::initial(path))
@@ -1073,4 +1154,33 @@ pub fn start() {
             });
     }
     app.run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pasted_share_link_opens_as_one_undoable_step() {
+        let mut s = State { selected: Some(3), ..State::default() };
+        let shared = shaped_plan();
+        s.link = Some(TextEdit::new(format!("  {}\n", share_link(gridplanner_core::WEB_URL, &shared))));
+        s.open_link_field();
+        assert_eq!(s.plan(), &shared);
+        assert!(s.link.is_none() && s.selected.is_none());
+        s.undo();
+        assert_eq!(s.plan(), &sample_plan(), "undo brings back the plan that was open");
+
+        s.link = Some(TextEdit::new("https://paul-sachs.github.io/gridplanner/#plan=1.AAAA"));
+        s.open_link_field();
+        assert_eq!(s.plan(), &sample_plan());
+        assert!(s.link.is_some(), "the field stays open to fix the link");
+        assert!(s.status.as_deref().is_some_and(|m| m.contains("damaged")), "{:?}", s.status);
+    }
+
+    #[test]
+    fn long_share_links_get_a_warning() {
+        assert_eq!(copied_status(700), "Copied a share link (700 characters)");
+        assert!(copied_status(LONG_LINK + 1).contains("Save… a plan file"));
+    }
 }
