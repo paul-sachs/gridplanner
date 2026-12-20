@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use gridplanner_core::{Inside, LIP, PITCH, Plan, PlateLayout, UNIT};
+use gridplanner_core::{Inside, LIP, PITCH, Plan, PlateLayout, UNIT, fmt_mm};
 
-use crate::{bin_with, piece, pin_fit_test, pin_positions};
+use crate::{bin_ext_with, piece, pin_fit_test, pin_positions};
 
 /// The files of a kit, ready to zip.
 pub struct Kit {
@@ -52,23 +52,36 @@ pub fn kit(plan: &Plan) -> Kit {
         baseplate(plan, &layout, &mut list, &mut files);
     }
 
-    // Identical bins share a file: same size and the same insides (as built).
-    let mut bins: Vec<((i32, i32, u32), Inside, usize)> = Vec::new();
+    // Identical bins share a file: same size, extensions (to 0.01 mm) and insides (as built).
+    type Key = (i32, i32, u32, [i64; 4]);
+    let mut bins: Vec<(Key, Inside, usize)> = Vec::new();
     for b in &plan.bins {
         let inside = if b.has_room_inside() { b.inside.clone() } else { Inside::default() };
         let inside = Inside { grid: Default::default(), ..inside };
-        match bins.iter_mut().find(|(k, i, _)| *k == (b.w, b.d, b.h) && *i == inside) {
+        let ext = plan.ext_mm(b).map(|e| (e * 100.0).round() as i64);
+        let key = (b.w, b.d, b.h, ext);
+        match bins.iter_mut().find(|(k, i, _)| *k == key && *i == inside) {
             Some(e) => e.2 += 1,
-            None => bins.push(((b.w, b.d, b.h), inside, 1)),
+            None => bins.push((key, inside, 1)),
         }
     }
     bins.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.dividers.len().cmp(&b.1.dividers.len())));
     let _ = writeln!(list, "\nBins: {} total, {} distinct", plan.bins.len(), bins.len());
     let mut names: BTreeMap<String, usize> = BTreeMap::new();
-    for ((w, dd, h), inside, n) in &bins {
+    for ((w, dd, h, ext), inside, n) in &bins {
         let (w, dd, h) = (*w, *dd, *h);
+        let ext = ext.map(|e| e as f64 / 100.0);
         let mut tags = Vec::new();
         let mut words = Vec::new();
+        let grown: Vec<String> = ["left", "front", "right", "back"]
+            .iter()
+            .zip(ext)
+            .filter(|(_, e)| *e > 0.0)
+            .map(|(side, e)| format!("+{} mm {side}", fmt_mm(e)))
+            .collect();
+        if !grown.is_empty() {
+            words.push(format!("extended {} into the frame's partial cells", grown.join(", ")));
+        }
         let k = inside.dividers.len();
         if k > 0 {
             tags.push(format!("{k}div"));
@@ -82,7 +95,7 @@ pub fn kit(plan: &Plan) -> Kit {
             tags.push("scoop".to_string());
             words.push("scoop".to_string());
         }
-        let mut stem = format!("bin-{w}x{dd}x{h}");
+        let mut stem = bin_name(w, dd, h, ext);
         for t in &tags {
             stem = format!("{stem}-{t}");
         }
@@ -99,8 +112,8 @@ pub fn kit(plan: &Plan) -> Kit {
             "  {n} × {name:<20} {w} × {dd} cells, {h} units ({:.0} mm + {LIP} mm lip){extra}",
             h as f64 * UNIT
         );
-        let m = bin_with(w as u32, dd as u32, h, inside);
-        files.push((name, m.stl(&format!("bin {w}x{dd}x{h}"))));
+        let m = bin_ext_with(w as u32, dd as u32, h, ext, inside);
+        files.push((name, m.stl(&format!("bin {stem}"))));
     }
     if plan.bins.iter().any(|b| !b.has_room_inside() && !b.inside.is_plain()) {
         let _ = writeln!(list, "  (Bins under 2u are too short for dividers, tabs or scoops and are built plain.)");
@@ -115,6 +128,18 @@ pub fn kit(plan: &Plan) -> Kit {
     }
     files.insert(0, ("parts-list.txt".to_string(), list.into_bytes()));
     Kit { layout, files }
+}
+
+/// A bin's file name without extension: "bin-2x1x3", or "bin-2x1x3-r9-b26" when it extends
+/// into partial cells (sides l, f, r, b; mm).
+pub fn bin_name(w: i32, d: i32, h: u32, ext: [f64; 4]) -> String {
+    let mut s = format!("bin-{w}x{d}x{h}");
+    for (k, e) in ext.iter().enumerate() {
+        if *e > 0.0 {
+            s.push_str(&format!("-{}{}", ["l", "f", "r", "b"][k], fmt_mm(*e)));
+        }
+    }
+    s
 }
 
 /// Every baseplate piece, the pin count, and the pin-fit test bar.

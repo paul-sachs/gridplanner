@@ -200,6 +200,15 @@ impl Scene {
         }
     }
 
+    /// A mesh stretched by `scale` (per axis) about its origin, which lands at `at`: a bin
+    /// springing between two sizes is drawn as its new mesh scaled for the frames in between.
+    pub fn mesh_scaled(&mut self, m: &FlatMesh, at: Vec3, scale: Vec3, col: [f32; 4]) {
+        self.verts.extend(m.0.iter().map(|&(p, n)| {
+            let n = (Vec3::from(n) / scale).normalize_or_zero();
+            Vertex { pos: (at + Vec3::from(p) * scale).into(), nrm: n.into(), col }
+        }));
+    }
+
     pub fn mesh(&mut self, m: &FlatMesh, at: Vec3, col: [f32; 4]) {
         self.verts.extend(m.0.iter().map(|&(p, n)| Vertex {
             pos: [p[0] + at.x, p[1] + at.y, p[2] + at.z],

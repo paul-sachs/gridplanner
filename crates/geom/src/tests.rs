@@ -252,6 +252,184 @@ fn pauls_frame_matches_krissgrab() {
 }
 
 #[test]
+fn extended_bins_are_watertight_and_grow_by_exact_millimetres() {
+    for (gx, gy, u, ext) in [
+        (1, 1, 3, [0.0, 0.0, 9.0, 0.0]),
+        (2, 1, 3, [0.0, 0.0, 9.0, 26.0]),
+        (1, 2, 6, [26.0, 4.5, 0.0, 0.0]),
+        (3, 2, 2, [41.0, 0.0, 1.0, 12.0]),
+    ] {
+        let name = bin_name(gx as i32, gy as i32, u, ext);
+        let m = bin_ext(gx, gy, u, ext);
+        let c = assert_watertight(&name, &m);
+        assert_eq!(c.euler, 2, "{name}: one solid with no holes");
+        let (lo, hi) = m.bounds();
+        let (hw, hd) = (gx as f64 * 21.0, gy as f64 * 21.0);
+        assert!(
+            close(lo[0], -hw - ext[0] + 0.25, 1e-6) && close(hi[0], hw + ext[2] - 0.25, 1e-6),
+            "{name} x {lo:?} {hi:?}"
+        );
+        assert!(
+            close(lo[1], -hd - ext[1] + 0.25, 1e-6) && close(hi[1], hd + ext[3] - 0.25, 1e-6),
+            "{name} y {lo:?} {hi:?}"
+        );
+        assert!(close(hi[2], u as f64 * 7.0 + LIP, 1e-6) && close(lo[2], 0.0, 1e-9));
+        // Feet reach into partial cells at least EXT_FOOT_MIN wide, standing inset 2.95 mm
+        // from the partial cell's outline like a whole cell's; narrower ones have none.
+        let base: Vec<_> = m.pos.iter().filter(|p| p[2].abs() < 1e-9).collect();
+        let reach = [
+            -base.iter().map(|p| p[0]).fold(f64::MAX, f64::min),
+            -base.iter().map(|p| p[1]).fold(f64::MAX, f64::min),
+            base.iter().map(|p| p[0]).fold(f64::MIN, f64::max),
+            base.iter().map(|p| p[1]).fold(f64::MIN, f64::max),
+        ];
+        for k in 0..4 {
+            let h = if k % 2 == 0 { hw } else { hd };
+            let want = if ext[k] >= EXT_FOOT_MIN { h + ext[k] - 0.25 - 2.95 } else { h - 0.25 - 2.95 };
+            assert!(close(reach[k], want, 1e-6), "{name} side {k}: foot reaches {} not {want}", reach[k]);
+        }
+    }
+    // No extension is the plain bin.
+    assert_eq!(check(&bin_ext(2, 1, 3, [0.0; 4])).volume_mm3, check(&bin(2, 1, 3)).volume_mm3);
+}
+
+/// Solid intervals of a mesh's horizontal section at `z` along a line: x at y = `at`
+/// (`along_x`), or y at x = `at`.
+fn section(m: &Mesh, z: f64, along_x: bool, at: f64) -> Vec<[f64; 2]> {
+    let (u, v) = if along_x { (0, 1) } else { (1, 0) };
+    let mut hits = Vec::new();
+    for t in &m.tri {
+        let p = t.map(|i| m.pos[i]);
+        let mut pts = Vec::new();
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let (za, zb) = (p[a][2] - z, p[b][2] - z);
+            if (za < 0.0) != (zb < 0.0) {
+                let s = za / (za - zb);
+                pts.push([p[a][0] + s * (p[b][0] - p[a][0]), p[a][1] + s * (p[b][1] - p[a][1])]);
+            }
+        }
+        if let [a, b] = pts[..]
+            && (a[v] < at) != (b[v] < at)
+        {
+            hits.push(a[u] + (at - a[v]) / (b[v] - a[v]) * (b[u] - a[u]));
+        }
+    }
+    hits.sort_by(f64::total_cmp);
+    hits.chunks(2).filter(|c| c.len() == 2).map(|c| [c[0], c[1]]).collect()
+}
+
+/// An extended bin seated in Paul's KrissGrab frame: a 1 × 2 bin in the back-right whole cells
+/// (column 10, rows 6–7), grown 9 mm right and 26 mm back into the partial cells, sliced along
+/// the fixture's lines through those cells. At every height its feet must stay clear of the
+/// frame's material (measured from his 3MF), and they must reach down into each partial cell.
+#[test]
+fn extended_bins_seat_in_pauls_frame_partial_cells() {
+    let fx: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/krissgrab-472x363.json")).unwrap();
+    let mut plan = Plan::new(Drawer {
+        width: 472.0,
+        depth: 363.0,
+        height: 100.0,
+        wall_gap: 0.5,
+        pad: [Pad::End, Pad::End],
+        ..Drawer::default()
+    });
+    let id = plan.add(10, 6, 1, 2, 3, 0);
+    plan.place(id, 11, 7);
+    let b = plan.bin(id).unwrap().clone();
+    assert_eq!(b.ext, [false, false, true, true]);
+    let ext = plan.ext_mm(&b);
+    assert_eq!(ext, [0.0, 0.0, 9.0, 26.0]);
+    let g = plan.grid();
+    let o = g.cell_origin(b.x, b.y);
+    let centre = [o[0] + b.w as f64 * PITCH / 2.0, o[1] + b.d as f64 * PITCH / 2.0];
+    let m = bin_ext(b.w as u32, b.d as u32, b.h, ext).translate([centre[0], centre[1], BIN_REST_Z]);
+    let f = plan.footprint_mm(&b);
+    assert!(close(m.bounds().1[0], f[2] - 0.25, 1e-6) && close(m.bounds().1[1], f[3] - 0.25, 1e-6));
+
+    let lines = fx["partial_cell_sections"]["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 4);
+    let mut clearance = f64::MAX;
+    for line in lines {
+        let name = line["name"].as_str().unwrap();
+        let along_x = line["along"].as_str().unwrap() == "x";
+        let at = line["at"].as_f64().unwrap();
+        for (z, solid) in line["solid"].as_object().unwrap() {
+            let z: f64 = z.parse().unwrap();
+            let frame: Vec<[f64; 2]> =
+                solid.as_array().unwrap().iter().map(|s| [s[0].as_f64().unwrap(), s[1].as_f64().unwrap()]).collect();
+            let ours = section(&m, z, along_x, at);
+            assert!(!ours.is_empty(), "{name} z {z}: the bin's feet cross the line");
+            for a in &ours {
+                for fr in &frame {
+                    let gap = (fr[0] - a[1]).max(a[0] - fr[1]);
+                    assert!(gap > 0.1, "{name} z {z}: bin {a:?} hits the frame {fr:?}");
+                    clearance = clearance.min(gap);
+                }
+            }
+            // A foot stands in the partial cell beyond the last whole cell's line.
+            let edge = if along_x { g.grid[2] } else { g.grid[3] };
+            let crosses_pad = if along_x { at > g.grid[1] && at < g.grid[3] } else { at > g.grid[0] && at < g.grid[2] };
+            if crosses_pad {
+                assert!(ours.iter().any(|a| a[0] > edge), "{name} z {z}: no foot in the partial cell: {ours:?}");
+            }
+        }
+    }
+    assert!(clearance < 0.5, "the feet sit close to the frame, as whole-cell feet do: {clearance}");
+}
+
+#[test]
+fn extended_bins_build_their_insides_across_the_extension() {
+    let ext = [0.0, 0.0, 9.0, 26.0];
+    // Span 51 × 68 mm: a wall front to back at 42 mm (the whole cell's edge) and one across at
+    // 42 mm, both reaching the walls of the extension; a label tab and a scoop.
+    let mut inside = Inside { label: true, scoop: true, ..Inside::default() };
+    let span = [51.0, 68.0];
+    inside.add(span, Divider { axis: Axis::Y, at: 42.0, from: 0.0, to: 68.0 }).unwrap();
+    inside.add(span, Divider { axis: Axis::X, at: 42.0, from: 0.0, to: 51.0 }).unwrap();
+    let m = bin_ext_with(1, 1, 4, ext, &inside);
+    let c = assert_watertight("extended bin with insides", &m);
+    // The tab and the wall under it close a loop, so no euler check (as for plain bins with a tab).
+    assert_eq!(m.size(), bin_ext(1, 1, 4, ext).size(), "insides stay inside the outline");
+    let plain = check(&bin_ext(1, 1, 4, ext));
+    assert!(c.volume_mm3 > plain.volume_mm3 + 500.0, "{} vs {}", c.volume_mm3, plain.volume_mm3);
+    let (lo, hi) = m.bounds();
+    assert!(close(lo[0], -21.0 + 0.25, 1e-6) && close(hi[0], 21.0 + 9.0 - 0.25, 1e-6));
+    assert!(close(hi[1], 21.0 + 26.0 - 0.25, 1e-6));
+    // Boxes sit where the plan puts them, about the whole cell's centre: x = -21 + 42 = 21.
+    let boxes = divider_boxes_ext(1, 1, 4, ext, &inside);
+    assert_eq!(boxes.len(), 2);
+    let y = boxes.iter().find(|b| b[3] - b[0] < 2.0).unwrap();
+    assert!(close((y[0] + y[3]) / 2.0, 21.0, 1e-9) && y[4] > 21.0 + 26.0 - 1.0, "{y:?}");
+    let x = boxes.iter().find(|b| b[4] - b[1] < 2.0).unwrap();
+    assert!(close((x[1] + x[4]) / 2.0, 21.0, 1e-9) && x[3] > 21.0 + 9.0 - 1.0, "{x:?}");
+}
+
+#[test]
+fn kits_name_and_describe_extended_bins() {
+    let mut plan = Plan::new(Drawer {
+        width: 472.0,
+        depth: 363.0,
+        height: 100.0,
+        have_baseplate: true,
+        pad: [Pad::End, Pad::End],
+        ..Drawer::default()
+    });
+    let a = plan.add(9, 0, 2, 1, 3, 0);
+    plan.place(a, 10, 0);
+    let b = plan.add(9, 2, 2, 1, 3, 0);
+    plan.place(b, 10, 2);
+    plan.add(0, 0, 2, 1, 3, 0);
+    let c = plan.add(10, 7, 1, 1, 6, 0);
+    plan.place(c, 11, 8);
+    let k = kit(&plan);
+    let names: Vec<&str> = k.files.iter().map(|f| f.0.as_str()).collect();
+    assert_eq!(names, ["parts-list.txt", "bin-1x1x6-r9-b26.stl", "bin-2x1x3.stl", "bin-2x1x3-r9.stl"]);
+    let list = k.parts_list();
+    assert!(list.contains("2 × bin-2x1x3-r9.stl") && list.contains("extended +9 mm right"), "{list}");
+    assert!(list.contains("+9 mm right, +26 mm back"), "{list}");
+}
+
+#[test]
 fn crc32_matches_the_standard_check_value() {
     assert_eq!(crate::zip::crc(b"123456789"), 0xCBF4_3926);
 }

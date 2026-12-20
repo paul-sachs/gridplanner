@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::Plan;
 
 /// The plan format this build writes. 2 added each bin's `inside` (dividers, label tab, scoop);
-/// version 1 plans load with plain bins.
-pub const PLAN_VERSION: u32 = 2;
+/// 3 lets bins extend into the partial cells of the padding (`Bin::ext`). Older plans load with
+/// plain, unextended bins.
+pub const PLAN_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct PlanFile {

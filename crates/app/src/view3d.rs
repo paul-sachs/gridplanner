@@ -10,7 +10,71 @@ use gridplanner_render3d::{Camera, FlatMesh, Scene, Vec3, Vertex, Viewport3d};
 use rune::Spring;
 use rune::compose::{Compositor, Frame};
 
-use crate::{COLORS, SLOT, State, bin_box, bin_origin, grid_lines, inside_plane, shown_dividers};
+use crate::{
+    COLORS, Gesture, Handle, SLOT, State, bin_box, bin_origin, grid_lines, inside_plane, mesh_origin, shown_dividers,
+};
+
+/// Bins glide to where they snap, and resize, on a snappy spring with a hint of overshoot.
+const GLIDE: Spring = Spring::new(0.26, 0.12);
+/// Height changes (gravity drops, stacking, lifting) land with a little more bounce.
+const DROP: Spring = Spring::new(0.34, 0.22);
+/// How far above its spot a bin added with a click starts its drop, in mm.
+const DROP_IN: f32 = 70.0;
+
+/// One value following its target on a spring.
+#[derive(Clone, Copy, Debug)]
+struct Track {
+    x: f32,
+    v: f32,
+}
+
+impl Track {
+    fn at(x: f32) -> Track {
+        Track { x, v: 0.0 }
+    }
+
+    /// Steps toward `target`; returns whether it is still moving.
+    fn step(&mut self, spring: Spring, target: f32, dt: f32) -> bool {
+        (self.x, self.v) = spring.sample(self.x, self.v, target, dt);
+        if (self.x - target).abs() < 0.02 && self.v.abs() < 0.5 {
+            *self = Track::at(target);
+            return false;
+        }
+        true
+    }
+}
+
+/// A bin's drawn box, springing toward the box the plan gives it.
+#[derive(Clone, Copy, Debug)]
+struct BinAnim {
+    lo: [Track; 3],
+    hi: [Track; 3],
+}
+
+impl BinAnim {
+    fn at(lo: Vec3, hi: Vec3) -> BinAnim {
+        BinAnim { lo: lo.to_array().map(Track::at), hi: hi.to_array().map(Track::at) }
+    }
+
+    fn step(&mut self, lo: Vec3, hi: Vec3, dt: f32) -> bool {
+        let mut moving = false;
+        for (k, (t, a)) in self.lo.iter_mut().zip(lo.to_array()).enumerate() {
+            moving |= t.step(if k == 1 { DROP } else { GLIDE }, a, dt);
+        }
+        for (k, (t, a)) in self.hi.iter_mut().zip(hi.to_array()).enumerate() {
+            moving |= t.step(if k == 1 { DROP } else { GLIDE }, a, dt);
+        }
+        moving
+    }
+
+    fn get(&self) -> (Vec3, Vec3) {
+        (Vec3::from_array(self.lo.map(|t| t.x)), Vec3::from_array(self.hi.map(|t| t.x)))
+    }
+}
+
+/// A bin's mesh cache key: its cells, height, extensions (0.01 mm) and, for bins with room, label
+/// tab and scoop; dividers are drawn as boxes on top so drawing them stays live.
+type MeshKey = (i32, i32, u32, [i64; 4], bool, bool);
 
 fn drawer_key(d: &Drawer) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -24,11 +88,11 @@ fn drawer_key(d: &Drawer) -> u64 {
 #[derive(Default)]
 pub struct View3d {
     viewport: Viewport3d,
-    /// Bin meshes by size and (for bins with room) label tab and scoop; dividers are drawn as
-    /// boxes on top so drawing them stays live.
-    bins: HashMap<(i32, i32, u32, bool, bool), FlatMesh>,
-    /// Where each bin is drawn, easing toward where the plan puts it.
-    shown: HashMap<u32, Vec3>,
+    bins: HashMap<MeshKey, FlatMesh>,
+    /// Where each bin is drawn, springing toward where the plan puts it.
+    shown: HashMap<u32, BinAnim>,
+    /// Whether the first frame has been drawn: bins there appear in place; later ones drop in.
+    started: bool,
     cam: Option<Camera>,
     fly: Fly,
     /// The ghost amount and its velocity.
@@ -134,11 +198,13 @@ fn fixed(plan: &Plan) -> Vec<Vertex> {
     sc.into_world()
 }
 
-/// A bin's dividers as boxes, with the bin drawn at `at` (its footprint's centre, at its bottom).
-fn dividers(sc: &mut Scene, b: &Bin, inside: &Inside, at: Vec3, col: [f32; 4]) {
-    for [x0, y0, z0, x1, y1, z1] in gridplanner_geom::divider_boxes(b.w as u32, b.d as u32, b.h, inside) {
-        let lo = at + Vec3::new(x0 as f32, z0 as f32, y0 as f32);
-        let hi = at + Vec3::new(x1 as f32, z1 as f32, y1 as f32);
+/// A bin's dividers as boxes, with the bin's mesh origin (its whole cells' centre, at its bottom)
+/// drawn at `at` and stretched by `scale`, as `Scene::mesh_scaled` draws it.
+fn dividers(sc: &mut Scene, plan: &Plan, b: &Bin, inside: &Inside, at: Vec3, scale: Vec3, col: [f32; 4]) {
+    let ext = plan.ext_mm(b);
+    for [x0, y0, z0, x1, y1, z1] in gridplanner_geom::divider_boxes_ext(b.w as u32, b.d as u32, b.h, ext, inside) {
+        let lo = at + Vec3::new(x0 as f32, z0 as f32, y0 as f32) * scale;
+        let hi = at + Vec3::new(x1 as f32, z1 as f32, y1 as f32) * scale;
         sc.cuboid(lo, hi, col);
     }
 }
@@ -149,7 +215,7 @@ fn edit_grid(sc: &mut Scene, plan: &Plan, b: &Bin) {
     let o = bin_origin(plan, b);
     // Just under the divider tops, so walls hide the lines they stand on.
     let y = inside_plane(plan, b) - 0.3;
-    let [w, d] = b.span();
+    let [w, d] = plan.inside_span(b);
     let line = |sc: &mut Scene, axis: Axis, at: f64, len: f64, col: [f32; 4], t: f32| {
         let d = Divider { axis, at, from: 1.5, to: len - 1.5 };
         let [p, q] = d.ends();
@@ -171,22 +237,38 @@ fn edit_grid(sc: &mut Scene, plan: &Plan, b: &Bin) {
     }
 }
 
+/// A thin highlight on the side or top of a box that an ⌥-drag resizes.
+fn handle_slab(sc: &mut Scene, lo: Vec3, hi: Vec3, h: Handle, col: [f32; 4]) {
+    let t = 0.6;
+    let (mut a, mut b) = (lo, hi);
+    match h {
+        Handle::Side(0) => (a.x, b.x) = (lo.x - t, lo.x + t),
+        Handle::Side(1) => (a.z, b.z) = (lo.z - t, lo.z + t),
+        Handle::Side(2) => (a.x, b.x) = (hi.x - t, hi.x + t),
+        Handle::Side(_) => (a.z, b.z) = (hi.z - t, hi.z + t),
+        Handle::Top => (a.y, b.y) = (hi.y - t, hi.y + t),
+    }
+    sc.cuboid(a, b, col);
+}
+
 impl View3d {
     fn live(&mut self, s: &State, dt: f32) -> Vec<Vertex> {
         let plan = s.plan();
-        let g = plan.grid();
         let issues = plan.issues();
         let mut sc = Scene::default();
-        let k = 1.0 - (-dt * 20.0).exp();
         self.shown.retain(|id, _| plan.bin(*id).is_some());
         let editing = s.editing.and_then(|id| plan.bin(id));
+        let resizing = match s.gesture {
+            Gesture::Resize { id, handle, .. } => Some((id, handle)),
+            _ => None,
+        };
         for b in &plan.bins {
             // In the bin editor everything but the edited bin fades out: the baseplate to a ghost.
             let from = sc.verts.len();
             let ghost = editing.is_some_and(|e| e.id != b.id);
             if let Some(e) = editing
                 && b.z >= e.top()
-                && b.overlaps(e.x, e.y, e.w, e.d)
+                && b.overlaps(e.cells())
             {
                 // Bins stacked over the one being edited would hide it: outline them.
                 let (lo, hi) = bin_box(plan, b);
@@ -197,24 +279,22 @@ impl View3d {
             let held = s.held == Some(b.id);
             let selected = s.selected == Some(b.id);
             let (lo, hi) = bin_box(plan, b);
-            let centre = Vec3::new(
-                (g.grid[0] + (b.x as f64 + b.w as f64 / 2.0) * PITCH) as f32,
-                lo.y,
-                (g.grid[1] + (b.y as f64 + b.d as f64 / 2.0) * PITCH) as f32,
-            );
-            let target = centre + Vec3::Y * if held { 10.0 } else { 0.0 };
-            let p = self.shown.entry(b.id).or_insert(target);
-            *p += (target - *p) * k;
-            if (target - *p).length() > 0.05 {
-                self.moving = true
-            } else {
-                *p = target
-            }
-            let at = *p;
+            let lift = Vec3::Y * if held { 10.0 } else { 0.0 };
+            let (tlo, thi) = (lo + lift, hi + lift);
+            let started = self.started;
+            let anim = self.shown.entry(b.id).or_insert_with(|| {
+                if !started || held {
+                    BinAnim::at(tlo, thi)
+                } else {
+                    BinAnim::at(tlo + Vec3::Y * DROP_IN, thi + Vec3::Y * DROP_IN)
+                }
+            });
+            self.moving |= anim.step(tlo, thi, dt);
+            let (alo, ahi) = anim.get();
             let bad = issues.iter().any(|i| i.id() == b.id);
             let base = if bad { [0.92, 0.18, 0.16] } else { COLORS[b.color as usize % COLORS.len()] };
-            let lift = if held || selected { 1.18 } else { 1.0 };
-            let col = [base[0] * lift, base[1] * lift, base[2] * lift, 1.0];
+            let k = if held || selected { 1.18 } else { 1.0 };
+            let col = [base[0] * k, base[1] * k, base[2] * k, 1.0];
             if held {
                 // Where it will land.
                 let y = lo.y + 0.3;
@@ -226,34 +306,54 @@ impl View3d {
                 );
             }
             let room = b.has_room_inside();
-            let key = (b.w, b.d, b.h, room && b.inside.label, room && b.inside.scoop);
+            let ext = plan.ext_mm(b);
+            let key = (
+                b.w,
+                b.d,
+                b.h,
+                ext.map(|e| (e * 100.0).round() as i64),
+                room && b.inside.label,
+                room && b.inside.scoop,
+            );
             let mesh = self.bins.entry(key).or_insert_with(|| {
-                let shell = Inside { label: key.3, scoop: key.4, ..Inside::default() };
-                FlatMesh::new(&gridplanner_geom::bin_with(b.w as u32, b.d as u32, b.h, &shell))
+                let shell = Inside { label: key.4, scoop: key.5, ..Inside::default() };
+                FlatMesh::new(&gridplanner_geom::bin_ext_with(b.w as u32, b.d as u32, b.h, ext, &shell))
             });
-            sc.mesh(mesh, at, col);
+            // The mesh fits the target box; stretch it onto the box drawn this frame.
+            let scale = (ahi - alo) / (hi - lo).max(Vec3::splat(1e-3));
+            let at = alo + (mesh_origin(plan, b) - lo) * scale;
+            sc.mesh_scaled(mesh, at, scale, col);
             let (inside, live) = shown_dividers(s, b);
             // Divider tops are level with each other and lit alike: draw them a shade darker so the
             // compartments read from above.
             let k = if s.editing == Some(b.id) { 0.62 } else { 0.86 };
-            dividers(&mut sc, b, &inside, at, [col[0] * k, col[1] * k, col[2] * k, 1.0]);
+            dividers(&mut sc, plan, b, &inside, at, scale, [col[0] * k, col[1] * k, col[2] * k, 1.0]);
             if let Some(d) = live {
                 let one = Inside { dividers: vec![d], ..Inside::default() };
-                dividers(&mut sc, b, &one, at, [0.20, 0.90, 1.0, 1.0]);
+                dividers(&mut sc, plan, b, &one, at, scale, [0.20, 0.90, 1.0, 1.0]);
             }
             if s.editing == Some(b.id) && room {
                 edit_grid(&mut sc, plan, b);
             }
             if selected && !held && editing.is_none() {
-                let off = at - centre;
                 let c = if bad { [1.0, 0.45, 0.4, 0.0] } else { [0.95, 0.95, 1.0, 0.0] };
-                sc.outline(lo + off - Vec3::splat(0.6), hi + off + Vec3::splat(0.6), 0.45, c);
+                sc.outline(alo - Vec3::splat(0.6), ahi + Vec3::splat(0.6), 0.45, c);
+            }
+            let handle = match (resizing, s.hover) {
+                (Some((id, h)), _) if id == b.id => Some((h, true)),
+                (None, Some((id, h))) if id == b.id => Some((h, false)),
+                _ => None,
+            };
+            if let Some((h, active)) = handle {
+                let c = if active { [0.30, 0.95, 1.0, 0.0] } else { [0.20, 0.75, 0.95, 0.0] };
+                handle_slab(&mut sc, alo, ahi, h, c);
             }
             // Other bins fade and then leave, so none stands in front of the bin being edited.
             if ghost {
                 sc.ghostable(from, true);
             }
         }
+        self.started = true;
         sc.into_world()
     }
 }

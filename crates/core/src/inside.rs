@@ -240,6 +240,20 @@ impl Inside {
     }
 
     /// After the bin is resized: drops dividers whose line no longer fits, and trims the rest.
+    /// Moves every divider by `by` mm ([x, y]), as when the footprint's corner moves out from
+    /// under them. Ends that met the outer walls of a bin `span` mm across stay on the walls:
+    /// a 0 end stays 0, and a far end is left past the wall for `fit` to bring back onto it.
+    pub fn shift(&mut self, by: [f64; 2], span: [f64; 2]) {
+        for d in &mut self.dividers {
+            let (along, across) = if d.axis == Axis::X { (0, 1) } else { (1, 0) };
+            if d.from > 1e-9 {
+                d.from = (d.from + by[along]).max(0.0);
+            }
+            d.to = if d.to >= span[along] - 1e-9 { f64::INFINITY } else { d.to + by[along] };
+            d.at += by[across];
+        }
+    }
+
     pub fn fit(&mut self, span: [f64; 2]) {
         self.dividers.retain_mut(|d| {
             let [run, across] = Self::len(span, d.axis);
