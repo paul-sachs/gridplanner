@@ -70,7 +70,9 @@ pub fn restore(s: &mut State, session: Session) {
 fn state_for(plan: Plan, view: Option<View>) -> State {
     let mut s = State::new(plan);
     if let Some(v) = view {
-        s.cam = Camera { yaw: v.yaw, pitch: v.pitch, dist: v.dist, target: Vec3::from_array(v.target) };
+        // The saved target carries the pan; a hand-edited or stale one is pulled back near the
+        // drawer.
+        s.cam = s.clamped(Camera { yaw: v.yaw, pitch: v.pitch, dist: v.dist, target: Vec3::from_array(v.target) });
     }
     s
 }
@@ -168,5 +170,24 @@ fn write(path: &Path, written: &mut String, json: Option<String>) {
     match res {
         Ok(()) => *written = json,
         Err(e) => eprintln!("gridplanner: couldn't autosave to {}: {e}", path.display()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panned_camera_round_trips_and_a_lost_one_is_clamped() {
+        let mut s = State::default();
+        s.pan(0.3, -0.1);
+        let panned = s.cam;
+        let back = state_for(s.ed.plan.clone(), session(&s).view);
+        assert_eq!(back.cam, panned);
+
+        let view = View { yaw: 0.5, pitch: 0.7, dist: 900.0, target: [9000.0, 0.0, 9000.0] };
+        let lost = state_for(s.ed.plan.clone(), Some(view));
+        let d = &lost.ed.plan.drawer;
+        assert!(lost.cam.target.x < d.width as f32 + 200.0 && lost.cam.target.z <= 200.0, "{:?}", lost.cam.target);
     }
 }

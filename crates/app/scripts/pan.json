@@ -1,0 +1,398 @@
+{
+ "events": [
+  {
+   "t": 0.6,
+   "type": "drag",
+   "button": "middle",
+   "x": 520,
+   "y": 150,
+   "dx": 220,
+   "dy": 120,
+   "dur": 0.8
+  },
+  {
+   "t": 2.1,
+   "hold": "shift"
+  },
+  {
+   "t": 2.2,
+   "type": "drag",
+   "x": 520,
+   "y": 150,
+   "dx": -380,
+   "dy": -200,
+   "dur": 0.8
+  },
+  {
+   "t": 3.1,
+   "hold": ""
+  },
+  {
+   "t": 3.7,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 0,
+   "dy": 0,
+   "phase": "began"
+  },
+  {
+   "t": 3.75,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 30,
+   "dy": 15
+  },
+  {
+   "t": 3.8,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 30,
+   "dy": 15
+  },
+  {
+   "t": 3.85,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 30,
+   "dy": 15
+  },
+  {
+   "t": 3.9,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 30,
+   "dy": 15
+  },
+  {
+   "t": 3.95,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 30,
+   "dy": 15
+  },
+  {
+   "t": 4.0,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 30,
+   "dy": 15
+  },
+  {
+   "t": 4.05,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 30,
+   "dy": 15
+  },
+  {
+   "t": 4.1,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 30,
+   "dy": 15
+  },
+  {
+   "t": 4.15,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 30,
+   "dy": 15
+  },
+  {
+   "t": 4.2,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 30,
+   "dy": 15
+  },
+  {
+   "t": 4.3,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 0,
+   "dy": 0,
+   "phase": "ended"
+  },
+  {
+   "t": 4.35,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 10,
+   "dy": 5,
+   "momentum": true
+  },
+  {
+   "t": 4.4,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 8,
+   "dy": 4,
+   "momentum": true
+  },
+  {
+   "t": 4.45,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 6,
+   "dy": 3,
+   "momentum": true
+  },
+  {
+   "t": 4.5,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 4,
+   "dy": 2,
+   "momentum": true
+  },
+  {
+   "t": 4.55,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 2,
+   "dy": 1,
+   "momentum": true
+  },
+  {
+   "t": 5.1,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 0,
+   "dy": -100,
+   "precise": false,
+   "notch": true
+  },
+  {
+   "t": 5.22,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 0,
+   "dy": -100,
+   "precise": false,
+   "notch": true
+  },
+  {
+   "t": 5.34,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 0,
+   "dy": -100,
+   "precise": false,
+   "notch": true
+  },
+  {
+   "t": 5.9,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 0,
+   "dy": 150,
+   "cmd": true
+  },
+  {
+   "t": 6.0,
+   "type": "wheel",
+   "x": 640,
+   "y": 420,
+   "dx": 0,
+   "dy": 150,
+   "cmd": true
+  },
+  {
+   "t": 6.3,
+   "type": "magnify",
+   "x": 640,
+   "y": 420,
+   "delta": 0.3
+  },
+  {
+   "t": 7.0,
+   "type": "key",
+   "name": "Right",
+   "repeat": false
+  },
+  {
+   "t": 7.08,
+   "type": "key",
+   "name": "Right",
+   "repeat": true
+  },
+  {
+   "t": 7.16,
+   "type": "key",
+   "name": "Right",
+   "repeat": true
+  },
+  {
+   "t": 7.24,
+   "type": "key",
+   "name": "Right",
+   "repeat": true
+  },
+  {
+   "t": 7.32,
+   "type": "key",
+   "name": "Right",
+   "repeat": true
+  },
+  {
+   "t": 7.5,
+   "type": "key",
+   "name": "w"
+  },
+  {
+   "t": 7.6,
+   "type": "key",
+   "name": "w"
+  },
+  {
+   "t": 7.7,
+   "type": "key",
+   "name": "w"
+  },
+  {
+   "t": 8.0,
+   "type": "key",
+   "name": "="
+  },
+  {
+   "t": 8.15,
+   "type": "key",
+   "name": "="
+  },
+  {
+   "t": 9.0,
+   "type": "key",
+   "name": "0"
+  },
+  {
+   "t": 10.0,
+   "type": "click",
+   "x": 720,
+   "y": 416
+  },
+  {
+   "t": 10.2,
+   "type": "key",
+   "name": "f"
+  },
+  {
+   "t": 11.2,
+   "type": "key",
+   "name": "Escape"
+  },
+  {
+   "t": 11.3,
+   "type": "key",
+   "name": "f"
+  },
+  {
+   "t": 12.3,
+   "hold": "shift"
+  },
+  {
+   "t": 12.3,
+   "type": "drag",
+   "x": 400,
+   "y": 700,
+   "dx": 700,
+   "dy": 0,
+   "dur": 0.4
+  },
+  {
+   "t": 12.8,
+   "type": "drag",
+   "x": 400,
+   "y": 700,
+   "dx": 700,
+   "dy": 0,
+   "dur": 0.4
+  },
+  {
+   "t": 13.3,
+   "type": "drag",
+   "x": 400,
+   "y": 700,
+   "dx": 700,
+   "dy": 0,
+   "dur": 0.4
+  },
+  {
+   "t": 13.8,
+   "hold": ""
+  },
+  {
+   "t": 14.1,
+   "type": "key",
+   "name": "0"
+  },
+  {
+   "t": 15.0,
+   "type": "double-click",
+   "x": 720,
+   "y": 416
+  },
+  {
+   "t": 16.1,
+   "type": "drag",
+   "button": "middle",
+   "x": 420,
+   "y": 250,
+   "dx": 150,
+   "dy": 80,
+   "dur": 0.6
+  },
+  {
+   "t": 17.1,
+   "type": "key",
+   "name": "Home"
+  },
+  {
+   "t": 18.1,
+   "type": "key",
+   "name": "Escape"
+  },
+  {
+   "t": 18.9,
+   "hold": "alt+shift"
+  },
+  {
+   "t": 19.0,
+   "type": "drag",
+   "x": 760,
+   "y": 410,
+   "dx": 70,
+   "dy": 0,
+   "dur": 0.6
+  },
+  {
+   "t": 19.8,
+   "hold": ""
+  },
+  {
+   "t": 20.6,
+   "type": "mark",
+   "name": "end"
+  }
+ ]
+}

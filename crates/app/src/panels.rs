@@ -378,7 +378,7 @@ pub fn right(s: &State) -> El {
     let editing = s.editing.is_some();
     let mut inspector = section(t, "inspector", if editing { "Editing bin" } else { "Selected bin" });
     match s.selected.and_then(|id| plan.bin(id)) {
-        None => inspector = inspector.child(note(t, "Click a bin to select it. Drag bins to move them; they drop onto whatever is below. Hold ⌥ and drag a bin's side or top to resize it. Push a bin against a padded edge to grow it into the partial cell there. Drag empty space to orbit, scroll to zoom.")),
+        None => inspector = inspector.child(note(t, "Click a bin to select it. Drag bins to move them; they drop onto whatever is below. Hold ⌥ and drag a bin's side or top to resize it. Push a bin against a padded edge to grow it into the partial cell there. Camera controls are under View, below.")),
         Some(b) => {
             let d = plan.drawer;
             let top = plan.top_mm(b);
@@ -462,6 +462,7 @@ pub fn right(s: &State) -> El {
         )
     };
     let bins = section(t, "kit", "Kit").child(note(t, &kit_note));
+    let controls = view_controls(t);
 
     col().key("right").w(PANEL_W).h_full().fill(t.bg).child(
         col()
@@ -472,10 +473,32 @@ pub fn right(s: &State) -> El {
             .child(inspector)
             .child(checks)
             .child(bins)
+            .child(controls)
             .scroll(ScrollSpec::default())
             .grow(1.0)
             .min_h(0.0),
     )
+}
+
+/// The camera controls, one line each.
+fn view_controls(t: Theme) -> El {
+    let rows = [
+        ("Orbit", "Drag empty space, or right-drag"),
+        ("Pan", "Middle-drag or ⇧-drag · two-finger scroll · arrows or WASD"),
+        ("Zoom", "Mouse wheel, pinch or ⌘-scroll · + and −"),
+        ("Frame", "F: the selected bin, or the drawer"),
+        ("Reset", "0 or Home"),
+    ];
+    rows.into_iter().fold(section(t, "view-controls", "View"), |sec, (what, how)| {
+        sec.child(
+            row()
+                .key(format!("ctl-{}", what.to_lowercase()))
+                .w_full()
+                .gap(8.0)
+                .child(text(what).font(type_::LABEL).color(t.text).w(44.0))
+                .child(note(t, how).grow(1.0)),
+        )
+    })
 }
 
 fn bin_title(t: Theme, plan: &Plan, b: &Bin) -> El {

@@ -33,6 +33,8 @@ pub struct Camera {
 
 pub const MIN_PITCH: f32 = 0.05;
 pub const MAX_PITCH: f32 = 1.553;
+/// Vertical field of view, radians.
+pub const FOV_Y: f32 = 35.0 * std::f32::consts::PI / 180.0;
 
 impl Camera {
     /// A preset framing a box `size` (x, y, z) mm whose minimum corner is the origin.
@@ -53,10 +55,40 @@ impl Camera {
                 * Vec3::new(self.pitch.cos() * self.yaw.sin(), self.pitch.sin(), self.pitch.cos() * self.yaw.cos())
     }
 
+    /// The world direction the view's "up" is aimed at (looking straight down has no Y to use).
+    fn up_hint(&self) -> Vec3 {
+        if self.pitch > 1.5 { Vec3::new(-self.yaw.sin(), 0.0, -self.yaw.cos()) } else { Vec3::Y }
+    }
+
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
-        let up = if self.pitch > 1.5 { Vec3::new(-self.yaw.sin(), 0.0, -self.yaw.cos()) } else { Vec3::Y };
-        Mat4::perspective_rh(35f32.to_radians(), aspect.max(0.1), 5.0, 20_000.0)
-            * Mat4::look_at_rh(self.eye(), self.target, up)
+        Mat4::perspective_rh(FOV_Y, aspect.max(0.1), 5.0, 20_000.0)
+            * Mat4::look_at_rh(self.eye(), self.target, self.up_hint())
+    }
+
+    /// The screen's right and up directions in world space.
+    pub fn screen_axes(&self) -> (Vec3, Vec3) {
+        let fwd = (self.target - self.eye()).normalize();
+        let right = fwd.cross(self.up_hint()).normalize();
+        (right, right.cross(fwd))
+    }
+
+    /// The height of the view at the target, mm.
+    pub fn view_height(&self) -> f32 {
+        2.0 * self.dist * (FOV_Y / 2.0).tan()
+    }
+
+    /// The camera slid across the screen by `right` and `up` view heights, keeping its angle and
+    /// distance. Dragging the scene by (dx, dy) points in a view `h` points tall is
+    /// `panned(-dx / h, dy / h)`.
+    pub fn panned(&self, right: f32, up: f32) -> Camera {
+        let (r, u) = self.screen_axes();
+        let k = self.view_height();
+        Camera { target: self.target + (r * right + u * up) * k, ..*self }
+    }
+
+    /// The distance at which a sphere of `radius` fills the view's height.
+    pub fn fit_dist(radius: f32) -> f32 {
+        radius / (FOV_Y / 2.0).sin()
     }
 
     /// A world ray through a point of the viewport, given in its own points.
@@ -215,5 +247,41 @@ impl Scene {
             nrm: n,
             col,
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where a world point lands in a `w` × `h` point viewport.
+    fn project(cam: &Camera, p: Vec3, w: f32, h: f32) -> (f32, f32) {
+        let c = cam.view_proj(w / h) * p.extend(1.0);
+        let (nx, ny) = (c.x / c.w, c.y / c.w);
+        ((nx + 1.0) * w / 2.0, (1.0 - ny) * h / 2.0)
+    }
+
+    #[test]
+    fn panning_drags_the_target_with_the_pointer() {
+        let (w, h) = (900.0, 600.0);
+        for cam in [
+            Camera::framing(Preset::Iso, Vec3::new(472.0, 100.0, 363.0)),
+            Camera::framing(Preset::Top, Vec3::new(472.0, 100.0, 363.0)),
+            Camera::framing(Preset::Side, Vec3::new(472.0, 100.0, 363.0)),
+        ] {
+            let (dx, dy) = (120.0, -45.0);
+            let moved = cam.panned(-dx / h, dy / h);
+            assert_eq!((moved.yaw, moved.pitch, moved.dist), (cam.yaw, cam.pitch, cam.dist));
+            let (x, y) = project(&moved, cam.target, w, h);
+            assert!((x - (w / 2.0 + dx)).abs() < 0.5 && (y - (h / 2.0 + dy)).abs() < 0.5, "{cam:?}: ({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn a_fitted_sphere_fills_the_view_height() {
+        let cam = Camera { dist: Camera::fit_dist(100.0), ..Camera::framing(Preset::Iso, Vec3::splat(200.0)) };
+        let (_, up) = cam.screen_axes();
+        let (_, y) = project(&cam, cam.target + up * 100.0 / (FOV_Y / 2.0).cos(), 600.0, 600.0);
+        assert!(y.abs() < 1.0, "top of the sphere at y = {y}");
     }
 }

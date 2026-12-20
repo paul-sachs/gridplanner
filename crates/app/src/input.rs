@@ -1,8 +1,8 @@
 //! Pointer input on the 3D viewport and from the bin palette.
 
 use gridplanner_core::{BIN_REST_Z, LIP, PITCH, UNIT};
-use gridplanner_render3d::{MAX_PITCH, MIN_PITCH, Vec3, ray_plane_y};
-use rune::{Cursor, Drag, El, MagnifyEvent, Phase, PointerButton, PointerEvent, Tx, WheelEvent};
+use gridplanner_render3d::{Camera, MAX_PITCH, MIN_PITCH, Vec3, ray_plane_y};
+use rune::{Cursor, Drag, El, GesturePhase, MagnifyEvent, Phase, PointerButton, PointerEvent, Tx, WheelEvent};
 
 use crate::{DIVIDER_GRAB, Gesture, Handle, MAX_UNITS, SLOT, State, bin_point, handle_at, pick};
 
@@ -54,6 +54,9 @@ fn cell_at(s: &State, p: Vec3, w: i32, d: i32) -> (i32, i32) {
 fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
     s.bump();
     match d.phase {
+        Phase::Down if tx.button() == PointerButton::Middle || (d.press_mods.shift && !d.press_mods.alt) => {
+            s.gesture = Gesture::Pan { from: s.cam };
+        }
         Phase::Down if open_editor(s, d, tx) || divider_down(s, d, tx) => {}
         Phase::Down => {
             let primary = tx.button() == PointerButton::Primary;
@@ -76,6 +79,10 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
             };
         }
         Phase::Move => match s.gesture {
+            Gesture::Pan { from } => {
+                let h = d.h.max(1.0);
+                s.cam = s.clamped(Camera { target: from.target, ..s.cam }.panned(-d.dx / h, d.dy / h));
+            }
             Gesture::Orbit { yaw, pitch, .. } => {
                 s.cam.yaw = yaw - d.dx * 0.008;
                 s.cam.pitch = (pitch + d.dy * 0.008).clamp(MIN_PITCH, MAX_PITCH);
@@ -224,8 +231,6 @@ fn divider_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
     true
 }
 
-/// The 3D viewport: drag a bin to move it, drag empty space (or right-drag) to orbit, scroll or
-/// pinch to zoom.
 /// With ⌥ held, marks the side or top of the bin under the pointer that an ⌥-drag would resize.
 fn on_pointer_move(s: &mut State, e: PointerEvent, tx: &mut Tx) {
     let hover = if tx.mods().alt && s.gesture == Gesture::Idle {
@@ -253,29 +258,63 @@ fn cursor(s: &State) -> Cursor {
 }
 
 /// The 3D viewport: drag a bin to move it, ⌥-drag a side or the top of a bin to resize it, drag
-/// empty space (or right-drag) to orbit, scroll or pinch to zoom.
-pub fn viewport(s: &State) -> El {
+/// empty space (or right-drag) to orbit, middle-drag or Shift-drag to pan. A mouse wheel,
+/// ⌘-scroll, Ctrl-scroll or a pinch zooms; two-finger trackpad scrolling pans, and Shift-wheel
+/// pans sideways. `rect` is the viewport's layout rect.
+pub fn viewport(s: &State, rect: Option<[f32; 4]>) -> El {
+    let h = rect.map_or(600.0, |r| r[3]).max(1.0);
     rune::effect(SLOT)
         .key("viewport")
         .grow(1.0)
         .h_full()
         .min_w(200.0)
         .effect_data([s.epoch as f32, 0.0, 0.0, 0.0])
-        .pointer_buttons([PointerButton::Secondary])
+        .pointer_buttons([PointerButton::Secondary, PointerButton::Middle])
         .touch_drags_at_once()
         .on_drag(on_drag)
         .on_pointer_move_local(on_pointer_move)
         .cursor(cursor(s))
-        .on_wheel(|s: &mut State, e: WheelEvent, _: &mut Tx| {
-            s.cam.dist = (s.cam.dist * (-e.dy * 0.003).exp()).clamp(80.0, 6000.0);
-            s.bump();
+        .on_wheel(move |s: &mut State, e: WheelEvent, _: &mut Tx| {
+            match wheel_kind(s, &e) {
+                Wheel::Pan => s.pan(-e.dx / h, e.dy / h),
+                Wheel::PanSideways => s.pan(-(e.dx + e.dy) / h, 0.0),
+                Wheel::Zoom => s.zoom((-e.unrouted_dy.unwrap_or(e.dy) * 0.003).exp()),
+            }
             true
         })
         .on_magnify(|s: &mut State, e: MagnifyEvent, _: &mut Tx| {
-            s.cam.dist = (s.cam.dist / (1.0 + e.delta)).clamp(80.0, 6000.0);
-            s.bump();
+            s.zoom(1.0 / (1.0 + e.delta).max(0.1));
             true
         })
+}
+
+enum Wheel {
+    Pan,
+    PanSideways,
+    Zoom,
+}
+
+/// What a scroll does. Rune doesn't say which device sent it, so: a trackpad's two-finger scroll
+/// arrives point-precise and opens with a `Began` phase (then coasts as momentum), while a
+/// notched mouse wheel sends line steps with no phases. A free-spinning wheel sends precise
+/// deltas without phases, so it zooms like a wheel. ⌘ (or Ctrl, which Rune turns into a pinch)
+/// makes any scroll zoom.
+fn wheel_kind(s: &mut State, e: &WheelEvent) -> Wheel {
+    if !e.precise || e.notch || e.ticks.is_some() {
+        s.trackpad = false;
+    } else if e.phase == GesturePhase::Began && !e.momentum {
+        s.trackpad = true;
+    }
+    let fingers = e.touch || (e.precise && (s.trackpad || e.momentum));
+    if e.phase == GesturePhase::Ended && !e.momentum {
+        s.trackpad = false;
+    }
+    match (e.mods.cmd, fingers, e.mods.shift) {
+        (true, _, _) => Wheel::Zoom,
+        (false, true, _) => Wheel::Pan,
+        (false, false, true) => Wheel::PanSideways,
+        (false, false, false) => Wheel::Zoom,
+    }
 }
 
 /// Dragging a palette tile: a new bin follows the pointer over the viewport and drops on release;

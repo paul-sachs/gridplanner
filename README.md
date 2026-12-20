@@ -8,7 +8,18 @@ Status: early development (slice 2: dividers, label tabs and scoops).
 
 - Drawer setup: inner width × depth × height and headroom (mm or inches), printer bed preset
   (Bambu A1 mini, A1 / P1 / X1, Prusa MK4, custom).
-- A 3D drawer: orbit (drag empty space or right-drag), zoom (scroll / pinch), 3D / Top / Side presets.
+- A 3D drawer with 3D / Top / Side presets, and the same camera in the bin editor (listed under
+  View in the right panel):
+  - Orbit: drag empty space, or right-drag.
+  - Pan: middle-drag, or ⇧-drag anywhere (⌥ still means resize, so ⌥⇧-drag resizes); two-finger
+    trackpad scroll; ⇧-wheel pans sideways; arrow keys or WASD (⇧ for bigger steps).
+  - Zoom: a mouse wheel, pinch, ⌘-scroll or Ctrl-scroll; + and −.
+  - F frames the selected bin, or the whole drawer; 0 or Home resets the view.
+  - The view's centre stays within 30 mm of the drawer, and the pan is saved with the camera.
+  - Rune doesn't name the scrolling device, so a scroll counts as a trackpad when it is
+    point-precise and starts with a gesture phase (or coasts as momentum). A free-spinning wheel
+    sends precise deltas with no phase and zooms like a wheel. On the web, browsers send no
+    phases, so two-finger scrolling zooms there; ⇧-drag and the keys still pan.
 - Drag bins in from the palette (or click to add), drag to move with grid snapping; bins fall onto
   whatever is under them, mixed heights included. Select a bin to change its size or delete it.
 - Checks: a stacked bin is supported only when every cell under it has the same top height; stacks
