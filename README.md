@@ -138,8 +138,10 @@ cargo build --profile release-lean -p gridplanner --no-default-features --featur
 ```
 
 Headless (debug builds include Rune's tooling): `target/debug/gridplanner --snap out.png --scene issues`,
-`--tree tree.json`, or `--script crates/app/scripts/demo.json --video demo.mp4` (add
-`--features keys-overlay` and `--pointer` to show the pointer).
+`--tree tree.json`, or `--script crates/app/scripts/demo.json --size 1600x1000 --video demo.mp4` (add
+`--features keys-overlay` and `--pointer` to show the pointer). The demo script tours the app at that
+window size: tray drop, move, ⌥-resize, rotate, the bin menu, ⌘K, pan and zoom, the bin editor,
+drawer setup, export and undo. The other scripts there predate the current layout's coordinates.
 
 ## Web build
 
