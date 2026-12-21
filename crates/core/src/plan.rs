@@ -45,7 +45,7 @@ pub struct Bin {
     /// side's extension grows only the cells along that side that are on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off: Vec<[i32; 2]>,
-    /// Dividers, label tab and scoop (plan format 2; absent in older plans), in mm from the
+    /// Dividers, label tabs and scoops (plan format 2; absent in older plans), in mm from the
     /// front-left corner of the bin's whole footprint, extensions included.
     #[serde(default)]
     pub inside: Inside,
@@ -123,7 +123,7 @@ impl Bin {
             || (f[3].is_some() && y >= self.y + self.d)
     }
 
-    /// Whether the bin is tall enough for its dividers, tab and scoop to be built.
+    /// Whether the bin is tall enough for its dividers, tabs and scoops to be built.
     pub fn has_room_inside(&self) -> bool {
         self.h >= INSIDE_MIN_UNITS
     }
@@ -300,6 +300,15 @@ impl Plan {
         }
     }
 
+    /// Turns old plans' label and scoop switches into tabs and scoops on the walls they stood on
+    /// (see `Inside::migrate`).
+    pub(crate) fn migrate(&mut self) {
+        for i in 0..self.bins.len() {
+            let fp = self.footprint(&self.bins[i]);
+            self.bins[i].inside.migrate(&fp);
+        }
+    }
+
     /// Edits a bin's insides, given its footprint; returns what `f` returns, or None for no such
     /// bin.
     pub fn edit_inside<R>(&mut self, id: u32, f: impl FnOnce(&mut Inside, &Footprint) -> R) -> Option<R> {
@@ -320,6 +329,9 @@ impl Plan {
         let now = self.ext_mm(&self.bins[i]);
         if now != ext {
             self.bins[i].inside.shift([now[0] - ext[0], now[1] - ext[1]], span);
+        } else if self.inside_span(&self.bins[i]) != span {
+            // Tabs and scoops on the far walls follow them.
+            self.bins[i].inside.shift_items([0.0, 0.0], span);
         }
         let fp = self.footprint(&self.bins[i]);
         self.bins[i].inside.fit(&fp);
@@ -684,6 +696,8 @@ impl Plan {
         let by = [corner[0] - now[0], corner[1] - now[1]];
         if by != [0.0, 0.0] {
             self.bins[i].inside.shift(by, before.1);
+        } else if self.inside_span(&self.bins[i]) != before.1 {
+            self.bins[i].inside.shift_items(by, before.1);
         }
         let fp = self.footprint(&self.bins[i]);
         self.bins[i].inside.fit(&fp);
@@ -740,7 +754,8 @@ impl Plan {
     }
 
     /// Turns a bin a quarter clockwise (seen from above) about its middle: its shape, its
-    /// extensions (kept where the turned side still meets a partial cell) and its dividers.
+    /// extensions (kept where the turned side still meets a partial cell), its dividers, tabs and
+    /// scoops.
     pub fn rotate(&mut self, id: u32) {
         let Some(i) = self.index(id) else { return };
         let g = self.grid();
@@ -790,6 +805,17 @@ impl Plan {
             dv.at = p[across];
             dv.from = p[along].min(q[along]);
             dv.to = p[along].max(q[along]);
+        }
+        let k = [new_span[0] / span[1], new_span[1] / span[0]];
+        for it in inside.tabs.iter_mut().chain(inside.scoops.iter_mut()) {
+            let ([u0, v0], [u1, v1]) = (it.point(it.from, 0.0), it.point(it.to, 0.0));
+            let p = [v0 * k[0], (span[0] - u0) * k[1]];
+            let q = [v1 * k[0], (span[0] - u1) * k[1]];
+            it.facing = it.facing.turned_cw();
+            let (along, across) = if it.facing.axis() == crate::Axis::X { (0, 1) } else { (1, 0) };
+            it.at = p[across];
+            it.from = p[along].min(q[along]);
+            it.to = p[along].max(q[along]);
         }
         let fp = self.footprint(&self.bins[i]);
         self.bins[i].inside.fit(&fp);
