@@ -3,6 +3,7 @@
 //! no geometry.
 
 mod drawer;
+mod edge;
 mod editor;
 mod file;
 mod inside;
@@ -14,6 +15,10 @@ mod shape;
 mod share;
 
 pub use drawer::{Drawer, Pad, Pins, Printer, Units};
+pub use edge::{
+    CHAMFER_ANGLES, COVE_RADII, EDGE_BASE, EDGE_KINDS, EDGE_TOP_MARGIN, EdgeCheck, EdgeProfile, FLAT_OK,
+    PRINTABLE_ANGLE, STEP_HEIGHTS, edge_cap,
+};
 pub use editor::Editor;
 pub use file::{FileError, PLAN_VERSION, from_json, to_json};
 pub use inside::{

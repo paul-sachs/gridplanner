@@ -3,9 +3,12 @@
 //! spacerless frame's padding.
 
 use boolmesh::prelude::{Manifold, OpType, compute_boolean};
-use gridplanner_core::{Axis, DIVIDER_T, Footprint, INSIDE_DROP, INSIDE_MIN_UNITS, Inside, LIP, PITCH, UNIT};
+use gridplanner_core::{
+    Axis, DIVIDER_T, EdgeProfile, Footprint, INSIDE_DROP, INSIDE_MIN_UNITS, Inside, LIP, PITCH, UNIT,
+};
 
 use crate::Mesh;
+use crate::edge::{Floating, clip_boxes};
 use crate::shape::{Outline, Ring, cuboid, inset, loft, loft_points, mesh, orient, solid, subtract, union};
 
 /// Each bin is this much smaller than its cells, in total per axis.
@@ -110,6 +113,23 @@ pub fn divider_boxes_shape(
         .collect()
 }
 
+/// [`divider_boxes_shape`] for a bin with floating edges: where a divider runs out over a floating
+/// side it is cut into slices that stand on the overhang's raised floor, as the built bin has it.
+pub fn divider_boxes_edges(
+    gx: u32,
+    gy: u32,
+    units: u32,
+    ext: [f64; 4],
+    edges: &[EdgeProfile; 4],
+    off: &[[i32; 2]],
+    inside: &Inside,
+) -> Vec<[f64; 6]> {
+    let boxes = divider_boxes_shape(gx, gy, units, ext, off, inside);
+    let (hw, hd) = (gx.max(1) as f64 * PITCH / 2.0, gy.max(1) as f64 * PITCH / 2.0);
+    let sides = Floating::sides(ext.map(|e| e.max(0.0)), edges, units.max(1), [-hw, -hd, hw, hd]);
+    clip_boxes(boxes, &sides, 2.0)
+}
+
 /// The cells a bin covers, partial cells included, [x0, y0, x1, y1] mm about its whole cells'
 /// centre.
 fn footprint(gx: u32, gy: u32, ext: [f64; 4]) -> [f64; 4] {
@@ -176,7 +196,7 @@ fn scoop_at(x0: f64, x1: f64, y: f64, units: u32) -> Manifold {
 /// straight through at a corner) and nests in the lip of an extended bin below. Insides span the
 /// whole footprint, extensions included. The origin stays at the centre of the whole cells.
 pub fn bin_ext_with(gx: u32, gy: u32, units: u32, ext: [f64; 4], inside: &Inside) -> Mesh {
-    build(gx, gy, units, ext, &[], inside, false)
+    build(gx, gy, units, ext, &[EdgeProfile::Straight; 4], &[], inside, false)
 }
 
 /// A shaped bin: a `gx` × `gy` box of cells with the `off` cells ([column, row] from its
@@ -186,15 +206,36 @@ pub fn bin_ext_with(gx: u32, gy: u32, units: u32, ext: [f64; 4], inside: &Inside
 /// walls. Extensions grow the cells along that side that are on. The origin is the centre of the
 /// whole box of cells.
 pub fn bin_shape_with(gx: u32, gy: u32, units: u32, ext: [f64; 4], off: &[[i32; 2]], inside: &Inside) -> Mesh {
-    build(gx, gy, units, ext, off, inside, false)
+    build(gx, gy, units, ext, &[EdgeProfile::Straight; 4], off, inside, false)
+}
+
+/// A bin like [`bin_shape_with`] whose extended sides may float (`edges`, left, front, right,
+/// back): a floating side has no feet in its partial cells, and its underside rises from the
+/// body's bottom at the last whole cell's grid line along the profile to the outer face (capped
+/// 4 mm under the top), with the cavity's floor raised to follow it 1.2 mm above. Dividers, tab
+/// and scoop are trimmed to the underside. Straight sides, and sides that aren't extended, are
+/// built as before.
+#[allow(clippy::too_many_arguments)]
+pub fn bin_edges_with(
+    gx: u32,
+    gy: u32,
+    units: u32,
+    ext: [f64; 4],
+    edges: &[EdgeProfile; 4],
+    off: &[[i32; 2]],
+    inside: &Inside,
+) -> Mesh {
+    build(gx, gy, units, ext, edges, off, inside, false)
 }
 
 /// Builds a bin; `general` takes the shaped-bin path even for a rectangle (for tests).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build(
     gx: u32,
     gy: u32,
     units: u32,
     ext: [f64; 4],
+    edges: &[EdgeProfile; 4],
     off: &[[i32; 2]],
     inside: &Inside,
     general: bool,
@@ -225,11 +266,18 @@ pub(crate) fn build(
     let cols = bands(gx, hw, ext[0], ext[2], c[0]);
     let rows = bands(gy, hd, ext[1], ext[3], c[1]);
     let fp = Footprint::new(gx as i32, gy as i32, ext, off);
+    let floating = Floating::sides(ext, edges, units, [-hw - c[0], -hd - c[1], hw - c[0], hd - c[1]]);
+    let floats = |k: usize| floating.iter().any(|f| f.side == k);
+    // Partial cells under a floating side get no foot.
+    let (nc, nr) = (cols.len(), rows.len());
+    let footless = |i: usize, j: usize| {
+        (floats(0) && i == 0) || (floats(2) && i == nc - 1) || (floats(1) && j == 0) || (floats(3) && j == nr - 1)
+    };
     let feet = Mesh::concat(
         rows.iter()
             .enumerate()
             .flat_map(|(j, &r)| cols.iter().enumerate().map(move |(i, &c)| (i, j, c, r)))
-            .filter(|&(i, j, _, _)| fp.cell(i as i64, j as i64))
+            .filter(|&(i, j, _, _)| fp.cell(i as i64, j as i64) && !footless(i, j))
             .map(|(_, _, c, r)| (c, r))
             .filter(|((a, b), (e, f))| (b - a).min(f - e) >= EXT_FOOT_MIN - 1e-9)
             .map(|((a, b), (e, f))| {
@@ -300,9 +348,14 @@ pub(crate) fn build(
         ]),
         None => cavity,
     };
-    s = subtract(&s, &cavity);
+    // Over a floating side the cavity's floor rises with the underside, and the underside is cut
+    // last, trimming anything inside that reaches below it.
+    let reach = hw.max(hd) + 60.0;
+    let cavity = floating.iter().filter_map(|f| f.floor_cut(reach)).fold(solid(&cavity), |m, cut| subtract(&m, &cut));
+    s = compute_boolean(&s, &cavity, OpType::Subtract).expect("subtract cavity");
+    let under = |s: Manifold| floating.iter().filter_map(|f| f.under_cut(reach)).fold(s, |m, cut| subtract(&m, &cut));
     if units < INSIDE_MIN_UNITS || inside.is_plain() {
-        return mesh(&s).translate([c[0], c[1], 0.0]);
+        return mesh(&under(s)).translate([c[0], c[1], 0.0]);
     }
     let mut parts: Option<Manifold> = None;
     let mut add = |m: Manifold| {
@@ -349,5 +402,5 @@ pub(crate) fn build(
         let parts = compute_boolean(&parts, &solid(&clip), OpType::Intersect).expect("trim insides");
         s = compute_boolean(&s, &parts, OpType::Add).expect("add insides");
     }
-    mesh(&s).translate([c[0], c[1], 0.0])
+    mesh(&under(s)).translate([c[0], c[1], 0.0])
 }

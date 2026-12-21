@@ -686,6 +686,46 @@ impl State {
         });
     }
 
+    /// In the bin editor, looks at the bin level from beside it so one side's edge profile shows
+    /// in outline: from the front for the left and right sides, from the right for the front and
+    /// back.
+    pub fn bin_side_view(&mut self, side: usize) {
+        let Some(b) = self.editing.and_then(|id| self.ed.plan.bin(id)).cloned() else { return };
+        let o = bin_origin(self.plan(), &b);
+        let [w, d] = self.plan().inside_span(&b);
+        let h = (b.h as f64 * UNIT + LIP) as f32;
+        let across = if side.is_multiple_of(2) { w } else { d } as f32;
+        let base = (BIN_REST_Z + b.z as f64 * UNIT) as f32;
+        let centre = Vec3::new((o[0] + w / 2.0) as f32, base + h * 0.5, -((o[1] + d / 2.0) as f32));
+        let yaw = if side.is_multiple_of(2) { 0.0 } else { std::f32::consts::FRAC_PI_2 };
+        self.fly_to(Camera { yaw, pitch: 0.06, dist: (across.max(h) * 2.4).max(140.0), target: centre });
+    }
+
+    /// Whether the bin editor is looking at the bin level from beside it.
+    pub fn side_on(&self) -> bool {
+        self.cam.pitch < 0.2
+    }
+
+    /// Sets how one side of the selected bin's extension is shaped, as one undoable step, and
+    /// turns the editor to look at that side's profile.
+    pub fn set_edge(
+        &mut self,
+        side: usize,
+        f: impl FnOnce(gridplanner_core::EdgeProfile) -> gridplanner_core::EdgeProfile,
+    ) {
+        let Some(id) = self.selected else { return };
+        self.ed.edit(|p| {
+            if let Some(e) = p.bin(id).map(|b| f(b.edges[side])) {
+                p.set_edge(id, side, e);
+            }
+        });
+        if self.editing.is_some() && !self.side_on() {
+            self.bin_side_view(side);
+        } else {
+            self.bump();
+        }
+    }
+
     /// Whether the bin editor is looking straight down.
     pub fn top_down(&self) -> bool {
         self.cam.pitch > 1.4
@@ -993,6 +1033,42 @@ fn scene_editor_extended_3d(s: &mut State) {
     s.bin_view(false);
 }
 
+/// The demo's extended bins with floating edges: the 2 × 1 chamfered at 45° over the right
+/// padding, the corner bin (5u) coved over the right and chamfered over the back.
+fn scene_edges(s: &mut State) {
+    use gridplanner_core::EdgeProfile;
+    let ids: Vec<u32> = s.ed.plan.bins.iter().rev().take(2).map(|b| b.id).collect();
+    let (corner, right) = (ids[0], ids[1]);
+    let p = &mut s.ed.plan;
+    p.resize(corner, 1, 1, 5);
+    p.set_edge(right, 2, EdgeProfile::Chamfer { angle: 45.0 });
+    p.set_edge(corner, 2, EdgeProfile::Cove { radius: 6.0 });
+    p.set_edge(corner, 3, EdgeProfile::Chamfer { angle: 45.0 });
+    s.selected = Some(corner);
+    s.bump();
+}
+
+fn scene_editor_edges(s: &mut State) {
+    scene_edges(s);
+    scene_editor_extended(s);
+    s.bin_view(false);
+}
+
+fn scene_editor_edges_side(s: &mut State) {
+    scene_edges(s);
+    scene_editor_extended(s);
+    s.bin_side_view(2);
+}
+
+/// The corner bin back at 3u: its 45° back edge is capped and needs supports.
+fn scene_editor_edges_supports(s: &mut State) {
+    scene_edges(s);
+    let id = s.ed.plan.bins.last().map(|b| b.id).unwrap_or(0);
+    s.ed.plan.resize(id, 1, 1, 3);
+    scene_editor_extended(s);
+    s.bin_side_view(3);
+}
+
 fn scene_editor_3d(s: &mut State) {
     s.edit_bin(6);
     s.bin_view(false);
@@ -1225,6 +1301,10 @@ pub fn start() {
             ("extended", scene_extended),
             ("editor-extended", scene_editor_extended),
             ("editor-extended-3d", scene_editor_extended_3d),
+            ("edges", scene_edges),
+            ("editor-edges", scene_editor_edges),
+            ("editor-edges-side", scene_editor_edges_side),
+            ("editor-edges-supports", scene_editor_edges_supports),
             ("resize-hover", scene_resize_hover),
             ("shaped", scene_shaped),
             ("shaped-top", scene_shaped_top),

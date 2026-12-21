@@ -61,7 +61,7 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
   brings back the plan you had. The web build then drops the fragment from the address bar, and
   your edits autosave as usual.
 - Undo / redo (⌘Z / ⇧⌘Z), save and open plans (versioned JSON; format 2 adds bin insides, 3 extensions
-  into partial cells, 4 shaped bins, 5 print settings; older plans still open).
+  into partial cells, 4 shaped bins, 5 print settings, 6 edge profiles; older plans still open).
 - Export kit (⇧⌘E): pick **STL zip**, **3MF project** or **Both** in the Kit panel.
   - The STL zip has one STL per baseplate piece and per bin size, a pin-fit test, and `parts-list.txt`.
   - The 3MF is a Bambu Studio / OrcaSlicer project with every part, in its quantity, packed onto named
@@ -115,6 +115,17 @@ corner partial pockets alike, and nest in the lip of an extended bin below). An 
 held only where every cell under it, partial cells included, is filled at its level. Its dividers are
 measured across the whole footprint, so they can split the extension too; when an extension comes or
 goes, dividers stay put and walls that met the outer wall follow it.
+
+Each extended side can also **float** over its partial cell instead of standing in it (KrissGrab's
+floating extensions): in the bin editor's Edges section pick Straight, Chamfer (30–75°), Cove (a
+radius that turns to 45°) or Step (a flat underside at a height). A floating side has no feet in its
+partial cells and needs nothing under them, so it clears a drawer wall's slope, fillet or lip, and a
+stacked bin can overhang a lower one. Its underside starts at the body's bottom (4.75 mm, above the
+4.2 mm frame) on the last whole cell's line and rises outward; the cavity floor follows it 1.2 mm
+above, and the profile is capped flat 4 mm under the bin's top. Chamfers of 45° or more and coves print
+without supports; the editor and parts list say when a profile doesn't (a shallow chamfer, a flat
+over 5 mm, or a bin too short for the slope: a 45° edge over 26 mm needs 5u). Files are named by
+profile, e.g. `bin-1x2x5-r9-b26c45.stl` (c chamfer angle, v cove radius, s step height).
 
 In the 3D view, drag a bin to move it; hold ⌥ and drag a side to resize it or the top to change its
 height.
