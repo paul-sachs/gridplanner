@@ -557,7 +557,7 @@ fn shapes() -> Vec<Shape> {
 fn the_shaped_path_builds_a_rectangle_like_the_plain_one() {
     for (gx, gy, u, ext) in [(1, 1, 3, [0.0; 4]), (3, 2, 6, [0.0; 4]), (2, 1, 3, [0.0, 0.0, 9.0, 26.0])] {
         let plain = bin_ext(gx, gy, u, ext);
-        let general = crate::bin::build(gx, gy, u, ext, &[], &Inside::default(), true);
+        let general = crate::bin::build(gx, gy, u, ext, &[EdgeProfile::Straight; 4], &[], &Inside::default(), true);
         let c = assert_watertight("general rectangle", &general);
         assert_eq!(c.euler, 2);
         let (a, b) = (c.volume_mm3, check(&plain).volume_mm3);
@@ -964,4 +964,273 @@ fn parts_list_reports_plates_and_totals() {
     assert!(g > 100.0 && g < 400.0 && m > 30.0, "{g} g, {m} m");
     let t = k.summary.minutes().unwrap();
     assert!(t > 4.0 * 60.0 && t < 12.0 * 60.0, "{t} min");
+}
+
+/// Floating-edge variants: (gx, gy, units, ext, edges).
+fn floating_cases() -> Vec<(&'static str, [u32; 3], [f64; 4], [EdgeProfile; 4])> {
+    use EdgeProfile::*;
+    let c45 = Chamfer { angle: 45.0 };
+    vec![
+        ("right chamfer", [1, 1, 5], [0.0, 0.0, 9.0, 0.0], [Straight, Straight, c45, Straight]),
+        ("back chamfer, right straight", [1, 2, 5], [0.0, 0.0, 9.0, 26.0], [Straight, Straight, Straight, c45]),
+        ("both chamfer", [2, 2, 6], [0.0, 0.0, 9.0, 26.0], [Straight, Straight, c45, c45]),
+        ("cove back", [1, 1, 6], [0.0, 0.0, 0.0, 26.0], [Straight, Straight, Straight, Cove { radius: 10.0 }]),
+        ("cove left 60", [2, 1, 4], [12.0, 0.0, 0.0, 0.0], [Cove { radius: 30.0 }, Straight, Straight, Straight]),
+        ("steep front", [1, 1, 4], [0.0, 14.0, 0.0, 0.0], [Straight, Chamfer { angle: 60.0 }, Straight, Straight]),
+        ("step right", [1, 1, 3], [0.0, 0.0, 9.0, 0.0], [Straight, Straight, Step { height: 4.0 }, Straight]),
+        ("step 0", [1, 1, 3], [0.0, 0.0, 9.0, 0.0], [Straight, Straight, Step { height: 0.0 }, Straight]),
+        ("capped back", [1, 1, 3], [0.0, 0.0, 9.0, 26.0], [Straight, Straight, c45, c45]),
+        ("1u", [1, 1, 1], [0.0, 0.0, 9.0, 0.0], [Straight, Straight, c45, Straight]),
+    ]
+}
+
+fn floating_inside() -> Inside {
+    let mut inside = Inside { label: true, scoop: true, ..Inside::default() };
+    // One wall across the bin running out over the right edge, one along the back extension.
+    inside.dividers.push(line(Axis::X, 20.0, 0.0, 51.0));
+    inside.dividers.push(line(Axis::Y, 25.0, 0.0, 68.0));
+    inside
+}
+
+#[test]
+fn floating_edges_are_watertight_with_and_without_insides() {
+    for (name, [gx, gy, u], ext, edges) in floating_cases() {
+        let m = bin_edges_with(gx, gy, u, ext, &edges, &[], &Inside::default());
+        let c = assert_watertight(name, &m);
+        assert_eq!(c.euler, 2, "{name}: one solid without holes");
+        // The outline is the extended one.
+        let (lo, hi) = m.bounds();
+        let (hw, hd) = (gx as f64 * 21.0, gy as f64 * 21.0);
+        assert!(close(hi[0], hw + ext[2] - 0.25, 1e-6) && close(lo[0], -hw - ext[0] + 0.25, 1e-6), "{name}");
+        assert!(close(hi[1], hd + ext[3] - 0.25, 1e-6) && close(lo[1], -hd - ext[1] + 0.25, 1e-6), "{name}");
+        assert!(close(hi[2], u as f64 * 7.0 + LIP, 1e-6), "{name}");
+        // Less material than the straight bin, never more.
+        let straight = check(&bin_ext(gx, gy, u, ext)).volume_mm3;
+        assert!(c.volume_mm3 < straight + 1e-6, "{name}: {} vs {straight}", c.volume_mm3);
+        let inner = bin_edges_with(gx, gy, u, ext, &edges, &[], &floating_inside());
+        assert_watertight(&format!("{name} with insides"), &inner);
+        assert_eq!(check(&inner).euler, 2, "{name} with insides");
+    }
+    // Straight edges build exactly the bin they always did.
+    let ext = [0.0, 0.0, 9.0, 26.0];
+    assert_eq!(
+        bin_edges_with(1, 2, 3, ext, &[EdgeProfile::Straight; 4], &[], &Inside::default()),
+        bin_ext(1, 2, 3, ext)
+    );
+    // A profile on a side that isn't extended does nothing.
+    let unused =
+        [EdgeProfile::Chamfer { angle: 45.0 }, EdgeProfile::Straight, EdgeProfile::Straight, EdgeProfile::Straight];
+    assert_eq!(bin_edges_with(1, 1, 3, [0.0; 4], &unused, &[], &Inside::default()), bin(1, 1, 3));
+}
+
+/// The underside's u (mm out from the grid line) where it reaches `rise` above the body's bottom.
+fn reach_at(p: &EdgeProfile, width: f64, units: u32, rise: f64) -> f64 {
+    let pts = p.underside(width, edge_cap(units));
+    for s in pts.windows(2) {
+        if rise >= s[0][1] - 1e-12 && rise <= s[1][1] + 1e-12 && s[1][1] > s[0][1] {
+            return s[0][0] + (rise - s[0][1]) / (s[1][1] - s[0][1]) * (s[1][0] - s[0][0]);
+        }
+    }
+    width
+}
+
+#[test]
+fn floating_edges_follow_their_profile_in_section() {
+    // Sliced across each floating side through the middle of the bin: below the body's bottom
+    // only the whole cells' feet stand; above it the material ends exactly on the underside;
+    // over the ramp the floor is 1.2 mm thick square to it; above the ramp the outer wall is 1.2 mm
+    // thick at the outer face.
+    for (name, [gx, gy, u], ext, edges) in floating_cases() {
+        let m = bin_edges_with(gx, gy, u, ext, &edges, &[], &Inside::default());
+        let (hw, hd) = (gx as f64 * 21.0, gy as f64 * 21.0);
+        for k in 0..4 {
+            let p = edges[k];
+            if ext[k] <= 0.0 || !p.is_floating() {
+                continue;
+            }
+            // Coordinates along the slice: x for left/right, y for front/back, signed outward.
+            let along_x = k % 2 == 0;
+            let sign = if k < 2 { -1.0 } else { 1.0 };
+            let line = if along_x { hw } else { hd };
+            let at = if along_x { (ext[3] - ext[1]) / 4.0 } else { (ext[2] - ext[0]) / 4.0 };
+            let outer = |z: f64| {
+                let s = section(&m, z, along_x, at);
+                // The outermost material on this side, as u from the grid line.
+                s.iter().map(|iv| if sign > 0.0 { iv[1] - line } else { -iv[0] - line }).fold(f64::MIN, f64::max)
+            };
+            // No foot under the floating side.
+            for z in [0.5, 2.0, 4.0] {
+                assert!(outer(z) < -0.25 + 1e-6, "{name} side {k} z {z}: material past the grid line: {}", outer(z));
+            }
+            let cap = edge_cap(u);
+            let top_rise = p.underside(ext[k], cap).last().unwrap()[1];
+            let n = 8;
+            for i in 1..n {
+                let rise = top_rise * i as f64 / n as f64;
+                if rise < 0.05 {
+                    continue;
+                }
+                let z = EDGE_BASE + rise;
+                let want = reach_at(&p, ext[k], u, rise);
+                let got = outer(z);
+                assert!(
+                    close(got, want, 0.02),
+                    "{name} side {k} z {z:.2}: material ends at u {got:.3}, profile {want:.3}"
+                );
+            }
+            // Above the underside's end: the outer wall at the outer face.
+            let z_wall = EDGE_BASE + top_rise + 3.0;
+            if z_wall < u as f64 * 7.0 - 2.0 {
+                let s = section(&m, z_wall, along_x, at);
+                let iv = if sign > 0.0 { *s.last().unwrap() } else { s[0] };
+                let (a, b) = if sign > 0.0 { (iv[0] - line, iv[1] - line) } else { (-iv[1] - line, -iv[0] - line) };
+                assert!(close(b, ext[k] - 0.25, 1e-6), "{name} side {k}: outer face at {b}");
+                assert!(close(b - a, 1.2, 1e-6), "{name} side {k}: outer wall {a}..{b}");
+            }
+            // Over a 45° chamfer the ramp's floor is 1.2 mm thick square to it: 1.2√2 across.
+            if p == (EdgeProfile::Chamfer { angle: 45.0 }) && top_rise > 6.0 {
+                let z = EDGE_BASE + 4.0;
+                let s = section(&m, z, along_x, at);
+                let iv = if sign > 0.0 { *s.last().unwrap() } else { s[0] };
+                assert!(close(iv[1] - iv[0], 1.2 * 2f64.sqrt(), 0.01), "{name} side {k}: ramp {iv:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn printable_floating_edges_have_no_overhang_under_45_degrees() {
+    // Every downward-facing triangle out over a floating side (past its grid line, above the
+    // feet) is at least 45° from horizontal, unless the profile says it needs supports.
+    for (name, [gx, gy, u], ext, edges) in floating_cases() {
+        // Capping may leave up to FLAT_OK mm flat, which prints; this checks the profiles themselves.
+        let printable = (0..4).all(|k| {
+            let c = edges[k].check(ext[k], u);
+            ext[k] <= 0.0 || (c.printable() && c.flat_mm < 1e-9)
+        });
+        let m = bin_edges_with(gx, gy, u, ext, &edges, &[], &floating_inside());
+        let (hw, hd) = (gx as f64 * 21.0, gy as f64 * 21.0);
+        let mut worst: f64 = 0.0;
+        for t in &m.tri {
+            let [a, b, c] = t.map(|i| m.pos[i]);
+            let cen = [0, 1, 2].map(|j| (a[j] + b[j] + c[j]) / 3.0);
+            let over = (0..4).any(|k| {
+                ext[k] > 0.0
+                    && edges[k].is_floating()
+                    && match k {
+                        0 => cen[0] < -hw - 0.3,
+                        1 => cen[1] < -hd - 0.3,
+                        2 => cen[0] > hw + 0.3,
+                        _ => cen[1] > hd + 0.3,
+                    }
+            });
+            if !over || cen[2] < EDGE_BASE - 1e-6 {
+                continue;
+            }
+            let u1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let v1 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let n = [u1[1] * v1[2] - u1[2] * v1[1], u1[2] * v1[0] - u1[0] * v1[2], u1[0] * v1[1] - u1[1] * v1[0]];
+            let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            if l < 1e-9 {
+                continue;
+            }
+            worst = worst.min(n[2] / l);
+        }
+        if printable {
+            assert!(worst >= -(0.5f64.sqrt()) - 1e-3, "{name}: an overhang flatter than 45° (normal z {worst:.3})");
+        } else if !name.starts_with("1u") && name != "step 0" && name != "cove left 60" {
+            assert!(worst < -0.99, "{name} needs supports and has a flat underside: {worst}");
+        }
+    }
+}
+
+#[test]
+fn floating_dividers_in_the_preview_stay_above_the_underside() {
+    let ext = [0.0, 0.0, 9.0, 26.0];
+    let c45 = EdgeProfile::Chamfer { angle: 45.0 };
+    let edges = [EdgeProfile::Straight, EdgeProfile::Straight, c45, c45];
+    let inside = floating_inside();
+    let plain = divider_boxes_ext(1, 1, 6, ext, &inside);
+    let boxes = divider_boxes_edges(1, 1, 6, ext, &edges, &[], &inside);
+    assert!(boxes.len() > plain.len(), "the walls running out over the edges are sliced");
+    for b in &boxes {
+        for (k, line) in [(0usize, 21.0), (1, 21.0)] {
+            let u = b[k + 3] - line;
+            if u > 0.0 {
+                assert!(b[2] >= EDGE_BASE + c45.rise(9.0f64.min(u)).min(edge_cap(6)) - 1e-6 || k == 1, "{b:?}");
+            }
+        }
+        assert!(b[2] < b[5]);
+    }
+    // With straight edges nothing changes.
+    assert_eq!(divider_boxes_edges(1, 1, 6, ext, &[EdgeProfile::Straight; 4], &[], &inside), plain);
+}
+
+/// A floating back edge in the back-right corner of Paul's frame: the 1 × 2 bin of
+/// `extended_bins_seat_in_pauls_frame_partial_cells`, 5u, its right side straight (feet in the
+/// open 9 mm padding) and its back chamfered at 45° over the rimmed 26 mm padding. At every
+/// fixture height it stays clear of the frame; its right feet still reach into the partial cells,
+/// and nothing of it comes down into the back padding or the corner.
+#[test]
+fn a_floating_back_edge_seats_in_pauls_frame_corner() {
+    let fx: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/krissgrab-472x363.json")).unwrap();
+    let mut plan = Plan::new(Drawer {
+        width: 472.0,
+        depth: 363.0,
+        height: 100.0,
+        wall_gap: 0.5,
+        pad: [Pad::End, Pad::End],
+        ..Drawer::default()
+    });
+    let id = plan.add(10, 6, 1, 2, 5, 0);
+    plan.place(id, 11, 7);
+    plan.set_edge(id, 3, EdgeProfile::Chamfer { angle: 45.0 });
+    let b = plan.bin(id).unwrap().clone();
+    let ext = plan.ext_mm(&b);
+    assert_eq!(ext, [0.0, 0.0, 9.0, 26.0]);
+    assert!(plan.edge_notes(&b).is_empty(), "prints without supports at 5u");
+    let g = plan.grid();
+    let o = g.cell_origin(b.x, b.y);
+    let centre = [o[0] + b.w as f64 * PITCH / 2.0, o[1] + b.d as f64 * PITCH / 2.0];
+    let m = bin_edges_with(b.w as u32, b.d as u32, b.h, ext, &b.edges, &[], &Inside::default())
+        .translate([centre[0], centre[1], BIN_REST_Z]);
+    assert_watertight("Paul's corner bin", &m);
+    let back = g.grid[3];
+    for line in fx["partial_cell_sections"]["lines"].as_array().unwrap() {
+        let name = line["name"].as_str().unwrap();
+        let along_x = line["along"].as_str().unwrap() == "x";
+        let at = line["at"].as_f64().unwrap();
+        for (z, solid) in line["solid"].as_object().unwrap() {
+            let z: f64 = z.parse().unwrap();
+            let frame: Vec<[f64; 2]> =
+                solid.as_array().unwrap().iter().map(|s| [s[0].as_f64().unwrap(), s[1].as_f64().unwrap()]).collect();
+            let ours = section(&m, z, along_x, at);
+            for a in &ours {
+                for fr in &frame {
+                    assert!((fr[0] - a[1]).max(a[0] - fr[1]) > 0.1, "{name} z {z}: bin {a:?} hits the frame {fr:?}");
+                }
+                // Nothing reaches into the back padding below the body.
+                let reach_y = if along_x { at } else { a[1] };
+                assert!(reach_y < back, "{name} z {z}: material in the back padding: {a:?}");
+            }
+            if name.starts_with("right_pad") {
+                assert!(
+                    ours.iter().any(|a| a[0] > g.grid[2]),
+                    "{name} z {z}: a right foot in the partial cell: {ours:?}"
+                );
+            }
+        }
+    }
+    // Above the frame the body reaches over the back padding, rising at 45°.
+    let s = section(&m, EDGE_BASE + 10.0, false, centre[0]);
+    let end = s.last().unwrap()[1];
+    assert!(close(end, back + 10.0, 0.02), "underside 10 mm up is 10 mm out: {end} vs {}", back + 10.0);
+    // And the kit names it.
+    let k = kit(&plan);
+    assert!(
+        k.files.iter().any(|(n, _)| n == "bin-1x2x5-r9-b26c45.stl"),
+        "{:?}",
+        k.files.iter().map(|f| &f.0).collect::<Vec<_>>()
+    );
+    assert!(k.parts_list().contains("+26 mm back (floating, chamfer 45°)"), "{}", k.parts_list());
 }

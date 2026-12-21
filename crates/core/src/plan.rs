@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::edge::{self, EdgeProfile};
 use crate::shape::{self, Footprint, ShapeError};
 use crate::{BIN_REST_Z, Drawer, GridLayout, INSIDE_MIN_UNITS, Inside, LIP, Print, UNIT};
 
@@ -33,6 +34,12 @@ pub struct Bin {
     /// extensions). Only a side touching the grid's edge can extend.
     #[serde(default, skip_serializing_if = "no_ext")]
     pub ext: [bool; 4],
+    /// How each side's extension meets the frame (plan format 6; absent in older plans and when
+    /// every side is straight): straight down into the partial cell, or floating over it with a
+    /// chamfered, coved or stepped underside. A side that isn't extended keeps its profile, unused,
+    /// so pulling a bin in and out again doesn't lose it.
+    #[serde(default, skip_serializing_if = "edge::all_straight")]
+    pub edges: [EdgeProfile; 4],
     /// Cells of its box that are turned off, [column, row] from (x, y), sorted (plan format 4;
     /// absent in older plans and for rectangular bins). The rest stay one piece with no holes. A
     /// side's extension grows only the cells along that side that are on.
@@ -99,6 +106,21 @@ impl Bin {
         if shape::check(self.w, self.d, &self.off).is_err() || !shape::is_tight(self.w, self.d, &self.off) {
             self.off.clear();
         }
+    }
+
+    /// The profile of each side that is extended and floating, else None.
+    pub fn floating(&self) -> [Option<EdgeProfile>; 4] {
+        std::array::from_fn(|k| (self.ext[k] && self.edges[k].is_floating()).then_some(self.edges[k]))
+    }
+
+    /// Whether a cell of the extended grid is a partial cell under a floating side: it hangs
+    /// over whatever is there instead of standing on it.
+    pub fn floats_over(&self, x: i32, y: i32) -> bool {
+        let f = self.floating();
+        (f[0].is_some() && x < self.x)
+            || (f[1].is_some() && y < self.y)
+            || (f[2].is_some() && x >= self.x + self.w)
+            || (f[3].is_some() && y >= self.y + self.d)
     }
 
     /// Whether the bin is tall enough for its dividers, tab and scoop to be built.
@@ -312,6 +334,9 @@ impl Plan {
         for (k, mm) in self.ext_mm(b).iter().enumerate() {
             if b.ext[k] {
                 out.push_str(&format!(" +{}{}", fmt_mm(*mm), ["L", "F", "R", "B"][k]));
+                if b.edges[k].is_floating() {
+                    out.push_str(&format!(" {}", b.edges[k].describe()));
+                }
             }
         }
         out
@@ -345,14 +370,21 @@ impl Plan {
         self.bins.iter().filter(|b| b.id != except && b.has(x, y) && b.top() <= below).map(Bin::top).max()
     }
 
-    /// The tops under each cell of a bin's footprint, partial cells included, row by row.
+    /// The tops under each cell of a bin's footprint that stands on something, partial cells
+    /// included, row by row. Partial cells under a floating side hang over whatever is there, so
+    /// they are left out.
     fn under(&self, b: &Bin) -> Vec<Option<u32>> {
-        b.cell_list().into_iter().map(|(x, y)| self.cell_top(x, y, b.z, b.id)).collect()
+        b.cell_list()
+            .into_iter()
+            .filter(|&(x, y)| !b.floats_over(x, y))
+            .map(|(x, y)| self.cell_top(x, y, b.z, b.id))
+            .collect()
     }
 
     /// Whether every cell under the bin is held at exactly its level. Partial cells count like
     /// whole ones: an extended bin stacks only on bins that fill its partial cells at its level,
-    /// as its feet there stand on their lips.
+    /// as its feet there stand on their lips. A floating side's partial cells need nothing under
+    /// them.
     pub fn supported(&self, b: &Bin) -> bool {
         b.z == 0 || self.under(b).iter().all(|t| *t == Some(b.z))
     }
@@ -415,6 +447,7 @@ impl Plan {
             z: 0,
             color,
             ext: [false; 4],
+            edges: Default::default(),
             off: off.to_vec(),
             inside: Inside::default(),
         };
@@ -442,6 +475,7 @@ impl Plan {
             z: 0,
             color: 0,
             ext: [false; 4],
+            edges: Default::default(),
             off: off.to_vec(),
             inside: Inside::default(),
         };
@@ -660,6 +694,47 @@ impl Plan {
         Ok(true)
     }
 
+    /// Sets how one side (0 left, 1 front, 2 right, 3 back) of a bin's extension is shaped,
+    /// within the profile's limits. Returns whether anything changed.
+    pub fn set_edge(&mut self, id: u32, side: usize, profile: EdgeProfile) -> bool {
+        let Some(i) = self.index(id) else { return false };
+        if side > 3 {
+            return false;
+        }
+        let profile = profile.clamped();
+        let changed = self.bins[i].edges[side] != profile;
+        self.bins[i].edges[side] = profile;
+        changed
+    }
+
+    /// One sentence per floating side of a bin that won't print without supports, saying why and
+    /// how to fix it.
+    pub fn edge_notes(&self, b: &Bin) -> Vec<String> {
+        let ext = self.ext_mm(b);
+        let mut out = Vec::new();
+        for (k, p) in b.floating().iter().enumerate() {
+            let Some(p) = p else { continue };
+            let side = ["Left", "Front", "Right", "Back"][k];
+            let c = p.check(ext[k], b.h);
+            if c.printable() {
+                continue;
+            }
+            let why = if c.shallow {
+                format!("a chamfer under {}° needs supports — make it steeper", fmt_mm(edge::PRINTABLE_ANGLE))
+            } else if c.capped && !matches!(p, EdgeProfile::Step { .. }) {
+                format!(
+                    "{} mm of it is flat and needs supports — make the bin {}u or taller",
+                    fmt_mm(c.flat_mm),
+                    p.units_needed(ext[k])
+                )
+            } else {
+                format!("its {} mm flat underside needs supports — try a chamfer or cove", fmt_mm(c.flat_mm))
+            };
+            out.push(format!("{side} edge ({}): {why}.", p.describe()));
+        }
+        out
+    }
+
     /// Turns a bin a quarter clockwise (seen from above) about its middle: its shape, its
     /// extensions (kept where the turned side still meets a partial cell) and its dividers.
     pub fn rotate(&mut self, id: u32) {
@@ -694,6 +769,8 @@ impl Plan {
         b.off = shape::rotate_cw(old.w, old.d, &old.off);
         (b.x, b.y, b.w, b.d) = (x, y, w, d);
         b.ext = ext;
+        let p = old.edges;
+        b.edges = [p[1], p[2], p[3], p[0]];
         b.drop_stale_ext(&g);
         let new_span = self.inside_span(&self.bins[i]);
         let inside = &mut self.bins[i].inside;

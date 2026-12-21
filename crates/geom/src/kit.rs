@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use gridplanner_core::{PITCH, Plan, PlateLayout, fmt_mm};
+use gridplanner_core::{EdgeProfile, PITCH, Plan, PlateLayout, fmt_mm};
 
 use crate::plates::{PartKind, PartStats, PrintSummary, part_specs, summary_of};
 use crate::{Mesh, pin_fit_test, pin_positions};
@@ -92,10 +92,18 @@ pub fn kit(plan: &Plan) -> Kit {
     list.push_str(&summary.report());
 
     let issues = plan.issues();
-    if !issues.is_empty() {
+    let edge_notes: Vec<String> = plan
+        .bins
+        .iter()
+        .flat_map(|b| plan.edge_notes(b).into_iter().map(move |n| format!("Bin {}: {n}", b.id)))
+        .collect();
+    if !issues.is_empty() || !edge_notes.is_empty() {
         let _ = writeln!(list, "\nWarnings:");
         for i in issues {
             let _ = writeln!(list, "  - {}", i.message(plan));
+        }
+        for n in edge_notes {
+            let _ = writeln!(list, "  - {n}");
         }
     }
     files.insert(0, ("parts-list.txt".to_string(), list.into_bytes()));
@@ -105,10 +113,16 @@ pub fn kit(plan: &Plan) -> Kit {
 /// A bin's file name without extension: "bin-2x1x3", or "bin-2x1x3-r9-b26" when it extends
 /// into partial cells (sides l, f, r, b; mm).
 pub fn bin_name(w: i32, d: i32, h: u32, ext: [f64; 4]) -> String {
+    bin_name_edges(w, d, h, ext, &[EdgeProfile::Straight; 4])
+}
+
+/// [`bin_name`] with each floating side's profile after its extension: "bin-1x2x5-r9-b26c45"
+/// (c chamfer angle, v cove radius, s step height).
+pub fn bin_name_edges(w: i32, d: i32, h: u32, ext: [f64; 4], edges: &[EdgeProfile; 4]) -> String {
     let mut s = format!("bin-{w}x{d}x{h}");
     for (k, e) in ext.iter().enumerate() {
         if *e > 0.0 {
-            s.push_str(&format!("-{}{}", ["l", "f", "r", "b"][k], fmt_mm(*e)));
+            s.push_str(&format!("-{}{}{}", ["l", "f", "r", "b"][k], fmt_mm(*e), edges[k].code()));
         }
     }
     s

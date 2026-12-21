@@ -3,6 +3,7 @@
 
 mod baseplate;
 mod bin;
+mod edge;
 mod kit;
 mod mesh;
 mod plates;
@@ -14,10 +15,11 @@ pub use baseplate::{
     Opening, PIN_CHAMFER, PIN_Z, PiecePreview, RIM_MIN, openings, piece, piece_preview, pin_fit_test, pin_positions,
 };
 pub use bin::{
-    BIN_CLEARANCE, BIN_RADIUS, CAVITY_FLOOR, EXT_FOOT_MIN, FOOT_H, SCOOP_R, TAB_DEPTH, bin, bin_ext, bin_ext_with,
-    bin_shape_with, bin_with, divider_boxes, divider_boxes_ext, divider_boxes_shape, inside_top,
+    BIN_CLEARANCE, BIN_RADIUS, CAVITY_FLOOR, EXT_FOOT_MIN, FOOT_H, SCOOP_R, TAB_DEPTH, bin, bin_edges_with, bin_ext,
+    bin_ext_with, bin_shape_with, bin_with, divider_boxes, divider_boxes_edges, divider_boxes_ext, divider_boxes_shape,
+    inside_top,
 };
-pub use kit::{Kit, PROJECT_NAME, bin_name, kit};
+pub use kit::{Kit, PROJECT_NAME, bin_name, bin_name_edges, kit};
 pub use mesh::{Check, Mesh, check};
 pub use plates::{
     PART_GAP, PLATE_EDGE, PartKind, PartSpec, PartStats, Placement, Plate, PrintSummary, StatsCache, filament_weight,

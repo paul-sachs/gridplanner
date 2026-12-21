@@ -5,10 +5,10 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 
 use gridplanner_core::{
-    GridLayout, Inside, LIP, Piece, Pins, Plan, PlateLayout, Print, Printer, UNIT, fmt_mm, shape_kind,
+    EdgeProfile, GridLayout, Inside, LIP, Piece, Pins, Plan, PlateLayout, Print, Printer, UNIT, fmt_mm, shape_kind,
 };
 
-use crate::{Mesh, bin_shape_with, piece, pin_fit_test, pin_positions};
+use crate::{Mesh, bin_edges_with, piece, pin_fit_test, pin_positions};
 
 /// Space kept between the bed's edge and any part, mm (as Printer::usable).
 pub const PLATE_EDGE: f64 = 2.0;
@@ -35,7 +35,7 @@ pub enum PartKind {
 enum Source {
     Piece { grid: GridLayout, piece: Piece, pins: Pins, label: String },
     PinTest(Pins),
-    Bin { w: u32, d: u32, h: u32, ext: [f64; 4], off: Vec<[i32; 2]>, inside: Inside },
+    Bin { w: u32, d: u32, h: u32, ext: [f64; 4], edges: [EdgeProfile; 4], off: Vec<[i32; 2]>, inside: Inside },
 }
 
 /// One distinct part of the kit and how many to print.
@@ -73,7 +73,7 @@ impl PartSpec {
                 m.translate([-lo[0], -lo[1], -lo[2]])
             }
             Source::PinTest(pins) => pin_fit_test(pins).0,
-            Source::Bin { w, d, h, ext, off, inside } => bin_shape_with(*w, *d, *h, *ext, off, inside),
+            Source::Bin { w, d, h, ext, edges, off, inside } => bin_edges_with(*w, *d, *h, *ext, edges, off, inside),
         }
     }
 }
@@ -108,21 +108,24 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
 
     // Identical bins share a file: same size, extensions (to 0.01 mm), shape and insides (as
     // built).
-    type Key = (i32, i32, u32, [i64; 4], Vec<[i32; 2]>);
-    let mut bins: Vec<(Key, Inside, usize)> = Vec::new();
+    // Edge profiles count only on extended sides; their codes ("c45") key them.
+    type Key = (i32, i32, u32, [i64; 4], [String; 4], Vec<[i32; 2]>);
+    let mut bins: Vec<(Key, Inside, usize, [EdgeProfile; 4])> = Vec::new();
     for b in &plan.bins {
         let inside = if b.has_room_inside() { b.inside.clone() } else { Inside::default() };
         let inside = Inside { grid: Default::default(), ..inside };
         let ext = plan.ext_mm(b).map(|e| (e * 100.0).round() as i64);
-        let key = (b.w, b.d, b.h, ext, b.off.clone());
-        match bins.iter_mut().find(|(k, i, _)| *k == key && *i == inside) {
+        let edges: [EdgeProfile; 4] =
+            std::array::from_fn(|k| if ext[k] > 0 { b.edges[k] } else { EdgeProfile::Straight });
+        let key = (b.w, b.d, b.h, ext, edges.map(|e| e.code()), b.off.clone());
+        match bins.iter_mut().find(|(k, i, _, _)| *k == key && *i == inside) {
             Some(e) => e.2 += 1,
-            None => bins.push((key, inside, 1)),
+            None => bins.push((key, inside, 1, edges)),
         }
     }
     bins.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.dividers.len().cmp(&b.1.dividers.len())));
     let mut names: HashMap<String, usize> = HashMap::new();
-    for ((w, dd, h, ext, off), inside, n) in bins {
+    for ((w, dd, h, ext, _, off), inside, n, edges) in bins {
         let ext = ext.map(|e| e as f64 / 100.0);
         let mut tags = Vec::new();
         let mut words = Vec::new();
@@ -138,8 +141,12 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
         let grown: Vec<String> = ["left", "front", "right", "back"]
             .iter()
             .zip(ext)
-            .filter(|(_, e)| *e > 0.0)
-            .map(|(side, e)| format!("+{} mm {side}", fmt_mm(e)))
+            .zip(edges)
+            .filter(|((_, e), _)| *e > 0.0)
+            .map(|((side, e), p)| {
+                let float = if p.is_floating() { format!(" (floating, {})", p.describe()) } else { String::new() };
+                format!("+{} mm {side}{float}", fmt_mm(e))
+            })
             .collect();
         if !grown.is_empty() {
             words.push(format!("extended {} into the frame's partial cells", grown.join(", ")));
@@ -157,7 +164,7 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
             tags.push("scoop".to_string());
             words.push("scoop".to_string());
         }
-        let mut stem = crate::bin_name(w, dd, h, ext);
+        let mut stem = crate::bin_name_edges(w, dd, h, ext, &edges);
         if let Some(k) = kind {
             stem = format!("{stem}-{k}");
         }
@@ -183,7 +190,7 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
             kind: PartKind::Bin,
             count: n,
             detail: format!("{w} × {dd} cells, {h} units ({:.0} mm + {LIP} mm lip){extra}", h as f64 * UNIT),
-            source: Source::Bin { w: w as u32, d: dd as u32, h, ext, off, inside },
+            source: Source::Bin { w: w as u32, d: dd as u32, h, ext, edges, off, inside },
         });
     }
     (layout, out)

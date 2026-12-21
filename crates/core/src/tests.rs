@@ -1135,3 +1135,124 @@ fn old_plans_in_share_links_migrate_and_bad_links_are_errors() {
     let bomb = format!(r#"{{"format":"gridplanner","pad":"{}"}}"#, " ".repeat(5 << 20));
     assert!(matches!(from_link(&raw_link(1, &bomb)), Err(ShareError::Damaged)));
 }
+
+#[test]
+fn edge_profiles_rise_outward_and_stay_printable() {
+    // A 45° chamfer rises as far as it reaches out; the cove leaves the body vertically, never
+    // gets shallower than 45°, and rises further by r(√2 - 1).
+    let c45 = EdgeProfile::Chamfer { angle: 45.0 };
+    assert!((c45.rise(26.0) - 26.0).abs() < 1e-9);
+    let cove = EdgeProfile::Cove { radius: 10.0 };
+    assert!((cove.rise(26.0) - (26.0 + 10.0 * (2f64.sqrt() - 1.0))).abs() < 1e-9, "{}", cove.rise(26.0));
+    for (p, w) in [(cove, 26.0), (cove, 2.0), (EdgeProfile::Cove { radius: 41.0 }, 9.0), (c45, 9.0)] {
+        let pts = p.underside(w, 1e9);
+        assert_eq!(pts[0], [0.0, 0.0]);
+        assert!((pts.last().unwrap()[0] - w).abs() < 1e-9, "{p:?} reaches the outer face");
+        for s in pts.windows(2) {
+            let (du, dz) = (s[1][0] - s[0][0], s[1][1] - s[0][1]);
+            assert!(dz >= du - 1e-9, "{p:?} {w}: segment {s:?} is shallower than 45°");
+        }
+        assert!(p.check(w, 12).printable(), "{p:?} {w}");
+    }
+    // Paul's padding: a 45° back edge over 26 mm takes a 5u bin, the 9 mm right edge 3u.
+    assert_eq!(c45.units_needed(26.0), 5);
+    assert_eq!(c45.units_needed(9.0), 3);
+    assert!(c45.check(26.0, 5).printable() && !c45.check(26.0, 5).capped);
+    // On a 3u bin the back edge is capped flat 4 mm under the top, and that needs supports.
+    let short = c45.check(26.0, 3);
+    assert!(short.capped && !short.printable(), "{short:?}");
+    let cap = edge_cap(3);
+    assert!((cap - (21.0 - EDGE_TOP_MARGIN - EDGE_BASE)).abs() < 1e-9);
+    assert!((short.flat_mm - (26.0 - cap)).abs() < 1e-9, "{short:?}");
+    let pts = c45.underside(26.0, cap);
+    assert!(pts.iter().all(|p| p[1] <= cap + 1e-9) && (pts.last().unwrap()[1] - cap).abs() < 1e-9);
+    // Shallow chamfers and wide steps need supports; a narrow step doesn't.
+    assert!(EdgeProfile::Chamfer { angle: 30.0 }.check(9.0, 6).shallow);
+    assert!(!EdgeProfile::Step { height: 3.0 }.check(9.0, 6).printable());
+    assert!(EdgeProfile::Step { height: 3.0 }.check(4.5, 6).printable());
+    assert!(EdgeProfile::Straight.check(26.0, 1).printable());
+    // Values stay within limits.
+    assert_eq!(EdgeProfile::Chamfer { angle: 90.0 }.clamped(), EdgeProfile::Chamfer { angle: 75.0 });
+    assert_eq!(EdgeProfile::Cove { radius: 0.2 }.clamped(), EdgeProfile::Cove { radius: 2.0 });
+    assert_eq!(c45.nudged(2), EdgeProfile::Chamfer { angle: 55.0 });
+    assert_eq!(EdgeProfile::Step { height: 1.0 }.nudged(-5), EdgeProfile::Step { height: 0.0 });
+}
+
+#[test]
+fn floating_edges_round_trip_and_older_plans_load_straight() {
+    let mut p = pauls_plan();
+    let id = p.add(10, 6, 1, 2, 5, 0);
+    p.place(id, 11, 7);
+    let json = to_json(&p);
+    assert!(!json.contains("\"edges\""), "straight edges aren't written: {json}");
+    assert!(p.set_edge(id, 3, EdgeProfile::Chamfer { angle: 45.0 }));
+    assert!(!p.set_edge(id, 3, EdgeProfile::Chamfer { angle: 45.0 }), "no change");
+    p.set_edge(id, 2, EdgeProfile::Cove { radius: 6.0 });
+    let json = to_json(&p);
+    assert!(json.contains("\"version\": 6") && json.contains("\"kind\": \"chamfer\""), "{json}");
+    assert_eq!(from_json(&json).unwrap(), p);
+    let link = share_link(WEB_URL, &p);
+    assert_eq!(from_link(&link).unwrap(), p, "share links carry edges");
+    assert_eq!(p.label(p.bin(id).unwrap()), "1×2×5 +9R cove r6 +26B chamfer 45°");
+
+    // A version 5 plan with an extended bin loads with straight edges.
+    let v5 = r#"{"format":"gridplanner","version":5,"plan":{"drawer":{"width":472,"depth":363,"height":100,
+        "clearance":2,"printer":{"kind":"a1_mini"},"units":"mm","pad":["end","end"]},
+        "bins":[{"id":1,"x":10,"y":7,"w":1,"d":1,"h":3,"z":0,"color":1,"ext":[false,false,true,true]}],"next_id":2}}"#;
+    let old = from_json(v5).expect("version 5 plans load");
+    assert_eq!(old.bins[0].ext, [false, false, true, true]);
+    assert_eq!(old.bins[0].edges, [EdgeProfile::Straight; 4]);
+    assert!(old.bins[0].floating().iter().all(Option::is_none));
+}
+
+#[test]
+fn floating_edges_hang_over_what_is_beneath_them() {
+    // A bin extended over a whole-cell bin overhangs its partial cell when straight, but a
+    // floating edge needs nothing under it.
+    let mut p = pauls_plan();
+    p.add(10, 0, 1, 1, 3, 0);
+    let top = p.add(10, 0, 1, 1, 4, 0);
+    p.place(top, 11, 0);
+    assert!(matches!(&p.issues()[..], [Issue::Unsupported { .. }]));
+    p.set_edge(top, 2, EdgeProfile::Chamfer { angle: 45.0 });
+    assert!(p.issues().is_empty(), "{:?}", p.issues());
+    assert!(p.bin(top).unwrap().floats_over(11, 0) && !p.bin(top).unwrap().floats_over(10, 0));
+    // Whole cells still need holding.
+    let mut q = p.clone();
+    q.bins.retain(|b| b.id == top);
+    q.bins[0].z = 3;
+    assert!(matches!(&q.issues()[..], [Issue::Unsupported { .. }]));
+    // A profile on a side that isn't extended is kept, but does nothing.
+    let plain = p.add(0, 0, 1, 1, 3, 0);
+    p.set_edge(plain, 0, EdgeProfile::Cove { radius: 8.0 });
+    assert!(p.bin(plain).unwrap().floating().iter().all(Option::is_none));
+}
+
+#[test]
+fn edge_notes_say_when_a_floating_edge_needs_supports() {
+    let mut p = pauls_plan();
+    let id = p.add(10, 7, 1, 1, 3, 0);
+    p.place(id, 11, 8);
+    p.set_edge(id, 2, EdgeProfile::Chamfer { angle: 45.0 });
+    p.set_edge(id, 3, EdgeProfile::Chamfer { angle: 45.0 });
+    let notes = p.edge_notes(p.bin(id).unwrap());
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].starts_with("Back edge (chamfer 45°)") && notes[0].contains("5u or taller"), "{notes:?}");
+    p.resize(id, 1, 1, 5);
+    assert!(p.edge_notes(p.bin(id).unwrap()).is_empty());
+}
+
+#[test]
+fn rotating_a_bin_turns_its_edges_with_it() {
+    let mut p = pauls_plan();
+    let id = p.add(9, 6, 2, 2, 5, 0);
+    p.place(id, 10, 7);
+    assert_eq!(p.bin(id).unwrap().ext, [false, false, true, true]);
+    p.set_edge(id, 2, EdgeProfile::Cove { radius: 6.0 });
+    p.set_edge(id, 3, EdgeProfile::Chamfer { angle: 45.0 });
+    p.rotate(id);
+    let b = p.bin(id).unwrap();
+    // Clockwise: the back turns to the right, the right to the front.
+    assert_eq!(b.edges[2], EdgeProfile::Chamfer { angle: 45.0 });
+    assert_eq!(b.edges[1], EdgeProfile::Cove { radius: 6.0 });
+}
