@@ -1009,7 +1009,7 @@ fn shaped_bins_round_trip_and_version_3_plans_still_load() {
 #[test]
 fn print_settings_round_trip_and_version_1_to_4_plans_get_defaults() {
     let mut p = plan();
-    p.print = Print { material: Material::Petg, infill: 0.25, walls: 3, export: ExportFormat::ThreeMf };
+    p.print = Print { material: Material::Petg, infill: 0.25, walls: 3, export: ExportFormat::ThreeMf, fillet: 2.5 };
     let json = to_json(&p);
     assert!(json.contains("\"material\": \"petg\"") && json.contains("\"export\": \"three_mf\""), "{json}");
     assert_eq!(from_json(&json).unwrap(), p);
@@ -1052,10 +1052,46 @@ fn print_settings_round_trip_and_version_1_to_4_plans_get_defaults() {
     assert_eq!((p.print.infill, p.print.walls), (0.4, 2));
 }
 
+#[test]
+fn the_corner_fillet_round_trips_and_version_5_and_6_plans_get_the_default() {
+    let mut p = plan();
+    p.print.fillet = 0.0;
+    let json = to_json(&p);
+    assert!(json.contains("\"fillet\": 0.0"), "{json}");
+    assert_eq!(from_json(&json).unwrap().print.fillet, 0.0);
+    // A version 5 or 6 plan (print block without a fillet; a v6 bin with an edge profile), from a
+    // file and from an autosave; share links go through the same loader.
+    let mut edged = plan();
+    let id = edged.add(0, 0, 1, 1, 3, 0);
+    edged.bins.iter_mut().find(|b| b.id == id).unwrap().edges[2] = EdgeProfile::Chamfer { angle: 45.0 };
+    for version in [5, 6] {
+        let old: String = {
+            let mut v: serde_json::Value = serde_json::from_str(&to_json(&edged)).unwrap();
+            v["version"] = version.into();
+            v["plan"]["print"].as_object_mut().unwrap().remove("fillet");
+            v["plan"]["print"]["infill"] = 0.25.into();
+            serde_json::to_string(&v).unwrap()
+        };
+        assert!(old.contains(&format!("\"version\":{version}")) && !old.contains("fillet"), "{old}");
+        let loaded = from_json(&old).expect("older plans load");
+        assert_eq!((loaded.print.infill, loaded.print.fillet), (0.25, Print::FILLET));
+        if version == 6 {
+            assert_eq!(loaded.bins[0].edges, edged.bins[0].edges);
+        }
+        let session = format!("{{\"format\":\"gridplanner-session\",\"version\":{SESSION_VERSION},\"plan\":{old}}}");
+        assert_eq!(
+            session_from_json(&session).expect("autosaves holding older plans load").plan.print.fillet,
+            Print::FILLET
+        );
+    }
+    assert_eq!(from_link(&share_link(WEB_URL, &p)).unwrap().print.fillet, 0.0);
+}
+
 /// A busy drawer: shaped, extended and stacked bins with dividers, tabs and scoops.
 fn busy_plan() -> Plan {
     let mut p = pauls_plan();
-    p.print = Print { material: Material::Petg, infill: 0.2, walls: 3, export: ExportFormat::ThreeMf };
+    p.print =
+        Print { material: Material::Petg, infill: 0.2, walls: 3, export: ExportFormat::ThreeMf, ..Print::default() };
     for i in 0..10 {
         let id = p.add(i, 0, 1, 2, 3 + (i as u32 % 3), i as u8);
         p.edit_inside(id, |inside, span| {
@@ -1189,7 +1225,7 @@ fn floating_edges_round_trip_and_older_plans_load_straight() {
     assert!(!p.set_edge(id, 3, EdgeProfile::Chamfer { angle: 45.0 }), "no change");
     p.set_edge(id, 2, EdgeProfile::Cove { radius: 6.0 });
     let json = to_json(&p);
-    assert!(json.contains("\"version\": 6") && json.contains("\"kind\": \"chamfer\""), "{json}");
+    assert!(json.contains(&format!("\"version\": {PLAN_VERSION}")) && json.contains("\"kind\": \"chamfer\""), "{json}");
     assert_eq!(from_json(&json).unwrap(), p);
     let link = share_link(WEB_URL, &p);
     assert_eq!(from_link(&link).unwrap(), p, "share links carry edges");

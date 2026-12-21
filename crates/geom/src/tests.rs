@@ -478,8 +478,25 @@ fn bins_with_dividers_tabs_and_scoops_are_watertight() {
         // Each divider adds about its own volume (less where it crosses another or the tab).
         let walls: f64 =
             divider_boxes(gx, gy, u, &inside).iter().map(|b| (b[3] - b[0]) * (b[4] - b[1]) * (b[5] - b[2])).sum();
+        // Built with square corners, the dividers add about their own volume; the fillets in
+        // their corners and along their feet add a little more.
+        let square =
+            check(&bin_filleted(gx, gy, u, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, 0.0)).volume_mm3;
+        let square_plain =
+            check(&bin_filleted(gx, gy, u, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &Inside::default(), 0.0))
+                .volume_mm3;
+        let square_added = square - square_plain;
         if !inside.label && !inside.scoop {
-            assert!(added < walls && added > 0.85 * walls, "{name}: added {added:.0}, walls {walls:.0}");
+            assert!(
+                square_added < walls && square_added > 0.85 * walls,
+                "{name}: added {square_added:.0}, walls {walls:.0}"
+            );
+        }
+        if !inside.dividers.is_empty() {
+            assert!(
+                added > square_added + 10.0 && added < square_added + 0.5 * walls,
+                "{name}: filleted {added:.0}, square {square_added:.0}"
+            );
         }
     }
     // A 1u bin has no room: it is built plain.
@@ -557,7 +574,17 @@ fn shapes() -> Vec<Shape> {
 fn the_shaped_path_builds_a_rectangle_like_the_plain_one() {
     for (gx, gy, u, ext) in [(1, 1, 3, [0.0; 4]), (3, 2, 6, [0.0; 4]), (2, 1, 3, [0.0, 0.0, 9.0, 26.0])] {
         let plain = bin_ext(gx, gy, u, ext);
-        let general = crate::bin::build(gx, gy, u, ext, &[EdgeProfile::Straight; 4], &[], &Inside::default(), true);
+        let general = crate::bin::build(
+            gx,
+            gy,
+            u,
+            ext,
+            &[EdgeProfile::Straight; 4],
+            &[],
+            &Inside::default(),
+            Print::FILLET,
+            true,
+        );
         let c = assert_watertight("general rectangle", &general);
         assert_eq!(c.euler, 2);
         let (a, b) = (c.volume_mm3, check(&plain).volume_mm3);
@@ -1235,4 +1262,252 @@ fn a_floating_back_edge_seats_in_pauls_frame_corner() {
         k.files.iter().map(|f| &f.0).collect::<Vec<_>>()
     );
     assert!(k.parts_list().contains("+26 mm back (floating, chamfer 45°)"), "{}", k.parts_list());
+}
+
+/// The interval of `solid` holding `x`, if any.
+fn around(solid: &[[f64; 2]], x: f64) -> Option<[f64; 2]> {
+    solid.iter().copied().find(|s| s[0] - 1e-9 <= x && x <= s[1] + 1e-9)
+}
+
+/// A 2 × 2 bin with a crossing (+), a T and walls meeting the outer walls: X at 42 and Y at 42
+/// right across it, and a Y at 21 from the back wall to the X wall.
+fn junctions() -> Inside {
+    Inside {
+        dividers: vec![line(Axis::X, 42.0, 0.0, 84.0), line(Axis::Y, 42.0, 0.0, 84.0), line(Axis::Y, 21.0, 42.0, 84.0)],
+        ..Inside::default()
+    }
+}
+
+#[test]
+fn filleted_bins_are_watertight_at_every_radius() {
+    let narrow =
+        Inside { dividers: vec![line(Axis::Y, 19.0, 0.0, 42.0), line(Axis::Y, 23.0, 0.0, 42.0)], ..Inside::default() };
+    for f in Print::FILLETS.into_iter().chain([3.0]) {
+        for (name, [gx, gy, u], inside) in inside_cases()
+            .into_iter()
+            .chain([("2x2x4 junctions", [2, 2, 4], junctions()), ("1x1x3 narrow", [1, 1, 3], narrow.clone())])
+        {
+            let m = bin_filleted(gx, gy, u, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, f);
+            let c = assert_watertight(&format!("{name} fillet {f}"), &m);
+            if !inside.label {
+                assert_eq!(c.euler, 2, "{name} fillet {f}: one solid without handles");
+            }
+            assert_eq!(m.bounds(), bin(gx, gy, u).bounds(), "{name} fillet {f}: same outside");
+        }
+        for (name, [gx, gy, u], off) in shapes() {
+            let m = bin_filleted(gx, gy, u, [0.0; 4], &[EdgeProfile::Straight; 4], &off, &Inside::default(), f);
+            let c = assert_watertight(&format!("{name} fillet {f}"), &m);
+            assert_eq!(c.euler, 2, "{name} fillet {f}");
+        }
+    }
+}
+
+#[test]
+fn fillets_round_divider_junctions_and_keep_walls_their_thickness() {
+    let (gx, gy, u) = (2, 2, 4);
+    let m = bin_filleted(gx, gy, u, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &junctions(), 1.5);
+    let square = bin_filleted(gx, gy, u, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &junctions(), 0.0);
+    // The bin's centre is the crossing; the X wall is at y = 0, the Y walls at x = 0 and -21.
+    let t = DIVIDER_T / 2.0;
+    let inner = 42.0 - 0.25 - 1.2; // the outer walls' inner faces
+    // A fillet of radius r seen d from the wall it runs along reaches r - sqrt(r² - (r - d)²)
+    // out from the other (polygonal arcs bulge a touch further).
+    let reach = |r: f64, d: f64| r - (r * r - (r - d) * (r - d)).sqrt();
+    // (The outer walls thicken into the lip's support from 1.9 mm under the top.)
+    for z in [CAVITY_FLOOR + 2.0, 0.5 * (CAVITY_FLOOR + inside_top(u)), u as f64 * UNIT - 2.5] {
+        // 0.3 mm beside the X wall, on its back side: the crossing at x = 0 and the T at x = -21
+        // are both widened by a fillet either side, and the X wall's ends at the outer walls too.
+        let beside = section(&m, z, true, t + 0.3);
+        let w = reach(1.5, 0.3);
+        for x in [0.0, -21.0] {
+            let s = around(&beside, x).expect("a wall");
+            assert!(close(s[1] - s[0], 2.0 * (t + w), 0.1), "z {z}: junction at {x} is {s:?}, want {}", 2.0 * (t + w));
+            let q = around(&section(&square, z, true, t + 0.3), x).unwrap();
+            assert!(close(q[1] - q[0], DIVIDER_T, 1e-6), "square: {q:?}");
+        }
+        let left = around(&beside, -inner - 0.6).expect("the left wall");
+        assert!(close(left[1], -inner + w, 0.1) && close(left[0], -41.75, 1e-6), "z {z}: left wall {left:?}");
+        // On the front side the T's Y wall doesn't reach, so only the crossing is widened there.
+        let front = section(&m, z, true, -t - 0.3);
+        assert!(around(&front, -21.0).is_none(), "z {z}: {front:?}");
+        let s = around(&front, 0.0).unwrap();
+        assert!(close(s[1] - s[0], 2.0 * (t + w), 0.1), "z {z}: {s:?}");
+        // Midway along each compartment the walls and dividers keep their thickness.
+        let mid = section(&m, z, true, -21.0);
+        let walls: Vec<f64> = mid.iter().map(|s| s[1] - s[0]).collect();
+        assert_eq!(mid.len(), 3, "z {z}: {mid:?}");
+        assert!(walls.iter().all(|w| close(*w, 1.2, 1e-6)), "z {z}: {mid:?}");
+        let mid = section(&m, z, false, 31.5);
+        assert!(mid.iter().all(|s| close(s[1] - s[0], 1.2, 1e-6)), "z {z}: {mid:?}");
+    }
+    // Along the floor the walls and dividers flare out into it.
+    let z = CAVITY_FLOOR + 0.3;
+    let mid = section(&m, z, true, -21.0);
+    let flare = reach(1.5, 0.3);
+    assert!(close(mid[0][1] - mid[0][0], 1.2 + flare, 0.1), "outer wall at the floor: {mid:?}");
+    assert!(close(mid[1][1] - mid[1][0], 1.2 + 2.0 * flare, 0.1), "divider at the floor: {mid:?}");
+    let q = section(&square, z, true, -21.0);
+    assert!(q.iter().all(|s| close(s[1] - s[0], 1.2, 1e-6)), "square: {q:?}");
+    // Above the dividers it's the plain bin, lip and all.
+    let plain = bin(gx, gy, u);
+    for z in [inside_top(u) + 0.5, u as f64 * UNIT + 1.5, u as f64 * UNIT + 4.2] {
+        let (a, b) = (slice_area(&m, z), slice_area(&plain, z));
+        assert!((a - b).abs() < 1e-6 * b, "{z}: {a} vs {b}");
+    }
+}
+
+#[test]
+fn fillets_shrink_to_fit_narrow_compartments() {
+    // Two walls 4 mm apart (2.8 mm between their faces) from the front wall to the back.
+    let inside =
+        Inside { dividers: vec![line(Axis::Y, 19.0, 0.0, 42.0), line(Axis::Y, 23.0, 0.0, 42.0)], ..Inside::default() };
+    for f in [1.5, 2.5, 3.0] {
+        let m = bin_filleted(1, 1, 3, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, f);
+        assert_watertight("narrow", &m);
+        // The slot stays open down its middle at every height, the floor included.
+        for z in [CAVITY_FLOOR + 0.05, CAVITY_FLOOR + 1.0, 3.0 * UNIT - 2.5] {
+            // Near the front wall its own floor fillet crosses the slot's foot.
+            let ys: &[f64] = if z < CAVITY_FLOOR + f { &[0.0] } else { &[-21.0 + 1.45 + 0.1, 0.0] };
+            for &y in ys {
+                let s = section(&m, z, true, y);
+                assert!(around(&s, 0.0).is_none(), "fillet {f}, z {z}, y {y}: the slot is filled {s:?}");
+            }
+        }
+    }
+    // The wide compartments either side keep the full radius at their corners.
+    let m = bin_filleted(1, 1, 3, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, 1.5);
+    let s = section(&m, CAVITY_FLOOR + 3.0, true, -21.0 + 1.45 + 0.3);
+    let left = around(&s, -2.0 - 0.6).unwrap();
+    assert!(left[0] < -2.6 - 0.5, "{s:?}");
+}
+
+#[test]
+fn shaped_bins_round_their_inside_corners_keeping_the_wall() {
+    // The L's notch is the back-right cell; its inside corner is at (-0.25, -0.25) outside and
+    // (-1.45, -1.45) in the cavity.
+    let off = [[1, 1]];
+    let z = 3.0 * UNIT - 3.0;
+    let sharp = bin_filleted(2, 2, 3, [0.0; 4], &[EdgeProfile::Straight; 4], &off, &Inside::default(), 0.0);
+    let round = bin_filleted(2, 2, 3, [0.0; 4], &[EdgeProfile::Straight; 4], &off, &Inside::default(), 1.5);
+    // 0.5 mm in front of the notch: the cavity's corner is rounded with radius 1.5 about
+    // (0.05, 0.05), where the square one turns sharp at x = -1.45.
+    let edge = |m: &Mesh| section(m, z, true, -0.5).iter().map(|s| s[0]).find(|x| *x > -10.0).unwrap();
+    assert!(close(edge(&sharp), -1.45, 1e-6), "{}", edge(&sharp));
+    let want = 0.05 - (1.5f64.powi(2) - 0.55f64.powi(2)).sqrt();
+    assert!(close(edge(&round), want, 0.05), "{} vs {want}", edge(&round));
+    // Outside, the notch gets a 0.3 mm fillet (so the wall stays 1.2 mm thick round the corner);
+    // past it the outline is unchanged.
+    for y in [0.4, 10.0] {
+        let (a, b) = (section(&sharp, z, true, y), section(&round, z, true, y));
+        assert!(close(a.last().unwrap()[1], -0.25, 1e-6) && close(b.last().unwrap()[1], -0.25, 1e-6), "{a:?} {b:?}");
+    }
+    let near = section(&round, z, true, -0.15);
+    assert!(near.last().unwrap()[1] > -0.25 + 1e-3, "{near:?}");
+    // Stacking still works as before: the twin's feet only meet the lip where a plain bin's do.
+    let upper = bin_filleted(2, 2, 2, [0.0; 4], &[EdgeProfile::Straight; 4], &off, &Inside::default(), 1.5)
+        .translate([0.0, 0.0, 3.0 * UNIT]);
+    assert!(slice_area(&upper, 3.0 * UNIT + 1.0) > 100.0);
+}
+
+#[test]
+fn kits_build_bins_with_the_plans_fillet() {
+    let mut plan = Plan::new(Drawer { width: 300.0, depth: 200.0, height: 80.0, ..Drawer::default() });
+    let id = plan.add(0, 0, 2, 2, 4, 0);
+    plan.edit_inside(id, |i, s| {
+        for d in junctions().dividers {
+            i.add(s, d).unwrap();
+        }
+    });
+    let k = kit(&plan);
+    let stl = |k: &Kit| k.files.iter().find(|f| f.0.starts_with("bin-")).unwrap().1.clone();
+    let inside = plan.bin(id).unwrap().inside.clone();
+    assert_eq!(
+        stl(&k),
+        bin_filleted(2, 2, 4, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, Print::FILLET)
+            .stl("bin bin-2x2x4-3div")
+    );
+    assert!(k.parts_list().contains("Inside corners filleted 1.5 mm"), "{}", k.parts_list());
+    assert!(k.parts_list().contains("1 × bin-2x2x4-3div.stl"), "{}", k.parts_list());
+    plan.print.fillet = 0.0;
+    let k = kit(&plan);
+    assert_eq!(
+        stl(&k),
+        bin_filleted(2, 2, 4, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, 0.0).stl("bin bin-2x2x4-3div")
+    );
+    assert!(k.parts_list().contains("Inside corners left square"));
+}
+
+#[test]
+fn fillets_stay_above_floating_undersides() {
+    // With dividers running out over the floating sides, at every radius: watertight, nothing
+    // under the underside (material ends exactly on the profile, as without insides), and no
+    // foot under the side.
+    for f in [0.0, Print::FILLET, 2.5] {
+        for (name, [gx, gy, u], ext, edges) in floating_cases() {
+            let m = bin_filleted(gx, gy, u, ext, &edges, &[], &floating_inside(), f);
+            let c = assert_watertight(&format!("{name} fillet {f}"), &m);
+            assert_eq!(c.euler, 2, "{name} fillet {f}");
+            let (hw, hd) = (gx as f64 * 21.0, gy as f64 * 21.0);
+            for k in 0..4 {
+                let p = edges[k];
+                if ext[k] <= 0.0 || !p.is_floating() {
+                    continue;
+                }
+                let along_x = k.is_multiple_of(2);
+                let sign = if k < 2 { -1.0 } else { 1.0 };
+                let line = if along_x { hw } else { hd };
+                // Through the divider that runs out over the edge, and beside it in its fillets.
+                let wall = if along_x { 20.0 - hd - ext[1] } else { 25.0 - hw - ext[0] };
+                for at in [wall, wall + 0.6 + 0.3, wall - 0.6 - 0.3] {
+                    let outer = |z: f64| {
+                        section(&m, z, along_x, at)
+                            .iter()
+                            .map(|iv| if sign > 0.0 { iv[1] - line } else { -iv[0] - line })
+                            .fold(f64::MIN, f64::max)
+                    };
+                    for z in [0.5, 2.0, 4.0] {
+                        assert!(
+                            outer(z) < -0.25 + 1e-6,
+                            "{name} fillet {f} side {k}: material past the grid line at {z}"
+                        );
+                    }
+                    let top_rise = p.underside(ext[k], edge_cap(u)).last().unwrap()[1];
+                    for i in 1..8 {
+                        let rise = top_rise * i as f64 / 8.0;
+                        if rise < 0.05 {
+                            continue;
+                        }
+                        let (got, want) = (outer(EDGE_BASE + rise), reach_at(&p, ext[k], u, rise));
+                        assert!(
+                            got <= want + 0.02,
+                            "{name} fillet {f} side {k} at {at:.1}, rise {rise:.2}: material at u {got:.3} under the profile ({want:.3})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn divider_fillets_in_the_preview_stay_above_floating_undersides() {
+    let ext = [0.0, 0.0, 9.0, 26.0];
+    let c45 = EdgeProfile::Chamfer { angle: 45.0 };
+    let edges = [EdgeProfile::Straight, EdgeProfile::Straight, c45, c45];
+    let mut inside = floating_inside();
+    inside.dividers.push(line(Axis::X, 55.0, 0.0, 51.0));
+    let m = divider_fillets_preview(1, 1, 6, ext, &edges, &[], &inside, Print::FILLET);
+    assert!(!m.tri.is_empty());
+    for p in &m.pos {
+        for (k, l) in [(0usize, 21.0), (1, 21.0)] {
+            let u = p[k] - l;
+            if u > 0.0 {
+                assert!(p[2] >= EDGE_BASE + c45.rise(ext[2 + k].min(u)).min(edge_cap(6)) - 1e-6, "{p:?}");
+            }
+        }
+    }
+    // With straight edges every fillet reaches the floor.
+    let flat = divider_fillets_preview(1, 1, 6, ext, &[EdgeProfile::Straight; 4], &[], &inside, Print::FILLET);
+    assert!(flat.tri.len() >= m.tri.len());
+    assert!(flat.pos.iter().any(|p| p[0] > 21.0 + 3.0 && p[2] < CAVITY_FLOOR));
 }

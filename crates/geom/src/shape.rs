@@ -118,19 +118,24 @@ pub(crate) fn subtract(a: &Manifold, b: &Mesh) -> Manifold {
 }
 
 /// A rectilinear outline (counter-clockwise corners) for lofting at different insets: convex
-/// corners are rounded with radius `r` at inset 0 (and `r - inset` further in), inside corners
-/// stay sharp, as an opening of the polygon by a disc of radius `r` gives them.
+/// corners are rounded with radius `r` at inset 0 (and `r - inset` further in), as an opening of
+/// the polygon by a disc of radius `r` gives them. Inside corners stay sharp, or with a fillet `fr`
+/// are rounded with radius `fr` at inset 0 and `fr + inset` further in, so a wall between two
+/// insets keeps its thickness round the corner.
 pub(crate) struct Outline {
     /// The polygon pulled in by `r`: arcs are centred on its convex corners.
     core: Vec<[f64; 2]>,
+    /// The polygon's corners themselves.
+    corners: Vec<[f64; 2]>,
     /// Each corner's inward normals of the edges into and out of it, and whether it is convex.
     normals: Vec<([f64; 2], [f64; 2], bool)>,
     r: f64,
+    fillet: Option<f64>,
 }
 
 impl Outline {
     /// `poly` is the outline at inset 0, before rounding.
-    pub(crate) fn new(poly: &[[f64; 2]], r: f64) -> Outline {
+    pub(crate) fn new(poly: &[[f64; 2]], r: f64, fillet: Option<f64>) -> Outline {
         let n = poly.len();
         let unit = |a: [f64; 2], b: [f64; 2]| {
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -147,7 +152,7 @@ impl Outline {
             core.push([v[0] + r * (n1[0] + n2[0]), v[1] + r * (n1[1] + n2[1])]);
             normals.push((n1, n2, convex));
         }
-        Outline { core, normals, r }
+        Outline { core, corners: poly.to_vec(), normals, r, fillet }
     }
 
     /// The ring `inset` mm in from the rounded outline, at height `z`: the same number of points at
@@ -155,8 +160,26 @@ impl Outline {
     pub(crate) fn ring(&self, z: f64, inset: f64) -> Vec<[f64; 3]> {
         let rho = (self.r - inset).max(0.3);
         let mut out = Vec::new();
-        for (c, &(n1, n2, convex)) in self.core.iter().zip(&self.normals) {
-            if convex {
+        for ((c, v), &(n1, n2, convex)) in self.core.iter().zip(&self.corners).zip(&self.normals) {
+            if let (false, Some(fr)) = (convex, self.fillet) {
+                // Tangent to both edges' insets: centred out past the corner, the same centre at
+                // every inset (bar a sliver kept where an outward inset would close the arc).
+                let rho = (fr + inset).max(0.05);
+                let k = inset - rho;
+                let o = [v[0] + k * (n1[0] + n2[0]), v[1] + k * (n1[1] + n2[1])];
+                let a0 = n1[1].atan2(n1[0]);
+                let mut sweep = n2[1].atan2(n2[0]) - a0;
+                while sweep > std::f64::consts::PI {
+                    sweep -= std::f64::consts::TAU;
+                }
+                while sweep <= -std::f64::consts::PI {
+                    sweep += std::f64::consts::TAU;
+                }
+                for i in 0..=SEG / 2 {
+                    let a = a0 + sweep * i as f64 / (SEG / 2) as f64;
+                    out.push([o[0] + rho * a.cos(), o[1] + rho * a.sin(), z]);
+                }
+            } else if convex {
                 let a0 = (-n1[1]).atan2(-n1[0]);
                 let a1 = (-n2[1]).atan2(-n2[0]);
                 let mut sweep = a1 - a0;

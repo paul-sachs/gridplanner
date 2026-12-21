@@ -4,12 +4,13 @@
 
 use boolmesh::prelude::{Manifold, OpType, compute_boolean};
 use gridplanner_core::{
-    Axis, DIVIDER_T, EdgeProfile, Footprint, INSIDE_DROP, INSIDE_MIN_UNITS, Inside, LIP, PITCH, UNIT,
+    Axis, DIVIDER_T, Divider, EDGE_BASE, EdgeProfile, Footprint, INSIDE_DROP, INSIDE_MIN_UNITS, Inside, LIP, PITCH,
+    Print, UNIT,
 };
 
 use crate::Mesh;
-use crate::edge::{Floating, clip_boxes};
-use crate::shape::{Outline, Ring, cuboid, inset, loft, loft_points, mesh, orient, solid, subtract, union};
+use crate::edge::{EDGE_FLOOR, Floating, clip_boxes};
+use crate::shape::{Outline, Ring, cuboid, inset, loft, loft_points, loft_poly, mesh, orient, solid, subtract, union};
 
 /// Each bin is this much smaller than its cells, in total per axis.
 pub const BIN_CLEARANCE: f64 = 0.5;
@@ -32,6 +33,13 @@ const WALL_REACH: f64 = BIN_CLEARANCE / 2.0 + 0.7;
 /// Insides are trimmed to the bin's outline inset this far, so nothing pokes through the walls'
 /// rounded corners.
 const CLIP_INSET: f64 = 0.6;
+
+/// A wall's inner face, in from the grid edge it stands on.
+const FACE: f64 = BIN_CLEARANCE / 2.0 + WALL;
+/// Fillets reach this far back into the walls they join, so they fuse with them.
+const FILLET_BACK: f64 = 0.4;
+/// Fillets smaller than this are left out.
+const FILLET_MIN: f64 = 0.3;
 
 /// Partial-cell feet need this much width at their base, in mm; narrower extensions are carried by
 /// the body alone, above the frame.
@@ -88,10 +96,44 @@ pub fn divider_boxes_shape(
         return Vec::new();
     }
     let f = footprint(gx, gy, ext);
+    let (z0, z1) = (CAVITY_FLOOR - 0.1, inside_top(units));
+    walls(gx, gy, ext, off, inside)
+        .iter()
+        .map(|w| {
+            let [x0, y0, x1, y1] = w.rect();
+            [x0 + f[0], y0 + f[1], z0, x1 + f[0], y1 + f[1], z1]
+        })
+        .collect()
+}
+
+/// A divider as built, in mm from the footprint's front-left corner.
+struct Wall {
+    d: Divider,
+    /// Where it runs, ends reaching into the walls they meet.
+    run: [f64; 2],
+    /// The inner face of the wall each end meets (the outer wall, or one where the shape turns).
+    face: [Option<f64>; 2],
+}
+
+impl Wall {
+    /// [x0, y0, x1, y1].
+    fn rect(&self) -> [f64; 4] {
+        let t = DIVIDER_T / 2.0;
+        match self.d.axis {
+            Axis::X => [self.run[0], self.d.at - t, self.run[1], self.d.at + t],
+            Axis::Y => [self.d.at - t, self.run[0], self.d.at + t, self.run[1]],
+        }
+    }
+
+    fn k(&self) -> usize {
+        if self.d.axis == Axis::X { 0 } else { 1 }
+    }
+}
+
+fn walls(gx: u32, gy: u32, ext: [f64; 4], off: &[[i32; 2]], inside: &Inside) -> Vec<Wall> {
+    let f = footprint(gx, gy, ext);
     let span = [f[2] - f[0], f[3] - f[1]];
     let fp = Footprint::new(gx.max(1) as i32, gy.max(1) as i32, ext.map(|e| e.max(0.0)), off);
-    let (z0, z1) = (CAVITY_FLOOR - 0.1, inside_top(units));
-    let t = DIVIDER_T / 2.0;
     inside
         .dividers
         .iter()
@@ -101,14 +143,15 @@ pub fn divider_boxes_shape(
                 let p = if k == 0 { [u, d.at] } else { [d.at, u] };
                 fp.contains(p)
             };
-            let from = if d.from > 1e-9 && !open(d.from - 0.5) { d.from + WALL_REACH } else { d.from };
-            let to = if d.to < span[k] - 1e-9 && !open(d.to + 0.5) { d.to - WALL_REACH } else { d.to };
-            let run = [from.max(WALL_REACH), to.min(span[k] - WALL_REACH)];
-            let [x0, x1, y0, y1] = match d.axis {
-                Axis::X => [run[0], run[1], d.at - t, d.at + t],
-                Axis::Y => [d.at - t, d.at + t, run[0], run[1]],
-            };
-            [x0 + f[0], y0 + f[1], z0, x1 + f[0], y1 + f[1], z1]
+            let from_wall = d.from > 1e-9 && !open(d.from - 0.5);
+            let to_wall = d.to < span[k] - 1e-9 && !open(d.to + 0.5);
+            let from = if from_wall { d.from + WALL_REACH } else { d.from };
+            let to = if to_wall { d.to - WALL_REACH } else { d.to };
+            let face = [
+                (from_wall || d.from <= 1e-9).then_some(d.from + FACE),
+                (to_wall || d.to >= span[k] - 1e-9).then_some(d.to - FACE),
+            ];
+            Wall { d: *d, run: [from.max(WALL_REACH), to.min(span[k] - WALL_REACH)], face }
         })
         .collect()
 }
@@ -128,6 +171,253 @@ pub fn divider_boxes_edges(
     let (hw, hd) = (gx.max(1) as f64 * PITCH / 2.0, gy.max(1) as f64 * PITCH / 2.0);
     let sides = Floating::sides(ext.map(|e| e.max(0.0)), edges, units.max(1), [-hw, -hd, hw, hd]);
     clip_boxes(boxes, &sides, 2.0)
+}
+
+/// The fillets in a bin's inside corners where its dividers meet each other and the walls, as
+/// separate solids in mm about the whole cells' centre (like [`divider_boxes_shape`]): upright
+/// fillets of radius up to `fillet` in each corner, smaller in a narrow compartment. Each reaches
+/// a little back into the walls it joins. Empty when the bin is too short for insides.
+pub fn divider_fillets(
+    gx: u32,
+    gy: u32,
+    units: u32,
+    ext: [f64; 4],
+    off: &[[i32; 2]],
+    inside: &Inside,
+    fillet: f64,
+) -> Vec<Mesh> {
+    let (z0, z1) = (CAVITY_FLOOR - 0.1, inside_top(units));
+    fillet_corners(gx, gy, units, ext, off, inside, fillet)
+        .into_iter()
+        .map(|(p, q, r)| corner_fillet(p, q, r, z0, z1))
+        .collect()
+}
+
+/// Where [`divider_fillets`] puts its fillets: each corner's point (about the whole cells'
+/// centre), the quadrant it opens to (±1, ±1) and its radius.
+fn fillet_corners(
+    gx: u32,
+    gy: u32,
+    units: u32,
+    ext: [f64; 4],
+    off: &[[i32; 2]],
+    inside: &Inside,
+    fillet: f64,
+) -> Vec<([f64; 2], [f64; 2], f64)> {
+    if units < INSIDE_MIN_UNITS || fillet < FILLET_MIN || inside.dividers.is_empty() {
+        return Vec::new();
+    }
+    let f = footprint(gx, gy, ext);
+    let fp = Footprint::new(gx.max(1) as i32, gy.max(1) as i32, ext.map(|e| e.max(0.0)), off);
+    let walls = walls(gx, gy, ext, off, inside);
+    let rects: Vec<[f64; 4]> = walls.iter().map(Wall::rect).collect();
+    let t = DIVIDER_T / 2.0;
+    let free = |p: [f64; 2], k: usize, s: f64| free(&fp, &rects, p, k, s);
+    // Corners: (point, quadrant direction, how far the wall along x and along y runs on).
+    let mut corners: Vec<([f64; 2], [f64; 2], [f64; 2])> = Vec::new();
+    for w in &walls {
+        let k = w.k();
+        for (end, s) in [(0, 1.0), (1, -1.0)] {
+            let Some(face) = w.face[end] else { continue };
+            let len = (w.run[1] - w.run[0]).max(0.0);
+            for side in [-1.0, 1.0] {
+                let (mut p, mut q, mut run) = ([0.0; 2], [0.0; 2], [f64::MAX; 2]);
+                p[k] = face;
+                p[1 - k] = w.d.at + side * t;
+                q[k] = s;
+                q[1 - k] = side;
+                run[k] = len;
+                corners.push((p, q, run));
+            }
+        }
+    }
+    for a in walls.iter().filter(|w| w.d.axis == Axis::X) {
+        for b in walls.iter().filter(|w| w.d.axis == Axis::Y) {
+            let eps = 1e-6;
+            let meet = |w: &Wall, at: f64| w.d.from - eps <= at && at <= w.d.to + eps;
+            if !meet(a, b.d.at) || !meet(b, a.d.at) {
+                continue;
+            }
+            for sx in [-1.0, 1.0] {
+                let a_on = if sx > 0.0 { a.run[1] - (b.d.at + t) } else { (b.d.at - t) - a.run[0] };
+                for sy in [-1.0, 1.0] {
+                    let b_on = if sy > 0.0 { b.run[1] - (a.d.at + t) } else { (a.d.at - t) - b.run[0] };
+                    if a_on > eps && b_on > eps {
+                        corners.push(([b.d.at + sx * t, a.d.at + sy * t], [sx, sy], [a_on, b_on]));
+                    }
+                }
+            }
+        }
+    }
+    corners
+        .into_iter()
+        .filter_map(|(p, q, run)| {
+            let step = |k: usize| {
+                let mut s = p;
+                s[1 - k] += q[1 - k] * 0.01;
+                free(s, k, q[k]).min(run[k])
+            };
+            let r = fillet.min(step(0) / 2.0 - 0.05).min(step(1) / 2.0 - 0.05);
+            (r >= FILLET_MIN).then_some(([p[0] + f[0], p[1] + f[1]], q, r))
+        })
+        .collect()
+}
+
+/// The fillets a bin's dividers get, for drawing over [`divider_boxes_edges`]'s boxes: the
+/// upright ones of [`divider_fillets`] and each divider again with its foot flared into the floor,
+/// as one mesh of overlapping solids in the same frame. Over a floating side, as there, upright
+/// fillets stand on the underside and dividers lose their flare, so nothing shows under the
+/// overhang.
+#[allow(clippy::too_many_arguments)]
+pub fn divider_fillets_preview(
+    gx: u32,
+    gy: u32,
+    units: u32,
+    ext: [f64; 4],
+    edges: &[EdgeProfile; 4],
+    off: &[[i32; 2]],
+    inside: &Inside,
+    fillet: f64,
+) -> Mesh {
+    if units < INSIDE_MIN_UNITS || fillet < FILLET_MIN || inside.dividers.is_empty() {
+        return Mesh::default();
+    }
+    let f = footprint(gx, gy, ext);
+    let fp = Footprint::new(gx.max(1) as i32, gy.max(1) as i32, ext.map(|e| e.max(0.0)), off);
+    let (hw, hd) = (gx.max(1) as f64 * PITCH / 2.0, gy.max(1) as f64 * PITCH / 2.0);
+    let sides: Vec<Floating> = Floating::sides(ext.map(|e| e.max(0.0)), edges, units.max(1), [-hw, -hd, hw, hd])
+        .into_iter()
+        .filter(|s| s.under.iter().any(|p| p[1] > 1e-6))
+        .collect();
+    // For each rising side: the axis across it, the u of a coordinate, and where the overhang's
+    // floor begins.
+    let across = |s: &Floating| {
+        let axis = if s.side.is_multiple_of(2) { 0 } else { 1 };
+        let sign = if s.side < 2 { -1.0 } else { 1.0 };
+        (axis, sign)
+    };
+    let walls = walls(gx, gy, ext, off, inside);
+    let rfs = floor_fillets(&fp, &walls, fillet);
+    let (z0, z1) = (CAVITY_FLOOR - 0.1, inside_top(units));
+    let flares = walls.iter().zip(rfs).filter(|(_, rf)| *rf >= FILLET_MIN).filter_map(|(w, rf)| {
+        let [x0, y0, x1, y1] = w.rect();
+        let mut r = [x0 + f[0], y0 + f[1], x1 + f[0], y1 + f[1]];
+        for s in &sides {
+            let (axis, sign) = across(s);
+            let cut = s.line - sign * EDGE_FLOOR;
+            if sign > 0.0 {
+                r[axis + 2] = r[axis + 2].min(cut);
+            } else {
+                r[axis] = r[axis].max(cut);
+            }
+        }
+        (r[2] - r[0] > 0.5 && r[3] - r[1] > 0.5).then(|| filleted_divider(r, w.d.axis, rf, z0, z1))
+    });
+    let corners = fillet_corners(gx, gy, units, ext, off, inside, fillet).into_iter().filter_map(|(p, q, r)| {
+        let mut bottom = z0;
+        for s in &sides {
+            let (axis, sign) = across(s);
+            let u = [p[axis] - q[axis] * FILLET_BACK, p[axis] + q[axis] * r].map(|v| sign * (v - s.line));
+            let u = u[0].max(u[1]);
+            if u > -EDGE_FLOOR {
+                bottom = bottom.max(EDGE_BASE + s.rise_at(u));
+            }
+        }
+        (bottom < z1 - 0.1).then(|| corner_fillet(p, q, r, bottom, z1))
+    });
+    Mesh::concat(flares.chain(corners))
+}
+
+/// How far a compartment runs from `p` along axis `k` in direction `s` (±1) before the face of an
+/// outer wall or of one of the dividers `rects`, in mm from the footprint's corner.
+fn free(fp: &Footprint, rects: &[[f64; 4]], p: [f64; 2], k: usize, s: f64) -> f64 {
+    let across = p[1 - k];
+    let mut best = f64::MAX;
+    for [a, b] in fp.runs(k == 0, across, 0.0) {
+        if p[k] > a - 1e-6 && p[k] < b + 1e-6 {
+            best = if s > 0.0 { b - FACE - p[k] } else { p[k] - a - FACE };
+        }
+    }
+    for r in rects {
+        let (lo, hi, a, b) = if k == 0 { (r[1], r[3], r[0], r[2]) } else { (r[0], r[2], r[1], r[3]) };
+        if across > lo && across < hi {
+            let gap = if s > 0.0 { a - p[k] } else { p[k] - b };
+            if gap > -1e-6 {
+                best = best.min(gap);
+            }
+        }
+    }
+    best.max(0.0)
+}
+
+/// The floor fillet beside each divider: up to `fillet`, but no more than a third of the room on
+/// either side of it (sampled along it), in the order of `walls`.
+fn floor_fillets(fp: &Footprint, walls: &[Wall], fillet: f64) -> Vec<f64> {
+    let rects: Vec<[f64; 4]> = walls.iter().map(Wall::rect).collect();
+    walls
+        .iter()
+        .zip(&rects)
+        .map(|(w, r)| {
+            let k = w.k();
+            let mut rf = fillet;
+            for u in [0.1, 0.5, 0.9] {
+                let along = w.run[0] + u * (w.run[1] - w.run[0]);
+                for (s, face) in [(-1.0, r[1 - k]), (1.0, r[3 - k])] {
+                    let mut p = [0.0; 2];
+                    p[k] = along;
+                    p[1 - k] = face;
+                    rf = rf.min(free(fp, &rects, p, 1 - k, s) / 3.0);
+                }
+            }
+            rf
+        })
+        .collect()
+}
+
+/// An upright fillet in the corner at `p` opening towards `q` (±1, ±1), radius `r`.
+fn corner_fillet(p: [f64; 2], q: [f64; 2], r: f64, z0: f64, z1: f64) -> Mesh {
+    let at = |u: f64, v: f64| [p[0] + q[0] * u, p[1] + q[1] * v];
+    let e = FILLET_BACK;
+    let mut poly = vec![at(-e, -e), at(r, -e)];
+    let n = 4;
+    for i in 0..=n {
+        let a = std::f64::consts::FRAC_PI_2 * i as f64 / n as f64;
+        poly.push(at(r - r * a.sin(), r - r * a.cos()));
+    }
+    poly.push(at(-e, r));
+    if q[0] * q[1] < 0.0 {
+        poly.reverse();
+    }
+    let ring = |z: f64| poly.iter().map(|&[x, y]| [x, y, z]).collect();
+    orient(loft_poly(vec![ring(z0), ring(z1)]))
+}
+
+/// A divider standing on the floor with a fillet `rf` either side of its foot: the box
+/// [x0, y0, x1, y1] from `z0` to `z1`, running along `axis`.
+fn filleted_divider(rect: [f64; 4], axis: Axis, rf: f64, z0: f64, z1: f64) -> Mesh {
+    let k = if axis == Axis::X { 0 } else { 1 };
+    let (a, b) = (rect[1 - k], rect[3 - k]);
+    let (mid, t) = ((a + b) / 2.0, (b - a) / 2.0);
+    let floor = CAVITY_FLOOR;
+    let n = 6;
+    // The cross-section (across, up), counter-clockwise.
+    let mut prof = vec![[-t - rf, z0], [t + rf, z0]];
+    for i in 0..=n {
+        let g = std::f64::consts::FRAC_PI_2 * i as f64 / n as f64;
+        prof.push([t + rf - rf * g.sin(), floor + rf - rf * g.cos()]);
+    }
+    prof.extend([[t, z1], [-t, z1]]);
+    for i in 0..=n {
+        let g = std::f64::consts::FRAC_PI_2 * i as f64 / n as f64;
+        prof.push([-t - rf + rf * g.cos(), floor + rf - rf * g.sin()]);
+    }
+    let ring = |s: f64| prof.iter().map(|&[u, z]| [u, z, s]).collect();
+    let mut m = loft_poly(vec![ring(rect[k]), ring(rect[k + 2])]);
+    for v in &mut m.pos {
+        let [u, z, s] = *v;
+        *v = if k == 0 { [s, mid + u, z] } else { [mid + u, s, z] };
+    }
+    orient(m)
 }
 
 /// The cells a bin covers, partial cells included, [x0, y0, x1, y1] mm about its whole cells'
@@ -196,7 +486,7 @@ fn scoop_at(x0: f64, x1: f64, y: f64, units: u32) -> Manifold {
 /// straight through at a corner) and nests in the lip of an extended bin below. Insides span the
 /// whole footprint, extensions included. The origin stays at the centre of the whole cells.
 pub fn bin_ext_with(gx: u32, gy: u32, units: u32, ext: [f64; 4], inside: &Inside) -> Mesh {
-    build(gx, gy, units, ext, &[EdgeProfile::Straight; 4], &[], inside, false)
+    build(gx, gy, units, ext, &[EdgeProfile::Straight; 4], &[], inside, Print::FILLET, false)
 }
 
 /// A shaped bin: a `gx` × `gy` box of cells with the `off` cells ([column, row] from its
@@ -206,7 +496,7 @@ pub fn bin_ext_with(gx: u32, gy: u32, units: u32, ext: [f64; 4], inside: &Inside
 /// walls. Extensions grow the cells along that side that are on. The origin is the centre of the
 /// whole box of cells.
 pub fn bin_shape_with(gx: u32, gy: u32, units: u32, ext: [f64; 4], off: &[[i32; 2]], inside: &Inside) -> Mesh {
-    build(gx, gy, units, ext, &[EdgeProfile::Straight; 4], off, inside, false)
+    build(gx, gy, units, ext, &[EdgeProfile::Straight; 4], off, inside, Print::FILLET, false)
 }
 
 /// A bin like [`bin_shape_with`] whose extended sides may float (`edges`, left, front, right,
@@ -225,7 +515,26 @@ pub fn bin_edges_with(
     off: &[[i32; 2]],
     inside: &Inside,
 ) -> Mesh {
-    build(gx, gy, units, ext, edges, off, inside, false)
+    build(gx, gy, units, ext, edges, off, inside, Print::FILLET, false)
+}
+
+/// [`bin_edges_with`] with fillets of radius `fillet` (0 for none) in its inside corners: where
+/// dividers meet each other and the walls, along the floor's edges, and (keeping the wall's
+/// thickness) at a shaped bin's inside corners, whose outside corner is rounded `fillet` less the
+/// wall. Fillets shrink to fit narrow compartments; over a floating side they are trimmed to the
+/// underside with everything else.
+#[allow(clippy::too_many_arguments)]
+pub fn bin_filleted(
+    gx: u32,
+    gy: u32,
+    units: u32,
+    ext: [f64; 4],
+    edges: &[EdgeProfile; 4],
+    off: &[[i32; 2]],
+    inside: &Inside,
+    fillet: f64,
+) -> Mesh {
+    build(gx, gy, units, ext, edges, off, inside, fillet, false)
 }
 
 /// Builds a bin; `general` takes the shaped-bin path even for a rectangle (for tests).
@@ -238,8 +547,10 @@ pub(crate) fn build(
     edges: &[EdgeProfile; 4],
     off: &[[i32; 2]],
     inside: &Inside,
+    fillet: f64,
     general: bool,
 ) -> Mesh {
+    let fillet = if fillet >= FILLET_MIN { fillet } else { 0.0 };
     let (gx, gy, units) = (gx.max(1), gy.max(1), units.max(1));
     let shaped = general || !off.is_empty();
     let ext = ext.map(|e| e.max(0.0));
@@ -313,7 +624,7 @@ pub(crate) fn build(
                 [v[0] + half * (-d1[1] - d2[1]), v[1] + half * (d1[0] + d2[0])]
             })
             .collect();
-        Outline::new(&pulled, BIN_RADIUS)
+        Outline::new(&pulled, BIN_RADIUS, (fillet > 0.0).then_some((fillet - WALL).max(0.0)))
     });
     let body = match &outline {
         Some(o) => o.loft(&[(FOOT_H, 0.0), (lip, 0.0)]),
@@ -323,30 +634,27 @@ pub(crate) fn build(
     // Cavity: walls, a 45° support chamfer under the lip, then the lip's 0.7 / 1.8 / 1.9 mm
     // profile, leaving a 0.5 mm rim; the last ring overshoots the top so the cut is clean.
     let floor = CAVITY_FLOOR;
-    let cav = |z: f64, i: f64| Ring { z, ..inset(z, w, d, BIN_RADIUS, i) };
-    let cavity = loft(
-        [0.0, 0.0],
-        &[
-            cav(floor, WALL),
-            cav((top - 1.9).max(floor + 0.2), WALL),
-            cav(top, 3.1),
-            cav(top + 0.7, 2.4),
-            cav(top + 2.5, 2.4),
-            cav(lip, 0.5),
-            cav(lip + 1.0, -0.5),
-        ],
-    );
+    let walls_from = (top - 1.9).max(floor + 0.2);
+    // The floor's edge rounds into the walls along a quarter circle.
+    let rf = fillet.min(walls_from - floor - 0.2);
+    let mut prof = Vec::new();
+    if rf >= FILLET_MIN {
+        let n = 4;
+        for i in 0..n {
+            let g = std::f64::consts::FRAC_PI_2 * i as f64 / n as f64;
+            prof.push((floor + rf - rf * g.cos(), WALL + rf - rf * g.sin()));
+        }
+        prof.push((floor + rf, WALL));
+    } else {
+        prof.push((floor, WALL));
+    }
+    prof.extend([(walls_from, WALL), (top, 3.1), (top + 0.7, 2.4), (top + 2.5, 2.4), (lip, 0.5), (lip + 1.0, -0.5)]);
     let cavity = match &outline {
-        Some(o) => o.loft(&[
-            (floor, WALL),
-            ((top - 1.9).max(floor + 0.2), WALL),
-            (top, 3.1),
-            (top + 0.7, 2.4),
-            (top + 2.5, 2.4),
-            (lip, 0.5),
-            (lip + 1.0, -0.5),
-        ]),
-        None => cavity,
+        Some(o) => o.loft(&prof),
+        None => {
+            let rings: Vec<Ring> = prof.iter().map(|&(z, i)| Ring { z, ..inset(z, w, d, BIN_RADIUS, i) }).collect();
+            loft([0.0, 0.0], &rings)
+        }
     };
     // Over a floating side the cavity's floor rises with the underside, and the underside is cut
     // last, trimming anything inside that reaches below it.
@@ -364,8 +672,20 @@ pub(crate) fn build(
             Some(p) => compute_boolean(&p, &m, OpType::Add).expect("union insides"),
         })
     };
-    for [x0, y0, z0, x1, y1, z1] in divider_boxes_shape(gx, gy, units, ext, off, inside) {
-        add(solid(&cuboid(x0 - c[0], y0 - c[1], x1 - c[0], y1 - c[1], z0, z1)));
+    let walls = walls(gx, gy, ext, off, inside);
+    let rfs = floor_fillets(&fp, &walls, fillet);
+    let (z0, z1) = (CAVITY_FLOOR - 0.1, inside_top(units));
+    for (wall, rf) in walls.iter().zip(rfs) {
+        let [x0, y0, x1, y1] = wall.rect();
+        let rect = [x0 + f[0] - c[0], y0 + f[1] - c[1], x1 + f[0] - c[0], y1 + f[1] - c[1]];
+        if rf >= FILLET_MIN {
+            add(solid(&filleted_divider(rect, wall.d.axis, rf, z0, z1)));
+        } else {
+            add(solid(&cuboid(rect[0], rect[1], rect[2], rect[3], z0, z1)));
+        }
+    }
+    for m in divider_fillets(gx, gy, units, ext, off, inside, fillet) {
+        add(solid(&m.translate([-c[0], -c[1], 0.0])));
     }
     // On a shaped bin: the longest straight back (front) wall, reaching past ends that turn
     // outward (to be trimmed) and to the inner face of a wall going on at an inside corner.

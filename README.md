@@ -33,7 +33,7 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
 - Shaped bins (KrissGrab's "Crazy Grid"): the palette has an L and a U, and in the bin editor
   "Paint cells" turns cells of the bin's box off or back on (click, or drag over several). A bin
   stays in one piece with no holes; turning off a whole edge row or column shrinks its box. Walls,
-  cavity and stacking lip follow the outline (outside corners rounded, inside corners square), every
+  cavity and stacking lip follow the outline (outside corners rounded, inside corners filleted), every
   cell gets a standard foot, dividers are cut to the cells, and the label tab and scoop go on the
   longest straight back and front walls. An extended side grows the cells along it that are on.
   Stacking, the support check and the drop-in spot all go cell by cell. R turns the selected bin a
@@ -51,6 +51,13 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
   title bar. Done or Esc flies back to the drawer. Walls keep 5 mm from the outer walls and 4 mm
   from parallel walls they overlap. Dividers and the tab stop 1 mm below the stacking lip, so bins
   still stack; bins under 2u are built plain.
+- Corner fillets: no inside corner is square, since printers slow down and ring at sharp turns.
+  Where dividers meet each other (T and + junctions) and the outer walls, the corner gets an
+  upright fillet; dividers and outer walls flare into the floor; a shaped bin's inside corner is
+  rounded inside to the fillet radius and outside by that less the wall, so the wall stays 1.2 mm
+  thick round it. The radius (Off, 1, 1.5 or 2.5 mm; 1.5 by default) is the Kit panel's **Fillet**
+  setting, saved with the plan, and shrinks to fit narrow compartments. The outside of a bin, its
+  feet and its stacking lip are unchanged.
 - Share links: **Copy Share Link** (⌥⌘C) puts a link on the clipboard that opens the whole plan in the web
   build, with no server: the plan file's compact JSON, deflated and base64url-encoded, in the
   URL's fragment (`#plan=1.…`, where `1` is the link format; the plan inside keeps its own format
@@ -61,7 +68,8 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
   brings back the plan you had. The web build then drops the fragment from the address bar, and
   your edits autosave as usual.
 - Undo / redo (⌘Z / ⇧⌘Z), save and open plans (versioned JSON; format 2 adds bin insides, 3 extensions
-  into partial cells, 4 shaped bins, 5 print settings, 6 edge profiles; older plans still open).
+  into partial cells, 4 shaped bins, 5 print settings, 6 edge profiles, 7 the corner fillet; older
+  plans still open).
 - Export kit (⇧⌘E): pick **STL zip**, **3MF project** or **Both** in the Kit panel.
   - The STL zip has one STL per baseplate piece and per bin size, a pin-fit test, and `parts-list.txt`.
   - The 3MF is a Bambu Studio / OrcaSlicer project with every part, in its quantity, packed onto named

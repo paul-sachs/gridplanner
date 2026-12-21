@@ -8,7 +8,7 @@ use gridplanner_core::{
     EdgeProfile, GridLayout, Inside, LIP, Piece, Pins, Plan, PlateLayout, Print, Printer, UNIT, fmt_mm, shape_kind,
 };
 
-use crate::{Mesh, bin_edges_with, piece, pin_fit_test, pin_positions};
+use crate::{Mesh, bin_filleted, piece, pin_fit_test, pin_positions};
 
 /// Space kept between the bed's edge and any part, mm (as Printer::usable).
 pub const PLATE_EDGE: f64 = 2.0;
@@ -33,9 +33,23 @@ pub enum PartKind {
 
 #[derive(Clone, Debug)]
 enum Source {
-    Piece { grid: GridLayout, piece: Piece, pins: Pins, label: String },
+    Piece {
+        grid: GridLayout,
+        piece: Piece,
+        pins: Pins,
+        label: String,
+    },
     PinTest(Pins),
-    Bin { w: u32, d: u32, h: u32, ext: [f64; 4], edges: [EdgeProfile; 4], off: Vec<[i32; 2]>, inside: Inside },
+    Bin {
+        w: u32,
+        d: u32,
+        h: u32,
+        ext: [f64; 4],
+        edges: [EdgeProfile; 4],
+        off: Vec<[i32; 2]>,
+        inside: Inside,
+        fillet: f64,
+    },
 }
 
 /// One distinct part of the kit and how many to print.
@@ -73,7 +87,9 @@ impl PartSpec {
                 m.translate([-lo[0], -lo[1], -lo[2]])
             }
             Source::PinTest(pins) => pin_fit_test(pins).0,
-            Source::Bin { w, d, h, ext, edges, off, inside } => bin_edges_with(*w, *d, *h, *ext, edges, off, inside),
+            Source::Bin { w, d, h, ext, edges, off, inside, fillet } => {
+                bin_filleted(*w, *d, *h, *ext, edges, off, inside, *fillet)
+            }
         }
     }
 }
@@ -190,7 +206,7 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
             kind: PartKind::Bin,
             count: n,
             detail: format!("{w} × {dd} cells, {h} units ({:.0} mm + {LIP} mm lip){extra}", h as f64 * UNIT),
-            source: Source::Bin { w: w as u32, d: dd as u32, h, ext, edges, off, inside },
+            source: Source::Bin { w: w as u32, d: dd as u32, h, ext, edges, off, inside, fillet: plan.print.fillet },
         });
     }
     (layout, out)

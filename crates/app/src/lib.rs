@@ -1157,6 +1157,27 @@ fn scene_editor_paint(s: &mut State) {
     }
 }
 
+/// A 2 × 2 bin with a crossing, a T and walls meeting the outer walls, open in the bin editor in 3D,
+/// its inside corners filleted `fillet` mm.
+fn scene_fillets(s: &mut State, fillet: f64) {
+    let mut p = Plan::new(Drawer { width: 260.0, depth: 200.0, height: 80.0, ..Drawer::default() });
+    let id = p.add(1, 1, 2, 2, 5, 2);
+    let line = |axis, at, from, to| Divider { axis, at, from, to };
+    p.edit_inside(id, |i, fp| {
+        let _ = i.add(fp, line(Axis::X, 42.0, 0.0, fp[0]));
+        let _ = i.add(fp, line(Axis::Y, 42.0, 0.0, fp[1]));
+        let _ = i.add(fp, line(Axis::Y, 21.0, 42.0, fp[1]));
+    });
+    let l = p.add_shaped(4, 0, 2, 2, &[[1, 1]], 4, 4);
+    p.edit_inside(l, |i, fp| {
+        let _ = i.add(fp, line(Axis::Y, 21.0, 0.0, fp[1]));
+    });
+    p.print.fillet = fillet;
+    *s = State::new(p);
+    s.edit_bin(id);
+    s.bin_view(false);
+}
+
 fn scene_open_link(s: &mut State) {
     let link = share_link(gridplanner_core::WEB_URL, &shaped_plan());
     s.link = Some(TextEdit::new(link));
@@ -1312,6 +1333,13 @@ pub fn start() {
             ("editor-shaped", scene_editor_shaped),
             ("editor-shaped-3d", scene_editor_shaped_3d),
             ("editor-paint", scene_editor_paint),
+            ("fillets", |s| scene_fillets(s, gridplanner_core::Print::FILLET)),
+            ("fillets-square", |s| scene_fillets(s, 0.0)),
+            ("fillets-shaped", |s| {
+                scene_fillets(s, gridplanner_core::Print::FILLET);
+                s.edit_bin(2);
+                s.bin_view(false);
+            }),
             ("kit-mini", scene_kit_mini),
             ("kit-custom", scene_kit_custom),
             ("open-link", scene_open_link),

@@ -78,8 +78,9 @@ impl BinAnim {
 }
 
 /// A bin's mesh cache key: its cells, height, extensions (0.01 mm), shape and, for bins with
-/// room, label tab and scoop; dividers are drawn as boxes on top so drawing them stays live.
-type MeshKey = (i32, i32, u32, [i64; 4], Vec<[i32; 2]>, bool, bool, [String; 4]);
+/// room, label tab and scoop, the edge profiles of its extended sides, and the corner fillet (its
+/// bits); dividers are drawn as boxes on top, with their fillets, so drawing them stays live.
+type MeshKey = (i32, i32, u32, [i64; 4], Vec<[i32; 2]>, bool, bool, [String; 4], u64);
 
 /// A bin's mesh and the edges its line work draws.
 struct BinMesh {
@@ -100,6 +101,8 @@ fn drawer_key(d: &Drawer) -> u64 {
 pub struct View3d {
     viewport: Viewport3d,
     bins: HashMap<MeshKey, BinMesh>,
+    /// Divider fillet meshes, by bin size, shape, dividers and radius.
+    fillets: HashMap<String, FlatMesh>,
     /// Where each bin is drawn, springing toward where the plan puts it.
     shown: HashMap<u32, BinAnim>,
     /// Whether the first frame has been drawn: bins there appear in place; later ones drop in.
@@ -265,10 +268,21 @@ fn fixed(plan: &Plan, st: &SceneStyle) -> SceneData {
     sc.into_world()
 }
 
-/// A bin's dividers as boxes with their edges, with the bin's mesh origin (its whole cells'
-/// centre, at its bottom) drawn at `at` and stretched by `scale`, as `Scene::mesh_scaled` draws it.
+/// A bin's dividers as boxes with their edges and their fillets (meshes kept in `cache`), with the
+/// bin's mesh origin (its whole cells' centre, at its bottom) drawn at `at` and stretched by
+/// `scale`, as `Scene::mesh_scaled` draws it.
 #[allow(clippy::too_many_arguments)]
-fn dividers(sc: &mut Scene, plan: &Plan, b: &Bin, inside: &Inside, at: Vec3, scale: Vec3, col: [f32; 4], edge: Stroke) {
+fn dividers(
+    sc: &mut Scene,
+    cache: &mut HashMap<String, FlatMesh>,
+    plan: &Plan,
+    b: &Bin,
+    inside: &Inside,
+    at: Vec3,
+    scale: Vec3,
+    col: [f32; 4],
+    edge: Stroke,
+) {
     let ext = plan.ext_mm(b);
     for [x0, y0, z0, x1, y1, z1] in
         gridplanner_geom::divider_boxes_edges(b.w as u32, b.d as u32, b.h, ext, &b.edges, &b.off, inside)
@@ -278,6 +292,30 @@ fn dividers(sc: &mut Scene, plan: &Plan, b: &Bin, inside: &Inside, at: Vec3, sca
         sc.cuboid(lo, hi, col);
         sc.box_edges(lo, hi, edge);
     }
+    let f = plan.print.fillet;
+    if inside.dividers.is_empty() || f <= 0.0 {
+        return;
+    }
+    let key = format!(
+        "{} {} {} {:?} {:?} {:?} {:?} {f}",
+        b.w,
+        b.d,
+        b.h,
+        ext.map(f64::to_bits),
+        b.edges,
+        b.off,
+        inside.dividers
+    );
+    if !cache.contains_key(&key) {
+        // Drawing a wall makes a new key each frame: keep the cache small.
+        if cache.len() > 256 {
+            cache.clear();
+        }
+        let m =
+            gridplanner_geom::divider_fillets_preview(b.w as u32, b.d as u32, b.h, ext, &b.edges, &b.off, inside, f);
+        cache.insert(key.clone(), FlatMesh::new(&m));
+    }
+    sc.mesh_scaled(&cache[&key], at, scale, col);
 }
 
 /// The snap grid over a bin whose dividers are being drawn: cell lines brighter, sub-cell lines
@@ -483,11 +521,14 @@ impl View3d {
                 room && b.inside.label,
                 room && b.inside.scoop,
                 std::array::from_fn::<_, 4, _>(|k| if ext[k] > 0.0 { b.edges[k].code() } else { String::new() }),
+                plan.print.fillet.to_bits(),
             );
             let mesh = self.bins.entry(key.clone()).or_insert_with(|| {
                 let shell = Inside { label: key.5, scoop: key.6, ..Inside::default() };
                 let edges = std::array::from_fn(|k| if ext[k] > 0.0 { b.edges[k] } else { EdgeProfile::Straight });
-                let m = gridplanner_geom::bin_edges_with(b.w as u32, b.d as u32, b.h, ext, &edges, &b.off, &shell);
+                let fillet = f64::from_bits(key.8);
+                let m =
+                    gridplanner_geom::bin_filleted(b.w as u32, b.d as u32, b.h, ext, &edges, &b.off, &shell, fillet);
                 BinMesh { mesh: FlatMesh::new(&m), edges: feature_edges(&m) }
             });
             // The mesh fits the target box; stretch it onto the box drawn this frame.
@@ -499,10 +540,20 @@ impl View3d {
             // compartments read from above.
             let k = if s.editing == Some(b.id) { 0.8 } else { 0.9 };
             let dcol = [base[0] * k, base[1] * k, base[2] * k, 1.0];
-            dividers(&mut sc, plan, b, &inside, at, scale, dcol, st.bin_edge.with_width(1.0));
+            dividers(&mut sc, &mut self.fillets, plan, b, &inside, at, scale, dcol, st.bin_edge.with_width(1.0));
             if let Some(d) = live {
                 let one = Inside { dividers: vec![d], ..Inside::default() };
-                dividers(&mut sc, plan, b, &one, at, scale, flat(st.wall), st.wall_under.with_width(1.2));
+                dividers(
+                    &mut sc,
+                    &mut self.fillets,
+                    plan,
+                    b,
+                    &one,
+                    at,
+                    scale,
+                    flat(st.wall),
+                    st.wall_under.with_width(1.2),
+                );
                 // Its length, in a chip beside it.
                 let o = bin_origin(plan, b);
                 let [p, q] = d.ends();
