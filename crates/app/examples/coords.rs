@@ -10,8 +10,8 @@
 use gridplanner::{State, bin_origin, inside_plane};
 use gridplanner_render3d::{Mat4, Vec4};
 
-// The viewport's rect in the 1280 × 800 window: between the 272 pt side panels, under the toolbar.
-const VIEW: (f32, f32, f32, f32) = (272.0, 48.0, 736.0, 752.0);
+// The viewport fills the 1280 × 800 window, under the floating panels.
+const VIEW: (f32, f32, f32, f32) = (0.0, 0.0, 1280.0, 800.0);
 
 fn screen(vp: Mat4, x: f64, height: f64, depth: f64) -> (f32, f32) {
     let (vx, vy, vw, vh) = VIEW;

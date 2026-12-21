@@ -4,7 +4,12 @@ use gridplanner_core::{BIN_REST_Z, LIP, PITCH, UNIT};
 use gridplanner_render3d::{Camera, MAX_PITCH, MIN_PITCH, Vec3, ray_plane_y};
 use rune::{Cursor, Drag, El, GesturePhase, MagnifyEvent, Phase, PointerButton, PointerEvent, Tx, WheelEvent};
 
-use crate::{BinPreset, DIVIDER_GRAB, Gesture, Handle, MAX_UNITS, SLOT, State, bin_point, handle_at, pick};
+use gridplanner_core::WallItem;
+
+use crate::{BinPreset, DIVIDER_GRAB, Gesture, Grab, Handle, MAX_UNITS, SLOT, State, bin_point, handle_at, pick};
+
+/// How near (mm along its wall) a press must be to a tab's or scoop's end to resize it.
+const END_GRAB: f64 = 4.0;
 
 /// Where a ray meets the plane n · p = w (`plane` = [n.x, n.y, n.z, w]), if in front of it.
 fn ray_plane(o: Vec3, d: Vec3, plane: [f32; 4]) -> Option<Vec3> {
@@ -57,7 +62,8 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
         Phase::Down if tx.button() == PointerButton::Middle || (d.press_mods.shift && !d.press_mods.alt) => {
             s.gesture = Gesture::Pan { from: s.cam };
         }
-        Phase::Down if open_editor(s, d, tx) || paint_down(s, d, tx) || divider_down(s, d, tx) => {}
+        Phase::Down
+            if open_editor(s, d, tx) || paint_down(s, d, tx) || item_down(s, d, tx) || divider_down(s, d, tx) => {}
         Phase::Down => {
             let primary = tx.button() == PointerButton::Primary;
             // While drawing dividers, drags off the bin only orbit.
@@ -143,6 +149,22 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 let moved = moved || d.dx.abs() + d.dy.abs() > 3.0;
                 s.gesture = Gesture::DividerMove { id, index, at: if moved { to } else { at }, moved, off };
             }
+            Gesture::ItemDrag { id, kind, index, grab, u0, moved, .. } => {
+                let Some(b) = s.plan().bin(id).cloned() else { return };
+                let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return };
+                let Some(it) = b.inside.items(kind).get(index).copied() else { return };
+                let fp = s.plan().footprint(&b);
+                // Half-millimetre steps, so widths and positions read cleanly.
+                let u = (WallItem::local(it.facing, it.at, p).0 * 2.0).round() / 2.0;
+                let moved = moved || d.dx.abs() + d.dy.abs() > 3.0;
+                let item = match grab {
+                    Grab::Slide => b.inside.slid(&fp, kind, index, u - u0),
+                    Grab::From => b.inside.stretched(&fp, kind, index, false, u),
+                    Grab::To => b.inside.stretched(&fp, kind, index, true, u),
+                }
+                .unwrap_or(it);
+                s.gesture = Gesture::ItemDrag { id, kind, index, grab, u0, item, moved };
+            }
             Gesture::Resize { id, handle, plane, grab, at } => {
                 let (o, dir) = crate::ray(s, d.x, d.y, d.w, d.h);
                 let Some(p) = ray_plane(o, dir, plane) else { return };
@@ -200,6 +222,26 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                     });
                     s.status = result.err().map(|e| e.message().to_string());
                 }
+                Gesture::ItemPlace { id, kind, item } if !d.cancelled => {
+                    let mut result = Ok(0);
+                    s.ed.edit(|p| {
+                        p.edit_inside(id, |inside, fp| result = inside.add_item(fp, kind, item));
+                    });
+                    match result {
+                        Ok(i) => {
+                            s.item = Some((kind, i));
+                            s.status = None;
+                        }
+                        Err(e) => s.status = Some(e.message().to_string()),
+                    }
+                }
+                Gesture::ItemDrag { id, kind, index, item, moved: true, .. } if !d.cancelled => {
+                    let mut result = Ok(());
+                    s.ed.edit(|p| {
+                        p.edit_inside(id, |inside, fp| result = inside.set_item(fp, kind, index, item));
+                    });
+                    s.status = result.err().map(|e| e.message().to_string());
+                }
                 Gesture::Paint { .. } if d.cancelled => s.ed.cancel(),
                 Gesture::Paint { .. } => s.ed.end(),
                 Gesture::Resize { .. } if d.cancelled => s.ed.cancel(),
@@ -210,6 +252,11 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                     s.ed.end();
                 }
                 Gesture::Orbit { moved: false, menu: Some(id), .. } if !d.cancelled => {
+                    if s.editing == Some(id) {
+                        let b = s.plan().bin(id).cloned();
+                        s.item =
+                            b.and_then(|b| bin_point(s, &b, d.x, d.y, d.w, d.h).and_then(|p| b.inside.item_near(p)));
+                    }
                     s.selected = Some(id);
                     s.overlay = crate::Overlay::Context { id, x: d.x, y: d.y };
                 }
@@ -244,7 +291,7 @@ fn paint_cell_at(s: &State, b: &gridplanner_core::Bin, d: &Drag) -> Option<(i32,
 /// A press while painting cells: turns the cell under it off (or back on, if it is off), and the
 /// drag carries on doing the same. Returns false when the press is off the bin's box.
 fn paint_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
-    if tx.button() != PointerButton::Primary || !s.paint {
+    if tx.button() != PointerButton::Primary || s.tool != crate::Tool::Paint {
         return false;
     }
     let Some(b) = s.editing.and_then(|id| s.plan().bin(id)).cloned() else { return false };
@@ -260,7 +307,7 @@ fn paint_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
 /// bin to delete), elsewhere on the bin it starts a new one. Returns false when the press is off
 /// the bin, so it orbits instead.
 fn divider_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
-    if tx.button() != PointerButton::Primary || s.paint {
+    if tx.button() != PointerButton::Primary || s.tool != crate::Tool::Walls {
         return false;
     }
     let Some(b) = s.editing.and_then(|id| s.plan().bin(id)).filter(|b| b.has_room_inside()).cloned() else {
@@ -285,8 +332,50 @@ fn divider_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
     true
 }
 
+/// A press with the Label or Scoop tool: on a tab or scoop it picks it and grabs its middle (to
+/// slide it) or an end (to resize it); in front of a wall it starts placing one across that
+/// compartment's wall, added on release. Returns false off the bin's walls, so it orbits.
+fn item_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
+    let Some(kind) = s.tool.item() else { return false };
+    if tx.button() != PointerButton::Primary {
+        return false;
+    }
+    let Some(b) = s.editing.and_then(|id| s.plan().bin(id)).cloned() else { return false };
+    let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return false };
+    if let Some((k, index)) = b.inside.item_near(p) {
+        let it = b.inside.items(k)[index];
+        let u = (WallItem::local(it.facing, it.at, p).0 * 2.0).round() / 2.0;
+        let reach = END_GRAB.min(it.width() / 4.0);
+        let grab = if u - it.from < reach {
+            Grab::From
+        } else if it.to - u < reach {
+            Grab::To
+        } else {
+            Grab::Slide
+        };
+        s.item = Some((k, index));
+        s.gesture = Gesture::ItemDrag { id: b.id, kind: k, index, grab, u0: u, item: it, moved: false };
+        s.bump();
+        return true;
+    }
+    let fp = s.plan().footprint(&b);
+    let Some(item) = b.inside.item_at(&fp, kind, p) else { return false };
+    s.item = None;
+    s.gesture = Gesture::ItemPlace { id: b.id, kind, item };
+    true
+}
+
 /// With ⌥ held, marks the side or top of the bin under the pointer that an ⌥-drag would resize.
+/// With the Label or Scoop tool, follows the pointer over the bin to show the wall a click uses.
 fn on_pointer_move(s: &mut State, e: PointerEvent, tx: &mut Tx) {
+    let pointer = match s.editing.and_then(|id| s.plan().bin(id)) {
+        Some(b) if s.tool.item().is_some() && s.gesture == Gesture::Idle => bin_point(s, b, e.x, e.y, e.w, e.h),
+        _ => None,
+    };
+    if pointer != s.pointer {
+        s.pointer = pointer;
+        s.bump();
+    }
     let hover = if tx.mods().alt && s.gesture == Gesture::Idle {
         pick(s, e.x, e.y, e.w, e.h, None).and_then(|(id, p)| s.plan().bin(id).map(|b| (id, handle_at(s.plan(), b, p))))
     } else {
@@ -301,7 +390,8 @@ fn on_pointer_move(s: &mut State, e: PointerEvent, tx: &mut Tx) {
 fn cursor(s: &State) -> Cursor {
     let handle = match s.gesture {
         Gesture::Resize { handle, .. } => Some(handle),
-        Gesture::Move { .. } => return Cursor::Grabbing,
+        Gesture::Move { .. } | Gesture::ItemDrag { grab: Grab::Slide, .. } => return Cursor::Grabbing,
+        Gesture::ItemDrag { .. } => return Cursor::ResizeEw,
         _ => s.hover.map(|(_, h)| h),
     };
     match handle {

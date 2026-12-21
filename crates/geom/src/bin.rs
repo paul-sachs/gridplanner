@@ -591,6 +591,23 @@ pub fn bin_filleted(
     build(gx, gy, units, ext, edges, off, inside, fillet, false)
 }
 
+/// A bin like [`bin_filleted`] with its tabs and scoops but without its divider walls or their
+/// fillets (the walls still decide where tabs and scoops end): for a preview that draws dividers
+/// itself.
+#[allow(clippy::too_many_arguments)]
+pub fn bin_shape_items(
+    gx: u32,
+    gy: u32,
+    units: u32,
+    ext: [f64; 4],
+    edges: &[EdgeProfile; 4],
+    off: &[[i32; 2]],
+    inside: &Inside,
+    fillet: f64,
+) -> Mesh {
+    build_with(gx, gy, units, ext, edges, off, inside, fillet, false, false)
+}
+
 /// Builds a bin; `general` takes the shaped-bin path even for a rectangle (for tests).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build(
@@ -603,6 +620,23 @@ pub(crate) fn build(
     inside: &Inside,
     fillet: f64,
     general: bool,
+) -> Mesh {
+    build_with(gx, gy, units, ext, edges, off, inside, fillet, general, true)
+}
+
+/// [`build`], leaving the divider walls and their fillets out unless `with_walls`.
+#[allow(clippy::too_many_arguments)]
+fn build_with(
+    gx: u32,
+    gy: u32,
+    units: u32,
+    ext: [f64; 4],
+    edges: &[EdgeProfile; 4],
+    off: &[[i32; 2]],
+    inside: &Inside,
+    fillet: f64,
+    general: bool,
+    with_walls: bool,
 ) -> Mesh {
     let fillet = if fillet >= FILLET_MIN { fillet } else { 0.0 };
     let (gx, gy, units) = (gx.max(1), gy.max(1), units.max(1));
@@ -716,7 +750,8 @@ pub(crate) fn build(
     let cavity = floating.iter().filter_map(|f| f.floor_cut(reach)).fold(solid(&cavity), |m, cut| subtract(&m, &cut));
     s = compute_boolean(&s, &cavity, OpType::Subtract).expect("subtract cavity");
     let under = |s: Manifold| floating.iter().filter_map(|f| f.under_cut(reach)).fold(s, |m, cut| subtract(&m, &cut));
-    if units < INSIDE_MIN_UNITS || inside.is_plain() {
+    let plain = if with_walls { inside.is_plain() } else { inside.tabs.is_empty() && inside.scoops.is_empty() };
+    if units < INSIDE_MIN_UNITS || plain {
         return mesh(&under(s)).translate([c[0], c[1], 0.0]);
     }
     let mut parts: Option<Manifold> = None;
@@ -726,20 +761,22 @@ pub(crate) fn build(
             Some(p) => compute_boolean(&p, &m, OpType::Add).expect("union insides"),
         })
     };
-    let walls = walls(gx, gy, ext, off, inside);
-    let rfs = floor_fillets(&fp, &walls, fillet);
-    let (z0, z1) = (CAVITY_FLOOR - 0.1, inside_top(units));
-    for (wall, rf) in walls.iter().zip(rfs) {
-        let [x0, y0, x1, y1] = wall.rect();
-        let rect = [x0 + f[0] - c[0], y0 + f[1] - c[1], x1 + f[0] - c[0], y1 + f[1] - c[1]];
-        if rf >= FILLET_MIN {
-            add(solid(&filleted_divider(rect, wall.d.axis, rf, z0, z1)));
-        } else {
-            add(solid(&cuboid(rect[0], rect[1], rect[2], rect[3], z0, z1)));
+    if with_walls {
+        let walls = walls(gx, gy, ext, off, inside);
+        let rfs = floor_fillets(&fp, &walls, fillet);
+        let (z0, z1) = (CAVITY_FLOOR - 0.1, inside_top(units));
+        for (wall, rf) in walls.iter().zip(rfs) {
+            let [x0, y0, x1, y1] = wall.rect();
+            let rect = [x0 + f[0] - c[0], y0 + f[1] - c[1], x1 + f[0] - c[0], y1 + f[1] - c[1]];
+            if rf >= FILLET_MIN {
+                add(solid(&filleted_divider(rect, wall.d.axis, rf, z0, z1)));
+            } else {
+                add(solid(&cuboid(rect[0], rect[1], rect[2], rect[3], z0, z1)));
+            }
         }
-    }
-    for m in divider_fillets(gx, gy, units, ext, off, inside, fillet) {
-        add(solid(&m.translate([-c[0], -c[1], 0.0])));
+        for m in divider_fillets(gx, gy, units, ext, off, inside, fillet) {
+            add(solid(&m.translate([-c[0], -c[1], 0.0])));
+        }
     }
     for m in wall_items(&fp, inside, units, [f[0] - c[0], f[1] - c[1]]) {
         add(solid(&m));

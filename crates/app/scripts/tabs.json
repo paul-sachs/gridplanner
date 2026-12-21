@@ -1,0 +1,32 @@
+{
+ "events": [
+  {"t": 0.5, "type": "double-click", "x": 422, "y": 328},
+  {"t": 1.9, "type": "click", "key": "label-tab"},
+  {"t": 2.3, "type": "move", "x": 626, "y": 271},
+  {"t": 2.9, "type": "move", "x": 770, "y": 660},
+  {"t": 3.4, "type": "move", "x": 712, "y": 682},
+  {"t": 3.8, "type": "mark", "name": "hover-front"},
+  {"t": 4.0, "type": "click", "x": 712, "y": 682},
+  {"t": 4.6, "type": "mark", "name": "placed"},
+  {"t": 5.0, "type": "drag", "x": 927, "y": 142, "dx": -86, "dy": 0, "dur": 0.9},
+  {"t": 6.2, "type": "mark", "name": "resized"},
+  {"t": 6.4, "type": "drag", "x": 740, "y": 142, "dx": 73, "dy": 0, "dur": 0.8},
+  {"t": 7.4, "type": "mark", "name": "slid"},
+  {"t": 7.8, "type": "click", "x": 712, "y": 660},
+  {"t": 8.4, "type": "mark", "name": "picked"},
+  {"t": 8.8, "type": "key", "name": "Backspace"},
+  {"t": 9.4, "type": "click", "key": "scoop"},
+  {"t": 9.8, "type": "move", "x": 927, "y": 343},
+  {"t": 10.4, "type": "mark", "name": "scoop-blocked"},
+  {"t": 10.8, "type": "move", "x": 928, "y": 559},
+  {"t": 11.3, "type": "mark", "name": "scoop-hover"},
+  {"t": 11.5, "type": "click", "x": 928, "y": 559},
+  {"t": 12.2, "type": "key", "name": "1", "cmd": true},
+  {"t": 13.8, "type": "mark", "name": "3d"},
+  {"t": 14.2, "type": "secondary-click", "x": 640, "y": 420},
+  {"t": 15.0, "type": "mark", "name": "context"},
+  {"t": 15.6, "type": "key", "name": "Escape"},
+  {"t": 16.2, "type": "key", "name": "Escape"},
+  {"t": 17.6, "type": "mark", "name": "drawer"}
+ ]
+}
