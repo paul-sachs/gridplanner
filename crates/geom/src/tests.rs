@@ -966,8 +966,10 @@ fn parts_list_reports_plates_and_totals() {
     assert!(t > 4.0 * 60.0 && t < 12.0 * 60.0, "{t} min");
 }
 
-/// Floating-edge variants: (gx, gy, units, ext, edges).
-fn floating_cases() -> Vec<(&'static str, [u32; 3], [f64; 4], [EdgeProfile; 4])> {
+/// A floating-edge variant: name, [gx, gy, units], ext, edges.
+type FloatingCase = (&'static str, [u32; 3], [f64; 4], [EdgeProfile; 4]);
+
+fn floating_cases() -> Vec<FloatingCase> {
     use EdgeProfile::*;
     let c45 = Chamfer { angle: 45.0 };
     vec![
@@ -1049,7 +1051,7 @@ fn floating_edges_follow_their_profile_in_section() {
                 continue;
             }
             // Coordinates along the slice: x for left/right, y for front/back, signed outward.
-            let along_x = k % 2 == 0;
+            let along_x = k.is_multiple_of(2);
             let sign = if k < 2 { -1.0 } else { 1.0 };
             let line = if along_x { hw } else { hd };
             let at = if along_x { (ext[3] - ext[1]) / 4.0 } else { (ext[2] - ext[0]) / 4.0 };

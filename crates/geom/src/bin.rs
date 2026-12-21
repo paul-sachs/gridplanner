@@ -127,7 +127,7 @@ pub fn divider_boxes_edges(
     let boxes = divider_boxes_shape(gx, gy, units, ext, off, inside);
     let (hw, hd) = (gx.max(1) as f64 * PITCH / 2.0, gy.max(1) as f64 * PITCH / 2.0);
     let sides = Floating::sides(ext.map(|e| e.max(0.0)), edges, units.max(1), [-hw, -hd, hw, hd]);
-    clip_boxes(boxes, &sides, 0.5)
+    clip_boxes(boxes, &sides, 2.0)
 }
 
 /// The cells a bin covers, partial cells included, [x0, y0, x1, y1] mm about its whole cells'

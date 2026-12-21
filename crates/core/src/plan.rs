@@ -334,9 +334,6 @@ impl Plan {
         for (k, mm) in self.ext_mm(b).iter().enumerate() {
             if b.ext[k] {
                 out.push_str(&format!(" +{}{}", fmt_mm(*mm), ["L", "F", "R", "B"][k]));
-                if b.edges[k].is_floating() {
-                    out.push_str(&format!(" {}", b.edges[k].describe()));
-                }
             }
         }
         out
@@ -705,6 +702,13 @@ impl Plan {
         let changed = self.bins[i].edges[side] != profile;
         self.bins[i].edges[side] = profile;
         changed
+    }
+
+    /// Its floating sides in words: "right cove r6, back chamfer 45°"; empty if none float.
+    pub fn edge_summary(&self, b: &Bin) -> String {
+        let sides = ["left", "front", "right", "back"];
+        let f = b.floating();
+        (0..4).filter_map(|k| f[k].map(|p| format!("{} {}", sides[k], p.describe()))).collect::<Vec<_>>().join(", ")
     }
 
     /// One sentence per floating side of a bin that won't print without supports, saying why and

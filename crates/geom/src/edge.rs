@@ -125,13 +125,13 @@ fn offset_left(p: &[[f64; 2]], t: f64) -> Vec<[f64; 2]> {
     let mut out = Vec::with_capacity(n);
     let n0 = left(dir(0));
     out.push([p[0][0] + t * n0[0], p[0][1] + t * n0[1]]);
-    for i in 1..n - 1 {
+    for (i, q) in p.iter().enumerate().take(n - 1).skip(1) {
         let (a, b) = (left(dir(i - 1)), left(dir(i)));
         let m = [a[0] + b[0], a[1] + b[1]];
         let dot = 1.0 + a[0] * b[0] + a[1] * b[1];
         // The mitre: along the bisector, t / cos(half the turn) out.
         let k = if dot < 1e-9 { t } else { 2.0 * t / dot };
-        out.push([p[i][0] + k * m[0] / 2.0, p[i][1] + k * m[1] / 2.0]);
+        out.push([q[0] + k * m[0] / 2.0, q[1] + k * m[1] / 2.0]);
     }
     let nl = left(dir(n - 2));
     out.push([p[n - 1][0] + t * nl[0], p[n - 1][1] + t * nl[1]]);
@@ -144,7 +144,7 @@ fn offset_left(p: &[[f64; 2]], t: f64) -> Vec<[f64; 2]> {
 pub(crate) fn clip_boxes(boxes: Vec<[f64; 6]>, sides: &[Floating], step: f64) -> Vec<[f64; 6]> {
     let mut out = boxes;
     for f in sides.iter().filter(|f| f.rises()) {
-        let axis = if f.side % 2 == 0 { 0 } else { 1 };
+        let axis = if f.side.is_multiple_of(2) { 0 } else { 1 };
         let sign = if f.side < 2 { -1.0 } else { 1.0 };
         // u of a coordinate along the side's axis.
         let u = |v: f64| sign * (v - f.line);

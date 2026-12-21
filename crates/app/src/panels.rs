@@ -8,8 +8,8 @@ use std::io::{Read, Write};
 #[cfg(not(target_arch = "wasm32"))]
 use gridplanner_core::from_json;
 use gridplanner_core::{
-    Bin, DividerGrid, ExportFormat, Issue, Material, PITCH, Pad, Plan, PlateLayout, Print, Printer, UNIT, Units,
-    to_json,
+    Bin, DividerGrid, EDGE_KINDS, EdgeProfile, ExportFormat, Issue, Material, PITCH, Pad, Plan, PlateLayout, Print,
+    Printer, UNIT, Units, to_json,
 };
 use gridplanner_geom::{PartKind, Plate, PrintSummary, filament_weight, fmt_minutes, footprint};
 use rune::tok::type_;
@@ -316,13 +316,20 @@ pub fn titlebar(s: &State, inset: f32) -> El {
             u,
             "bin-views",
             vec![
-                segment(u, "view-3d", "3D", !top)
+                segment(u, "view-3d", "3D", !top && !s.side_on())
                     .help("Look at the bin from an angle; drag beside it to orbit")
                     .on_press(|s: &mut State| s.bin_view(false)),
                 segment(u, "view-top", "Top", top)
                     .help("Look straight down to draw walls")
                     .on_press(|s: &mut State| s.bin_view(true)),
-            ],
+            ]
+            .into_iter()
+            .chain(s.editing.and_then(|id| s.plan().bin(id)).and_then(|b| (0..4).find(|&k| b.ext[k])).map(|side| {
+                segment(u, "view-side", "Side", s.side_on())
+                    .help("Look from beside the bin at its edge profiles")
+                    .on_press(move |s: &mut State| s.bin_side_view(side))
+            }))
+            .collect(),
         )
     } else {
         let v = view_preset(s);
@@ -652,6 +659,9 @@ fn inspector(s: &State, u: UiTheme, b: &Bin) -> El {
                 .child(text(label.to_string()).font(type_::BODY).color(u.muted).grow(1.0))
                 .child(text(v).font(MONO).color(u.text))
         };
+        if b.ext.iter().any(|e| *e) {
+            c = c.child(sep(u).mb(10.0)).child(edges_section(u, plan, b));
+        }
         c = c
             .child(sep(u).mb(10.0))
             .child(caps(u, "Inside").mb(4.0))
@@ -663,6 +673,10 @@ fn inspector(s: &State, u: UiTheme, b: &Bin) -> El {
             c = c.child(note(u, "Dividers, a label tab and a scoop need a bin 2u or taller.").mt(6.0));
         }
         return c.child(bin_status(u, plan, b).mt(8.0));
+    }
+    let edges = plan.edge_summary(b);
+    if !edges.is_empty() {
+        c = c.child(note(u, &format!("Floating: {edges}")).mt(4.0));
     }
     c.child(bin_status(u, plan, b)).child(note(u, &inside_summary(b)).mt(4.0)).child(
         row()
@@ -684,6 +698,101 @@ fn inspector(s: &State, u: UiTheme, b: &Bin) -> El {
             .child(text("Edit inside").font(type_::LABEL).color(u.text).a11y_hidden())
             .child(kbd(u, "↵")),
     )
+}
+
+/// The bin editor's edge profiles: for each extended side, whether it stands straight in its
+/// partial cell or floats over it with a chamfered, coved or stepped underside, and its angle,
+/// radius or height; then whether it prints without supports.
+fn edges_section(u: UiTheme, plan: &Plan, b: &Bin) -> El {
+    let ext = plan.ext_mm(b);
+    let mut c = col().key("edges").w_full().gap(4.0).child(caps(u, "Edges").mb(2.0));
+    for side in (0..4).filter(|&k| b.ext[k]) {
+        let p = b.edges[side];
+        let name = ["Left", "Front", "Right", "Back"][side];
+        let segs = EDGE_KINDS
+            .into_iter()
+            .map(|kind| {
+                let on = p.same_kind(&kind);
+                segment(u, &format!("edge-{side}-{}", kind.name().to_lowercase()), kind.name(), on)
+                    .h(22.0)
+                    .px(7.0)
+                    .help(match kind {
+                        EdgeProfile::Straight => "Walls and feet go down into the partial cell",
+                        EdgeProfile::Chamfer { .. } => "Floats over the partial cell on a sloped underside",
+                        EdgeProfile::Cove { .. } => "Floats over the partial cell on a curved underside",
+                        _ => "Floats over the partial cell on a flat underside (needs supports when wide)",
+                    })
+                    .on_press(move |s: &mut State| {
+                        s.set_edge(side, move |old| if old.same_kind(&kind) { old } else { kind })
+                    })
+            })
+            .collect();
+        c = c
+            .child(
+                text(format!("{name} +{}", gridplanner_core::fmt_mm(plan.drawer.units.from_mm(ext[side]))))
+                    .key(format!("edge-{side}"))
+                    .font(type_::BODY)
+                    .color(u.muted)
+                    .mt(2.0),
+            )
+            .child(segmented(u, &format!("edge-kind-{side}"), segs));
+        if let Some((v, unit)) = p.value() {
+            let label = match p {
+                EdgeProfile::Chamfer { .. } => "Angle",
+                EdgeProfile::Cove { .. } => "Radius",
+                _ => "Height",
+            };
+            let small = |k: &str, l: &str, steps: i32| {
+                el().key(k.to_string())
+                    .size(24.0, 24.0)
+                    .center()
+                    .radius(u.radius_small - 2.0)
+                    .hover(u.hover)
+                    .press(u.press)
+                    .focusable(true)
+                    .label(format!("{l} {name} {label}"))
+                    .on_press(move |s: &mut State| s.set_edge(side, move |p| p.nudged(steps)))
+                    .child(text(l.to_string()).font(type_::TITLE).color(u.muted).a11y_hidden())
+            };
+            c = c.child(
+                row()
+                    .key(format!("edge-value-{side}"))
+                    .w_full()
+                    .h(30.0)
+                    .center_y()
+                    .child(text(label).font(SMALL).color(u.muted).pl(12.0).grow(1.0))
+                    .child(
+                        row()
+                            .key("box")
+                            .h(26.0)
+                            .center_y()
+                            .radius(u.radius_small)
+                            .fill(u.field)
+                            .border(1.0, u.chip_line)
+                            .child(small("dec", "−", -1))
+                            .child(
+                                text(format!("{} {unit}", gridplanner_core::fmt_mm(v)))
+                                    .font(MONO)
+                                    .color(u.text)
+                                    .w(72.0)
+                                    .align(rune::Align::Center),
+                            )
+                            .child(small("inc", "+", 1)),
+                    ),
+            );
+        }
+    }
+    if b.floating().iter().any(Option::is_some) {
+        let notes = plan.edge_notes(b);
+        if notes.is_empty() {
+            c = c
+                .child(text("✓ Floating edges print without supports").key("edges-ok").font(SMALL).color(u.ok).mt(2.0));
+        }
+        for (k, n) in notes.into_iter().enumerate() {
+            c = c.child(text(format!("! {n}")).key(format!("edge-note-{k}")).font(SMALL).color(u.text).wrap());
+        }
+    }
+    c
 }
 
 /// The bin editor's floating tool strip.

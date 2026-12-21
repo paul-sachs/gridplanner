@@ -1193,7 +1193,7 @@ fn floating_edges_round_trip_and_older_plans_load_straight() {
     assert_eq!(from_json(&json).unwrap(), p);
     let link = share_link(WEB_URL, &p);
     assert_eq!(from_link(&link).unwrap(), p, "share links carry edges");
-    assert_eq!(p.label(p.bin(id).unwrap()), "1×2×5 +9R cove r6 +26B chamfer 45°");
+    assert_eq!(p.edge_summary(p.bin(id).unwrap()), "right cove r6, back chamfer 45°");
 
     // A version 5 plan with an extended bin loads with straight edges.
     let v5 = r#"{"format":"gridplanner","version":5,"plan":{"drawer":{"width":472,"depth":363,"height":100,

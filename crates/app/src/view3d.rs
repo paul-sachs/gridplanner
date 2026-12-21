@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use gridplanner_core::{
-    Axis, BASEPLATE_H, Bin, DIVIDER_MARGIN, Divider, DividerGrid, Drawer, Edge, Inside, PITCH, Plan, PlateLayout,
+    Axis, BASEPLATE_H, Bin, DIVIDER_MARGIN, Divider, DividerGrid, Drawer, Edge, EdgeProfile, Inside, PITCH, Plan,
+    PlateLayout,
 };
 use gridplanner_render3d::{
     Camera, FlatMesh, Ground, Scene, SceneData, SceneStyle, Stroke, Vec2, Vec3, View, Viewport3d, feature_edges,
@@ -78,7 +79,7 @@ impl BinAnim {
 
 /// A bin's mesh cache key: its cells, height, extensions (0.01 mm), shape and, for bins with
 /// room, label tab and scoop; dividers are drawn as boxes on top so drawing them stays live.
-type MeshKey = (i32, i32, u32, [i64; 4], Vec<[i32; 2]>, bool, bool);
+type MeshKey = (i32, i32, u32, [i64; 4], Vec<[i32; 2]>, bool, bool, [String; 4]);
 
 /// A bin's mesh and the edges its line work draws.
 struct BinMesh {
@@ -270,7 +271,7 @@ fn fixed(plan: &Plan, st: &SceneStyle) -> SceneData {
 fn dividers(sc: &mut Scene, plan: &Plan, b: &Bin, inside: &Inside, at: Vec3, scale: Vec3, col: [f32; 4], edge: Stroke) {
     let ext = plan.ext_mm(b);
     for [x0, y0, z0, x1, y1, z1] in
-        gridplanner_geom::divider_boxes_shape(b.w as u32, b.d as u32, b.h, ext, &b.off, inside)
+        gridplanner_geom::divider_boxes_edges(b.w as u32, b.d as u32, b.h, ext, &b.edges, &b.off, inside)
     {
         let lo = at + Vec3::new(x0 as f32, z0 as f32, y0 as f32) * scale;
         let hi = at + Vec3::new(x1 as f32, z1 as f32, y1 as f32) * scale;
@@ -481,10 +482,12 @@ impl View3d {
                 b.off.clone(),
                 room && b.inside.label,
                 room && b.inside.scoop,
+                std::array::from_fn::<_, 4, _>(|k| if ext[k] > 0.0 { b.edges[k].code() } else { String::new() }),
             );
             let mesh = self.bins.entry(key.clone()).or_insert_with(|| {
                 let shell = Inside { label: key.5, scoop: key.6, ..Inside::default() };
-                let m = gridplanner_geom::bin_shape_with(b.w as u32, b.d as u32, b.h, ext, &b.off, &shell);
+                let edges = std::array::from_fn(|k| if ext[k] > 0.0 { b.edges[k] } else { EdgeProfile::Straight });
+                let m = gridplanner_geom::bin_edges_with(b.w as u32, b.d as u32, b.h, ext, &edges, &b.off, &shell);
                 BinMesh { mesh: FlatMesh::new(&m), edges: feature_edges(&m) }
             });
             // The mesh fits the target box; stretch it onto the box drawn this frame.
