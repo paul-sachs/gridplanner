@@ -153,11 +153,12 @@ python3 -m http.server -d target/web      # then open http://localhost:8000
 
 It needs the `wasm32-unknown-unknown` target (`rust-toolchain.toml` adds it), `wasm-bindgen-cli`
 at the version in `Cargo.lock` (`cargo install wasm-bindgen-cli --version <it> --locked`; the
-script checks), Python 3.11+ as `python3`, and optionally binaryen's `wasm-opt` on `PATH`. The script
+script checks), and Python 3.11+ as `python3`. The script
 runs Rune's own `web-build.sh` (from the Rune checkout Cargo fetched, so it always matches the pinned
 rev) with the app's lean `web` feature set and Rune's `--size` preset, then puts our page
 ([`crates/app/web/index.html`](crates/app/web/index.html)) over Rune's. Pass `--dev` for a fast
-debug build. CI builds it on every push and uploads it as the `gridplanner-web` artifact.
+debug build. It skips binaryen's `wasm-opt`: on this app `-Oz` took 70–100 s on CI and Rune always
+threw its output away because it compressed worse. `--wasm-opt` tries it anyway (needs `wasm-opt` on `PATH`). CI builds it on every push and uploads it as the `gridplanner-web` artifact.
 
 On the web:
 
@@ -214,6 +215,33 @@ Caveats:
   `RUNE_DX_UNPINNED=1` to try another build at your own risk).
 - Selection and undo history aren't saved across a plain relaunch, only the plan and camera.
 - `--features hot` and the `rune-hot` profile are dev-only; `cargo build --release` doesn't use them.
+
+### Fast loops
+
+Which command for what. Rebuild times are from Paul's M1 Max after a one-line edit in `crates/app`.
+
+| What you're doing | Command | Rebuild after an app edit |
+|---|---|---|
+| Working on the app | `cd crates/app && rune dev`, or `cargo run -p gridplanner` | about 2 s (or a hot patch in about 1 s) |
+| Core or geom logic | `cargo test` (core + geom) | about 2 s to build, 2 s to run |
+| Trying it at release speed | `cargo run -p gridplanner --profile dev-release` | about 2–3 s |
+| A native build to ship or share | `cargo build -p gridplanner --release` | about 75 s (thin LTO, one codegen unit) |
+| Web, trying things | `scripts/web-build.sh --dev --out target/web-dev` | about 6 s |
+| Web, as CI and Pages build it | `scripts/web-build.sh` | about 10 s |
+
+- Debug builds (`cargo run`/`build`, `rune dev` restart mode, `cargo test`) compile our four crates unoptimised
+  with full debug info, so they rebuild fast and step cleanly in a debugger, and compile dependencies (Rune,
+  boolmesh, …) once at `opt-level = 1` without debug info. The debug app draws frames about twice as fast as
+  with unoptimised dependencies, the geom tests run about 3x faster, and `target/debug` is about 1.7 GB
+  instead of 4.3 GB. To step into a dependency, give it debug info for one build:
+  `cargo run -p gridplanner --config 'profile.dev.package.rune-runtime.debug=true'`.
+- `rune dev`'s hot mode keeps dependencies unoptimised (`[profile.rune-hot.package."*"]`): its builds bypass
+  sccache, and optimising them would add about 2 minutes to each worktree's first hot build.
+- `dev-release` is `release` without LTO, with 16 codegen units and incremental builds: release speed, an
+  edit relinks in seconds, but the binary is about 18% larger. Use `--release` (or `release-lean`) for
+  anything you hand to someone.
+- A fresh worktree's first debug build takes about 12 s with the shared sccache warm (below). The first build
+  after a toolchain or profile change compiles everything once (about 2 minutes).
 
 ### Build cache
 
