@@ -382,8 +382,8 @@ fn extended_bins_build_their_insides_across_the_extension() {
     let ext = [0.0, 0.0, 9.0, 26.0];
     // Span 51 × 68 mm: a wall front to back at 42 mm (the whole cell's edge) and one across at
     // 42 mm, both reaching the walls of the extension; a label tab and a scoop.
-    let mut inside = Inside { label: true, scoop: true, ..Inside::default() };
     let span = &Footprint::rect([51.0, 68.0]);
+    let mut inside = Inside::default().with_classic(span, true, true);
     inside.add(span, Divider { axis: Axis::Y, at: 42.0, from: 0.0, to: 68.0 }).unwrap();
     inside.add(span, Divider { axis: Axis::X, at: 42.0, from: 0.0, to: 51.0 }).unwrap();
     let m = bin_ext_with(1, 1, 4, ext, &inside);
@@ -438,6 +438,11 @@ fn line(axis: Axis, at: f64, from: f64, to: f64) -> Divider {
     Divider { axis, at, from, to }
 }
 
+/// The footprint of a plain `gx` × `gy` bin.
+fn rect(gx: u32, gy: u32) -> Footprint {
+    Footprint::rect([gx as f64 * PITCH, gy as f64 * PITCH])
+}
+
 /// Bins with every kind of inside: crossing and T-joined dividers on each grid, a label tab and
 /// a scoop, alone and together.
 fn inside_cases() -> Vec<(&'static str, [u32; 3], Inside)> {
@@ -451,15 +456,15 @@ fn inside_cases() -> Vec<(&'static str, [u32; 3], Inside)> {
             line(Axis::X, 31.5, 42.0, 126.0),
         ],
         grid: DividerGrid::Quarter,
-        label: true,
-        scoop: true,
-    };
+        ..Inside::default()
+    }
+    .with_classic(&rect(3, 2), true, true);
     vec![
         ("1x1x3 quarters", [1, 1, 3], quarters.clone()),
-        ("1x1x2 tab", [1, 1, 2], Inside { label: true, ..Inside::default() }),
-        ("2x1x3 scoop", [2, 1, 3], Inside { scoop: true, ..Inside::default() }),
+        ("1x1x2 tab", [1, 1, 2], Inside::default().with_classic(&rect(1, 1), true, false)),
+        ("2x1x3 scoop", [2, 1, 3], Inside::default().with_classic(&rect(2, 1), false, true)),
         ("3x2x6 all", [3, 2, 6], mixed),
-        ("2x2x4 tab+scoop+quarters", [2, 2, 4], Inside { label: true, scoop: true, ..quarters }),
+        ("2x2x4 tab+scoop+quarters", [2, 2, 4], quarters.with_classic(&rect(2, 2), true, true)),
     ]
 }
 
@@ -469,7 +474,7 @@ fn bins_with_dividers_tabs_and_scoops_are_watertight() {
         let plain = bin(gx, gy, u);
         let m = bin_with(gx, gy, u, &inside);
         let c = assert_watertight(name, &m);
-        if !inside.label {
+        if inside.tabs.is_empty() {
             assert_eq!(c.euler, 2, "{name}: one solid without handles");
         }
         assert_eq!(m.size(), plain.size(), "{name}: insides stay inside the outline");
@@ -486,7 +491,7 @@ fn bins_with_dividers_tabs_and_scoops_are_watertight() {
             check(&bin_filleted(gx, gy, u, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &Inside::default(), 0.0))
                 .volume_mm3;
         let square_added = square - square_plain;
-        if !inside.label && !inside.scoop {
+        if inside.tabs.is_empty() && inside.scoops.is_empty() {
             assert!(
                 square_added < walls && square_added > 0.85 * walls,
                 "{name}: added {square_added:.0}, walls {walls:.0}"
@@ -500,7 +505,11 @@ fn bins_with_dividers_tabs_and_scoops_are_watertight() {
         }
     }
     // A 1u bin has no room: it is built plain.
-    let tiny = Inside { label: true, scoop: true, dividers: vec![line(Axis::X, 21.0, 0.0, 42.0)], ..Inside::default() };
+    let tiny = Inside { dividers: vec![line(Axis::X, 21.0, 0.0, 42.0)], ..Inside::default() }.with_classic(
+        &rect(1, 1),
+        true,
+        true,
+    );
     assert_eq!(bin_with(1, 1, 1, &tiny), bin(1, 1, 1));
 }
 
@@ -538,14 +547,12 @@ fn kits_name_bins_by_their_insides() {
     plan.edit_inside(ids[3], |i, s| {
         i.add(s, line(Axis::X, 10.5, 0.0, 42.0)).unwrap();
         i.add(s, line(Axis::X, 31.5, 0.0, 42.0)).unwrap();
-        i.label = true;
-        i.scoop = true;
+        *i = std::mem::take(i).with_classic(s, true, true);
     });
     plan.edit_inside(ids[4], |i, s| {
         i.add(s, line(Axis::Y, 10.5, 0.0, 42.0)).unwrap();
         i.add(s, line(Axis::Y, 31.5, 0.0, 42.0)).unwrap();
-        i.label = true;
-        i.scoop = true;
+        *i = std::mem::take(i).with_classic(s, true, true);
     });
     let k = kit(&plan);
     let names: Vec<&str> = k.files.iter().map(|f| f.0.as_str()).filter(|n| n.starts_with("bin-")).collect();
@@ -685,8 +692,7 @@ fn shaped_bins_put_tab_and_scoop_on_straight_walls_and_clip_dividers() {
     let mut plan = Plan::new(Drawer { width: 300.0, depth: 200.0, height: 80.0, ..Drawer::default() });
     let id = plan.add_shaped(0, 0, 3, 2, &off, 4, 0);
     plan.edit_inside(id, |i, fp| {
-        i.label = true;
-        i.scoop = true;
+        *i = std::mem::take(i).with_classic(fp, true, true);
         i.add(fp, line(Axis::X, 63.0, 0.0, 126.0)).unwrap();
         i.add(fp, line(Axis::Y, 105.0, 0.0, 84.0)).unwrap();
     });
@@ -1013,8 +1019,11 @@ fn floating_cases() -> Vec<FloatingCase> {
     ]
 }
 
-fn floating_inside() -> Inside {
-    let mut inside = Inside { label: true, scoop: true, ..Inside::default() };
+/// A tab on the back wall and a scoop on the front, as a `gx` × `gy` bin extended by `ext` had
+/// them before they could go anywhere, and two dividers.
+fn floating_inside(gx: u32, gy: u32, ext: [f64; 4]) -> Inside {
+    let fp = Footprint::new(gx as i32, gy as i32, ext, &[]);
+    let mut inside = Inside::default().with_classic(&fp, true, true);
     // One wall across the bin running out over the right edge, one along the back extension.
     inside.dividers.push(line(Axis::X, 20.0, 0.0, 51.0));
     inside.dividers.push(line(Axis::Y, 25.0, 0.0, 68.0));
@@ -1036,7 +1045,7 @@ fn floating_edges_are_watertight_with_and_without_insides() {
         // Less material than the straight bin, never more.
         let straight = check(&bin_ext(gx, gy, u, ext)).volume_mm3;
         assert!(c.volume_mm3 < straight + 1e-6, "{name}: {} vs {straight}", c.volume_mm3);
-        let inner = bin_edges_with(gx, gy, u, ext, &edges, &[], &floating_inside());
+        let inner = bin_edges_with(gx, gy, u, ext, &edges, &[], &floating_inside(gx, gy, ext));
         assert_watertight(&format!("{name} with insides"), &inner);
         assert_eq!(check(&inner).euler, 2, "{name} with insides");
     }
@@ -1137,7 +1146,7 @@ fn printable_floating_edges_have_no_overhang_under_45_degrees() {
             let c = edges[k].check(ext[k], u);
             ext[k] <= 0.0 || (c.printable() && c.flat_mm < 1e-9)
         });
-        let m = bin_edges_with(gx, gy, u, ext, &edges, &[], &floating_inside());
+        let m = bin_edges_with(gx, gy, u, ext, &edges, &[], &floating_inside(gx, gy, ext));
         let (hw, hd) = (gx as f64 * 21.0, gy as f64 * 21.0);
         let mut worst: f64 = 0.0;
         for t in &m.tri {
@@ -1178,7 +1187,7 @@ fn floating_dividers_in_the_preview_stay_above_the_underside() {
     let ext = [0.0, 0.0, 9.0, 26.0];
     let c45 = EdgeProfile::Chamfer { angle: 45.0 };
     let edges = [EdgeProfile::Straight, EdgeProfile::Straight, c45, c45];
-    let inside = floating_inside();
+    let inside = floating_inside(1, 1, ext);
     let plain = divider_boxes_ext(1, 1, 6, ext, &inside);
     let boxes = divider_boxes_edges(1, 1, 6, ext, &edges, &[], &inside);
     assert!(boxes.len() > plain.len(), "the walls running out over the edges are sliced");
@@ -1289,7 +1298,7 @@ fn filleted_bins_are_watertight_at_every_radius() {
         {
             let m = bin_filleted(gx, gy, u, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, f);
             let c = assert_watertight(&format!("{name} fillet {f}"), &m);
-            if !inside.label {
+            if inside.tabs.is_empty() {
                 assert_eq!(c.euler, 2, "{name} fillet {f}: one solid without handles");
             }
             assert_eq!(m.bounds(), bin(gx, gy, u).bounds(), "{name} fillet {f}: same outside");
@@ -1444,7 +1453,7 @@ fn fillets_stay_above_floating_undersides() {
     // foot under the side.
     for f in [0.0, Print::FILLET, 2.5] {
         for (name, [gx, gy, u], ext, edges) in floating_cases() {
-            let m = bin_filleted(gx, gy, u, ext, &edges, &[], &floating_inside(), f);
+            let m = bin_filleted(gx, gy, u, ext, &edges, &[], &floating_inside(gx, gy, ext), f);
             let c = assert_watertight(&format!("{name} fillet {f}"), &m);
             assert_eq!(c.euler, 2, "{name} fillet {f}");
             let (hw, hd) = (gx as f64 * 21.0, gy as f64 * 21.0);
@@ -1494,7 +1503,7 @@ fn divider_fillets_in_the_preview_stay_above_floating_undersides() {
     let ext = [0.0, 0.0, 9.0, 26.0];
     let c45 = EdgeProfile::Chamfer { angle: 45.0 };
     let edges = [EdgeProfile::Straight, EdgeProfile::Straight, c45, c45];
-    let mut inside = floating_inside();
+    let mut inside = floating_inside(1, 1, ext);
     inside.dividers.push(line(Axis::X, 55.0, 0.0, 51.0));
     let m = divider_fillets_preview(1, 1, 6, ext, &edges, &[], &inside, Print::FILLET);
     assert!(!m.tri.is_empty());
@@ -1510,4 +1519,230 @@ fn divider_fillets_in_the_preview_stay_above_floating_undersides() {
     let flat = divider_fillets_preview(1, 1, 6, ext, &[EdgeProfile::Straight; 4], &[], &inside, Print::FILLET);
     assert!(flat.tri.len() >= m.tri.len());
     assert!(flat.pos.iter().any(|p| p[0] > 21.0 + 3.0 && p[2] < CAVITY_FLOOR));
+}
+
+/// Solid runs of a section that hold `x` (within `tol`).
+fn run_at(runs: &[[f64; 2]], x: f64) -> Option<[f64; 2]> {
+    runs.iter().copied().find(|s| s[0] - 1e-6 <= x && x <= s[1] + 1e-6)
+}
+
+#[test]
+fn tabs_and_scoops_stand_where_they_are_placed() {
+    // A 2 × 2 × 4 with a wall down the middle (x = 0 about the centre): a tab in each back
+    // compartment (the right one stopping free at 28), one on the wall's right face from y -32
+    // to 8, a scoop on the front left and one on the right wall from y -22 to 18.
+    let fp = rect(2, 2);
+    let mut inside = Inside::default();
+    inside.add(&fp, line(Axis::Y, 42.0, 0.0, 84.0)).unwrap();
+    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    inside.add_item(&fp, ItemKind::Tab, it(Facing::Front, 84.0, 0.0, 42.0)).unwrap();
+    inside.add_item(&fp, ItemKind::Tab, it(Facing::Front, 84.0, 42.0, 70.0)).unwrap();
+    inside.add_item(&fp, ItemKind::Tab, it(Facing::Right, 42.0, 10.0, 50.0)).unwrap();
+    inside.add_item(&fp, ItemKind::Scoop, it(Facing::Back, 0.0, 0.0, 42.0)).unwrap();
+    inside.add_item(&fp, ItemKind::Scoop, it(Facing::Left, 84.0, 20.0, 60.0)).unwrap();
+    let m = bin_with(2, 2, 4, &inside);
+    assert_watertight("tabs and scoops anywhere", &m);
+    let plain = bin_with(2, 2, 4, &Inside { dividers: inside.dividers.clone(), ..Inside::default() });
+    assert_eq!(m.bounds(), plain.bounds(), "insides stay inside the outline");
+    let top = inside_top(4) - 0.5;
+    let face = 42.0 - 0.25 - 1.2;
+
+    // The back tabs: across the left compartment into the divider, then the right one to 28.
+    let back = section(&m, top, true, face - 7.0);
+    let tabs = run_at(&back, -20.0).unwrap_or_else(|| panic!("back tabs: {back:?}"));
+    assert!(tabs[0] < -40.0 && close(tabs[1], 28.0, 0.01), "{back:?}");
+    assert!(run_at(&back, 35.0).is_none(), "nothing past the right tab's end: {back:?}");
+    // Their 45° undersides: 5 mm below the front edge's bottom, 9 mm out from the wall.
+    let under = section(&m, inside_top(4) - 1.2 - 5.0, false, -20.0);
+    let s = run_at(&under, face).unwrap();
+    assert!(close(s[0], face - 9.0, 0.05), "45° underside: {under:?}");
+
+    // The tab on the divider's right face, 14 mm out from its 0.6 mm face, from y -32 to 8.
+    let on_wall = section(&m, top, true, -10.0);
+    let s = run_at(&on_wall, 0.0).unwrap();
+    assert!(close(s[0], -0.6, 0.01) && close(s[1], 14.6, 0.01), "{on_wall:?}");
+    let past = section(&m, top, true, 20.0);
+    assert!(run_at(&past, 0.0).is_some_and(|s| s[1] < 0.7), "the divider alone past the tab: {past:?}");
+    let along = section(&m, top, false, 7.0);
+    let s = run_at(&along, -10.0).unwrap();
+    assert!(close(s[0], -32.0, 0.01) && close(s[1], 8.0, 0.01), "{along:?}");
+
+    // Scoops: 1 mm above the floor a 12 mm fillet reaches 12 - √(12² - 11²) ≈ 7.2 mm out.
+    let z = CAVITY_FLOOR + 1.0;
+    let fillet = 12.0 - (12.0f64 * 12.0 - 11.0 * 11.0).sqrt();
+    let right = section(&m, z, true, 0.0);
+    assert!(run_at(&right, 41.0).is_some_and(|s| close(s[0], face - fillet, 0.1)), "right scoop: {right:?}");
+    let right_clear = section(&m, z, true, -30.0);
+    let wall = |x: bool, at: f64, v: f64| run_at(&section(&plain, z, x, at), v).unwrap();
+    assert_eq!(run_at(&right_clear, 41.0), Some(wall(true, -30.0, 41.0)), "no scoop there: {right_clear:?}");
+    let front = section(&m, z, false, -20.0);
+    assert!(run_at(&front, -41.0).is_some_and(|s| close(s[1], -face + fillet, 0.1)), "front scoop: {front:?}");
+    let front_clear = section(&m, z, false, 20.0);
+    assert_eq!(run_at(&front_clear, -41.0), Some(wall(false, 20.0, -41.0)), "{front_clear:?}");
+
+    // From just under the top through the lip it is a plain bin, so stacking is unchanged.
+    for z in [4.0 * UNIT - 0.5, 4.0 * UNIT + 1.5, 4.0 * UNIT + 4.2] {
+        let (a, b) = (slice_area(&m, z), slice_area(&plain, z));
+        assert!((a - b).abs() < 1e-6 * b, "{z}: {a} vs {b}");
+    }
+}
+
+#[test]
+fn shaped_bins_take_tabs_and_scoops_on_any_outer_wall() {
+    // The L (2 × 2 without its back-right cell, centred on the box): a tab on the right arm's
+    // back wall, which ends open where the left arm's wall goes on up; a scoop up the left wall
+    // from y -22 and one on the right arm's right wall up to y -22.
+    let off = [[1, 1]];
+    let fp = Footprint::new(2, 2, [0.0; 4], &off);
+    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let mut inside = Inside::default();
+    inside.add_item(&fp, ItemKind::Tab, it(Facing::Front, 42.0, 42.0, 84.0)).unwrap();
+    inside.add_item(&fp, ItemKind::Scoop, it(Facing::Right, 0.0, 20.0, 84.0)).unwrap();
+    inside.add_item(&fp, ItemKind::Scoop, it(Facing::Left, 84.0, 0.0, 20.0)).unwrap();
+    let m = bin_shape_with(2, 2, 3, [0.0; 4], &off, &inside);
+    assert_watertight("L with tabs and scoops", &m);
+    let plain = bin_shape_with(2, 2, 3, [0.0; 4], &off, &Inside::default());
+    assert_eq!(m.bounds(), plain.bounds());
+    let face = 0.25 + 1.2;
+    let top = inside_top(3) - 0.5;
+    // The tab runs from the left arm's inner wall face to the right wall.
+    let tab = section(&m, top, true, -face - 7.0);
+    let s = run_at(&tab, 20.0).unwrap_or_else(|| panic!("{tab:?}"));
+    assert!(close(s[0], -face, 0.01) && close(s[1], 41.75, 0.01), "{tab:?}");
+    assert!(run_at(&tab, -20.0).is_none(), "open in front of the left arm: {tab:?}");
+    let z = CAVITY_FLOOR + 1.0;
+    let r = 12.0f64.min(0.75 * (inside_top(3) - CAVITY_FLOOR));
+    let fillet = r - (r * r - (r - 1.0) * (r - 1.0)).sqrt();
+    let left = section(&m, z, true, 10.0);
+    assert!(run_at(&left, -41.0).is_some_and(|s| close(s[1], -42.0 + face + fillet, 0.1)), "left scoop: {left:?}");
+    let right = section(&m, z, true, -30.0);
+    assert!(run_at(&right, 41.0).is_some_and(|s| close(s[0], 42.0 - face - fillet, 0.1)), "right scoop: {right:?}");
+    // Nothing stands in the notch.
+    for z in [CAVITY_FLOOR + 1.0, top] {
+        let notch = section(&m, z, true, 21.0);
+        assert!(notch.iter().all(|s| s[1] < 0.1), "{z}: {notch:?}");
+    }
+}
+
+#[test]
+fn kits_count_and_place_tabs_and_scoops_in_names() {
+    let mut plan = Plan::new(Drawer { width: 300.0, depth: 200.0, height: 80.0, ..Drawer::default() });
+    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let a = plan.add(0, 0, 2, 1, 3, 0);
+    let b = plan.add(2, 0, 2, 1, 3, 0);
+    let c = plan.add(4, 0, 2, 1, 3, 0);
+    plan.edit_inside(a, |i, fp| {
+        i.add_item(fp, ItemKind::Tab, it(Facing::Front, 42.0, 0.0, 40.0)).unwrap();
+        i.add_item(fp, ItemKind::Tab, it(Facing::Front, 42.0, 44.0, 84.0)).unwrap();
+    });
+    plan.edit_inside(b, |i, fp| {
+        i.add_item(fp, ItemKind::Tab, it(Facing::Right, 0.0, 0.0, 42.0)).unwrap();
+    });
+    plan.edit_inside(c, |i, fp| {
+        i.add_anywhere(fp, ItemKind::Scoop).unwrap();
+    });
+    let k = kit(&plan);
+    let names: Vec<&str> = k.files.iter().map(|f| f.0.as_str()).filter(|n| n.starts_with("bin-")).collect();
+    assert_eq!(names, ["bin-2x1x3-2tab.stl", "bin-2x1x3-tab.stl", "bin-2x1x3-scoop.stl"]);
+    let list = k.parts_list();
+    assert!(list.contains("2 label tabs") && list.contains("label tab on the left wall"), "{list}");
+    assert!(list.contains("units (21 mm + 4.4 mm lip), scoop"), "{list}");
+}
+
+/// Asserts nothing of `m` reaches under floating side `k`'s underside along the section across
+/// it at `at` (centred mm along the side).
+#[allow(clippy::too_many_arguments)]
+fn assert_above_underside(
+    name: &str,
+    m: &Mesh,
+    gx: u32,
+    gy: u32,
+    u: u32,
+    ext: [f64; 4],
+    p: EdgeProfile,
+    k: usize,
+    at: f64,
+) {
+    let along_x = k.is_multiple_of(2);
+    let sign = if k < 2 { -1.0 } else { 1.0 };
+    let line = if along_x { gx as f64 * 21.0 } else { gy as f64 * 21.0 };
+    let outer = |z: f64| {
+        section(m, z, along_x, at)
+            .iter()
+            .map(|iv| if sign > 0.0 { iv[1] - line } else { -iv[0] - line })
+            .fold(f64::MIN, f64::max)
+    };
+    for z in [0.5, 2.0, 4.0] {
+        assert!(outer(z) < -0.25 + 1e-6, "{name} side {k} at {at:.1}: material past the grid line at {z}");
+    }
+    let top_rise = p.underside(ext[k], edge_cap(u)).last().unwrap()[1];
+    for i in 1..8 {
+        let rise = top_rise * i as f64 / 8.0;
+        if rise < 0.05 {
+            continue;
+        }
+        let (got, want) = (outer(EDGE_BASE + rise), reach_at(&p, ext[k], u, rise));
+        assert!(
+            got <= want + 0.02,
+            "{name} side {k} at {at:.1}, rise {rise:.2}: material at u {got:.3} under the profile ({want:.3})"
+        );
+    }
+}
+
+#[test]
+fn tabs_and_scoops_on_floating_sides_are_trimmed_by_the_underside() {
+    // Every compartment of each floating side's wall takes a tab or a scoop in turn, with the
+    // dividers running out over the sides, at every fillet radius: watertight, more material
+    // than without them, and none of it under the underside.
+    for f in [0.0, Print::FILLET, 2.5] {
+        for (name, [gx, gy, u], ext, edges) in floating_cases() {
+            if u < INSIDE_MIN_UNITS {
+                continue;
+            }
+            let fp = Footprint::new(gx as i32, gy as i32, ext, &[]);
+            let mut inside = Inside::default();
+            inside.dividers.push(line(Axis::X, 20.0, 0.0, fp.span[0]));
+            inside.dividers.push(line(Axis::Y, 25.0, 0.0, fp.span[1]));
+            let plain = inside.clone();
+            let mut spots = Vec::new();
+            for k in 0..4 {
+                if ext[k] <= 0.0 || !edges[k].is_floating() {
+                    continue;
+                }
+                let facing = [Facing::Right, Facing::Back, Facing::Left, Facing::Front][k];
+                let run = inside.walls(&fp).into_iter().find(|r| r.outer && r.facing == facing).unwrap();
+                let mut from = run.from;
+                let mut tab = true;
+                while from < run.to - 1e-6 {
+                    let [a, b] = run.span_at(from + 1e-3);
+                    let kind = if tab { ItemKind::Tab } else { ItemKind::Scoop };
+                    // Clear of a corner where a side already done has its items: past their reach
+                    // from the wall's line (a tab's, the wall's face and a margin).
+                    let done = |n: usize| n < k && ext[n] > 0.0 && edges[n].is_floating();
+                    let [before, after] = if k.is_multiple_of(2) { [1, 3] } else { [0, 2] };
+                    let clear = ItemKind::Tab.reach() + 4.0;
+                    let a0 = if a <= run.from + 1e-6 && done(before) { a + clear } else { a };
+                    let b0 = if b >= run.to - 1e-6 && done(after) { b - clear } else { b };
+                    if b0 - a0 < 10.0 {
+                        from = b;
+                        continue;
+                    }
+                    let it = WallItem { facing, at: run.at, from: a0, to: b0 };
+                    inside.add_item(&fp, kind, it).unwrap_or_else(|e| panic!("{name} {kind:?} {it:?}: {e:?}"));
+                    let shift =
+                        if k.is_multiple_of(2) { -(gy as f64) * 21.0 - ext[1] } else { -(gx as f64) * 21.0 - ext[0] };
+                    spots.push((k, (a0 + b0) / 2.0 + shift));
+                    (from, tab) = (b, !tab);
+                }
+            }
+            let name = format!("{name} fillet {f}");
+            let m = bin_filleted(gx, gy, u, ext, &edges, &[], &inside, f);
+            let c = assert_watertight(&name, &m);
+            let without = check(&bin_filleted(gx, gy, u, ext, &edges, &[], &plain, f)).volume_mm3;
+            assert!(c.volume_mm3 > without + 1.0, "{name}: {} vs {without}", c.volume_mm3);
+            for (k, at) in spots {
+                assert_above_underside(&name, &m, gx, gy, u, ext, edges[k], k, at);
+            }
+        }
+    }
 }

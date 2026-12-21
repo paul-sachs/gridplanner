@@ -422,7 +422,11 @@ fn shrinking_a_bin_drops_dividers_that_no_longer_fit() {
     p.resize(id, 1, 2, 3);
     let b = p.bin(id).unwrap();
     assert_eq!(b.inside.dividers, [Divider { axis: Axis::X, at: 21.0, from: 0.0, to: 42.0 }]);
-    assert_eq!(b.inside.tabs, [WallItem { facing: Facing::Front, at: 84.0, from: 0.0, to: 42.0 }], "the tab follows the back wall");
+    assert_eq!(
+        b.inside.tabs,
+        [WallItem { facing: Facing::Front, at: 84.0, from: 0.0, to: 42.0 }],
+        "the tab follows the back wall"
+    );
     p.resize(id, 1, 2, 1);
     assert!(!p.bin(id).unwrap().has_room_inside(), "a 1u bin keeps its insides but can't build them");
 }
@@ -1411,7 +1415,8 @@ fn shaped_bins_take_tabs_and_scoops_on_any_straight_outer_wall() {
     // its scoop on the front.
     let mut old: serde_json::Value = serde_json::from_str(&to_json(&p)).unwrap();
     old["version"] = 5.into();
-    old["plan"]["bins"][0]["inside"] = serde_json::json!({ "dividers": [], "grid": "half", "label": true, "scoop": true });
+    old["plan"]["bins"][0]["inside"] =
+        serde_json::json!({ "dividers": [], "grid": "half", "label": true, "scoop": true });
     let q = from_json(&old.to_string()).unwrap();
     let b = &q.bins[0];
     assert_eq!(b.inside.tabs, [item(Facing::Front, 84.0, 0.0, 42.0)]);
@@ -1447,8 +1452,16 @@ fn tabs_and_scoops_follow_resizes_and_rotation_and_slide_along_their_walls() {
         assert_eq!(it, item(Facing::Left, 84.0, 0.0, 60.0));
         i.set_item(fp, ItemKind::Tab, 0, it).unwrap();
         assert_eq!(i.slid(fp, ItemKind::Tab, 0, 30.0).unwrap(), item(Facing::Left, 84.0, 30.0, 90.0));
-        assert_eq!(i.slid(fp, ItemKind::Tab, 0, 63.0).unwrap(), item(Facing::Left, 84.0, 66.0, 126.0), "kept on the wall");
-        assert_eq!(i.slid(fp, ItemKind::Tab, 0, 3.0).unwrap(), item(Facing::Left, 84.0, 0.0, 60.0), "pulled back into the corner");
+        assert_eq!(
+            i.slid(fp, ItemKind::Tab, 0, 63.0).unwrap(),
+            item(Facing::Left, 84.0, 66.0, 126.0),
+            "kept on the wall"
+        );
+        assert_eq!(
+            i.slid(fp, ItemKind::Tab, 0, 3.0).unwrap(),
+            item(Facing::Left, 84.0, 0.0, 60.0),
+            "pulled back into the corner"
+        );
         assert_eq!(i.stretched(fp, ItemKind::Tab, 0, true, 2.0).unwrap().width(), ITEM_MIN);
     });
     // Shrinking it into one cell keeps them, trimmed.

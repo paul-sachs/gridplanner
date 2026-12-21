@@ -1,11 +1,11 @@
-//! Rectangular bins aimed at gridfinity-rebuilt dimensions, with optional dividers, a label tab
-//! and a finger scoop inside, optionally extended by exact millimetres into the partial cells of a
+//! Rectangular bins aimed at gridfinity-rebuilt dimensions, with optional dividers, label tabs
+//! and finger scoops inside, optionally extended by exact millimetres into the partial cells of a
 //! spacerless frame's padding.
 
 use boolmesh::prelude::{Manifold, OpType, compute_boolean};
 use gridplanner_core::{
-    Axis, DIVIDER_T, Divider, EDGE_BASE, EdgeProfile, Footprint, INSIDE_DROP, INSIDE_MIN_UNITS, Inside, LIP, PITCH,
-    Print, UNIT,
+    Axis, DIVIDER_T, Divider, EDGE_BASE, EdgeProfile, Facing, Footprint, INSIDE_DROP, INSIDE_MIN_UNITS, Inside,
+    ItemKind, LIP, PITCH, Print, StopKind, UNIT,
 };
 
 use crate::Mesh;
@@ -22,12 +22,13 @@ const WALL: f64 = 1.2;
 const FLOOR: f64 = 1.2;
 /// Where the cavity's floor is, above the bin's feet.
 pub const CAVITY_FLOOR: f64 = FOOT_H + FLOOR;
-/// How far the label tab reaches out from the back wall, and the thickness of its front edge;
-/// below that its underside slopes back to the wall at 45° so it prints without supports.
-pub const TAB_DEPTH: f64 = 14.0;
+/// How far a label tab reaches out from its wall (see `gridplanner_core::TAB_DEPTH`).
+pub const TAB_DEPTH: f64 = gridplanner_core::TAB_DEPTH;
+/// The thickness of a label tab's front edge; below that its underside slopes back to the wall
+/// at 45° so it prints without supports.
 const TAB_EDGE: f64 = 1.2;
 /// The finger scoop's radius, at most; shorter bins get a smaller one.
-pub const SCOOP_R: f64 = 12.0;
+pub const SCOOP_R: f64 = gridplanner_core::SCOOP_R;
 /// Insides reach this far into the outer walls (from the grid edge), so they fuse with them.
 const WALL_REACH: f64 = BIN_CLEARANCE / 2.0 + 0.7;
 /// Insides are trimmed to the bin's outline inset this far, so nothing pokes through the walls'
@@ -428,18 +429,43 @@ fn footprint(gx: u32, gy: u32, ext: [f64; 4]) -> [f64; 4] {
     [-hw - ext[0], -hd - ext[1], hw + ext[2], hd + ext[3]]
 }
 
-/// The label tab: a ledge along the back wall, flat on top, with a 45° underside.
-fn tab(w: f64, d: f64, units: u32) -> Mesh {
-    tab_at(-w / 2.0, w / 2.0, d / 2.0, units)
+/// A point in a tab's or scoop's own frame (`u` along its wall, `v` across it, the item reaching
+/// toward -v) in the bin's frame, for an item facing `f`: a quarter turn per facing, so triangles
+/// keep their winding.
+fn turn(f: Facing, [u, v, z]: [f64; 3]) -> [f64; 3] {
+    match f {
+        Facing::Front => [u, v, z],
+        Facing::Back => [-u, -v, z],
+        Facing::Right => [-v, u, z],
+        Facing::Left => [v, -u, z],
+    }
 }
 
-/// A label tab from `x0` to `x1` along a back-facing outer wall whose outside face is at `y`.
-fn tab_at(x0: f64, x1: f64, y: f64, units: u32) -> Mesh {
+/// The inverse of [`turn`] in plan: (u, v) for a point (x, y).
+fn unturn(f: Facing, [x, y]: [f64; 2]) -> [f64; 2] {
+    match f {
+        Facing::Front => [x, y],
+        Facing::Back => [-x, -y],
+        Facing::Right => [y, -x],
+        Facing::Left => [-y, x],
+    }
+}
+
+fn turned(mut m: Mesh, f: Facing) -> Mesh {
+    for p in &mut m.pos {
+        *p = turn(f, *p);
+    }
+    m
+}
+
+/// A label tab from `u0` to `u1` along a wall whose face is at `v = face`, in its own frame
+/// (see [`turn`]): a ledge flat on top, its underside sloping back to the wall at 45° (or to the
+/// floor, in a short bin) so it prints without supports.
+fn tab_at(u0: f64, u1: f64, face: f64, units: u32) -> Mesh {
     let top = inside_top(units);
-    let wall = y - WALL + 0.6;
-    let front = y - WALL - TAB_DEPTH;
+    let wall = face + 0.6;
+    let front = face - TAB_DEPTH;
     let under = top - TAB_EDGE;
-    // The underside meets the wall (or the floor, in a short bin) going back at 45°.
     let reach = wall - front;
     let mut poly = vec![[front, top], [front, under]];
     if under - reach >= CAVITY_FLOOR {
@@ -449,34 +475,63 @@ fn tab_at(x0: f64, x1: f64, y: f64, units: u32) -> Mesh {
         poly.push([wall, CAVITY_FLOOR - 0.1]);
     }
     poly.push([wall, top]);
-    let ring = |x: f64| poly.iter().map(|&[y, z]| [x, y, z]).collect();
-    orient(loft_points(vec![ring(x0), ring(x1)]))
+    let ring = |u: f64| poly.iter().map(|&[v, z]| [u, v, z]).collect();
+    orient(loft_points(vec![ring(u0), ring(u1)]))
 }
 
-/// The finger scoop: a concave fillet between the front wall and the floor.
-fn scoop(w: f64, d: f64, units: u32) -> Manifold {
-    scoop_at(-w / 2.0, w / 2.0, -d / 2.0, units)
-}
-
-/// A finger scoop from `x0` to `x1` along a front-facing outer wall whose outside face is at `y`.
-fn scoop_at(x0: f64, x1: f64, y: f64, units: u32) -> Manifold {
+/// A finger scoop from `u0` to `u1` along a wall whose face is at `v = face`, in its own frame: a
+/// concave fillet between the wall and the floor.
+fn scoop_at(u0: f64, u1: f64, face: f64, units: u32) -> Mesh {
     let r = SCOOP_R.min(0.75 * (inside_top(units) - CAVITY_FLOOR));
-    let wall = y + WALL;
-    let block = cuboid(x0, wall - 0.6, x1, wall + r, CAVITY_FLOOR - 0.1, CAVITY_FLOOR + r);
+    let block = cuboid(u0, face - r, u1, face + 0.6, CAVITY_FLOOR - 0.1, CAVITY_FLOOR + r);
     let n = 48;
-    let ring = |x: f64| -> Vec<[f64; 3]> {
+    let ring = |u: f64| -> Vec<[f64; 3]> {
         (0..n)
             .map(|i| {
                 let a = std::f64::consts::TAU * i as f64 / n as f64;
-                [x, wall + r + r * a.cos(), CAVITY_FLOOR + r + r * a.sin()]
+                [u, face - r + r * a.cos(), CAVITY_FLOOR + r + r * a.sin()]
             })
             .collect()
     };
-    let rod = orient(loft_points(vec![ring(x0 - 1.0), ring(x1 + 1.0)]));
-    subtract(&solid(&block), &rod)
+    let rod = orient(loft_points(vec![ring(u0 - 1.0), ring(u1 + 1.0)]));
+    mesh(&subtract(&solid(&block), &rod))
 }
 
-/// A bin with its insides: dividers, a label tab and a finger scoop, all ending below the
+/// Every tab and scoop of a bin as a solid in the bin's frame (`off` moves the footprint's
+/// mm onto it). An end on a corner reaches into the wall it meets (the outer walls' trim cuts it
+/// back), one at a divider to the divider's middle, and a free end stops square.
+fn wall_items(fp: &Footprint, inside: &Inside, units: u32, off: [f64; 2]) -> Vec<Mesh> {
+    let walls = inside.walls(fp);
+    let mut out = Vec::new();
+    for kind in ItemKind::ALL {
+        for it in inside.items(kind) {
+            let run = walls.iter().find(|r| {
+                r.facing == it.facing && (r.at - it.at).abs() < 1e-6 && it.from >= r.from - 1e-6 && it.to <= r.to + 1e-6
+            });
+            let outer = run.is_none_or(|r| r.outer);
+            let reach = |u: f64| match run.and_then(|r| r.stop_at(u)) {
+                Some(StopKind::Corner) => 1.0,
+                Some(StopKind::Open) => BIN_CLEARANCE / 2.0 + WALL,
+                Some(StopKind::Divider) => DIVIDER_T / 2.0,
+                Some(StopKind::Free) | None => 0.0,
+            };
+            let face = if outer { BIN_CLEARANCE / 2.0 + WALL } else { DIVIDER_T / 2.0 };
+            let a = it.point(it.from - reach(it.from), face);
+            let b = it.point(it.to + reach(it.to), face);
+            let [ua, v] = unturn(it.facing, [a[0] + off[0], a[1] + off[1]]);
+            let [ub, _] = unturn(it.facing, [b[0] + off[0], b[1] + off[1]]);
+            let (u0, u1) = (ua.min(ub), ua.max(ub));
+            let m = match kind {
+                ItemKind::Tab => tab_at(u0, u1, v, units),
+                ItemKind::Scoop => scoop_at(u0, u1, v, units),
+            };
+            out.push(turned(m, it.facing));
+        }
+    }
+    out
+}
+
+/// A bin with its insides: dividers, label tabs and finger scoops, all ending below the
 /// stacking lip. A bin under `INSIDE_MIN_UNITS` tall is built plain.
 ///
 /// `ext` grows it past its whole cells by that many mm on each side (left, front, right, back):
@@ -492,8 +547,7 @@ pub fn bin_ext_with(gx: u32, gy: u32, units: u32, ext: [f64; 4], inside: &Inside
 /// A shaped bin: a `gx` × `gy` box of cells with the `off` cells ([column, row] from its
 /// front-left whole cell) turned off, otherwise like [`bin_ext_with`]. Its outer walls, cavity and
 /// stacking lip follow the outline (outside corners rounded, inside corners square), each cell
-/// that is on gets a foot, and the label tab and scoop go on the longest straight back and front
-/// walls. Extensions grow the cells along that side that are on. The origin is the centre of the
+/// that is on gets a foot, and tabs and scoops go on the walls they are placed on. Extensions grow the cells along that side that are on. The origin is the centre of the
 /// whole box of cells.
 pub fn bin_shape_with(gx: u32, gy: u32, units: u32, ext: [f64; 4], off: &[[i32; 2]], inside: &Inside) -> Mesh {
     build(gx, gy, units, ext, &[EdgeProfile::Straight; 4], off, inside, Print::FILLET, false)
@@ -502,8 +556,8 @@ pub fn bin_shape_with(gx: u32, gy: u32, units: u32, ext: [f64; 4], off: &[[i32; 
 /// A bin like [`bin_shape_with`] whose extended sides may float (`edges`, left, front, right,
 /// back): a floating side has no feet in its partial cells, and its underside rises from the
 /// body's bottom at the last whole cell's grid line along the profile to the outer face (capped
-/// 4 mm under the top), with the cavity's floor raised to follow it 1.2 mm above. Dividers, tab
-/// and scoop are trimmed to the underside. Straight sides, and sides that aren't extended, are
+/// 4 mm under the top), with the cavity's floor raised to follow it 1.2 mm above. Dividers, tabs
+/// and scoops are trimmed to the underside. Straight sides, and sides that aren't extended, are
 /// built as before.
 #[allow(clippy::too_many_arguments)]
 pub fn bin_edges_with(
@@ -687,26 +741,8 @@ pub(crate) fn build(
     for m in divider_fillets(gx, gy, units, ext, off, inside, fillet) {
         add(solid(&m.translate([-c[0], -c[1], 0.0])));
     }
-    // On a shaped bin: the longest straight back (front) wall, reaching past ends that turn
-    // outward (to be trimmed) and to the inner face of a wall going on at an inside corner.
-    let wall_run = |back: bool| {
-        let ([x0, x1, y], convex) = fp.wall(back)?;
-        let reach = |convex: bool| if convex { 1.0 } else { BIN_CLEARANCE / 2.0 + WALL };
-        let (dx, dy) = (f[0] - c[0], f[1] - c[1]);
-        let face = if back { -BIN_CLEARANCE / 2.0 } else { BIN_CLEARANCE / 2.0 };
-        Some((x0 + dx - reach(convex[0]), x1 + dx + reach(convex[1]), y + dy + face))
-    };
-    if inside.label {
-        match outline.as_ref().and_then(|_| wall_run(true)) {
-            Some((x0, x1, y)) => add(solid(&tab_at(x0, x1, y, units))),
-            None => add(solid(&tab(w, d, units))),
-        }
-    }
-    if inside.scoop {
-        match outline.as_ref().and_then(|_| wall_run(false)) {
-            Some((x0, x1, y)) => add(scoop_at(x0, x1, y, units)),
-            None => add(scoop(w, d, units)),
-        }
+    for m in wall_items(&fp, inside, units, [f[0] - c[0], f[1] - c[1]]) {
+        add(solid(&m));
     }
     if let Some(parts) = parts {
         let clip = match &outline {

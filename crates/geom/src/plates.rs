@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 
 use gridplanner_core::{
-    EdgeProfile, GridLayout, Inside, LIP, Piece, Pins, Plan, PlateLayout, Print, Printer, UNIT, fmt_mm, shape_kind,
+    EdgeProfile, Facing, Footprint, GridLayout, Inside, ItemKind, LIP, Piece, Pins, Plan, PlateLayout, Print, Printer,
+    UNIT, fmt_mm, shape_kind,
 };
 
 use crate::{Mesh, bin_filleted, piece, pin_fit_test, pin_positions};
@@ -172,13 +173,28 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
             tags.push(format!("{k}div"));
             words.push(format!("{k} divider{}", if k == 1 { "" } else { "s" }));
         }
-        if inside.label {
-            tags.push("tab".to_string());
-            words.push("label tab".to_string());
-        }
-        if inside.scoop {
-            tags.push("scoop".to_string());
-            words.push("scoop".to_string());
+        for kind in ItemKind::ALL {
+            let items = inside.items(kind);
+            let tag = if kind == ItemKind::Tab { "tab" } else { "scoop" };
+            // One on the wall it always went on reads as before; others say where they are.
+            let classic = if kind == ItemKind::Tab { Facing::Front } else { Facing::Back };
+            match items.as_slice() {
+                [] => {}
+                [it] => {
+                    tags.push(tag.to_string());
+                    let fp = Footprint::new(w, dd, ext, &off);
+                    let on = inside.run_of(&fp, it).map(|r| r.outer);
+                    words.push(match on {
+                        Some(true) if it.facing == classic => kind.name().to_string(),
+                        Some(true) => format!("{} on the {}", kind.name(), it.facing.wall_name()),
+                        _ => format!("{} on a divider", kind.name()),
+                    });
+                }
+                _ => {
+                    tags.push(format!("{}{tag}", items.len()));
+                    words.push(format!("{} {}s", items.len(), kind.name()));
+                }
+            }
         }
         let mut stem = crate::bin_name_edges(w, dd, h, ext, &edges);
         if let Some(k) = kind {

@@ -139,12 +139,13 @@ pub struct Inside {
     /// Finger scoops, each along a stretch of outer wall (plan format 8).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scoops: Vec<WallItem>,
-    /// Format 2-5's switch for one tab along the back wall; `Plan` turns it into a tab on load.
+    /// Format 2-5's switch for one tab along the back wall: set only while an older plan loads,
+    /// which turns it into a tab (see `Inside::migrate`).
     #[serde(rename = "label", skip_serializing)]
-    pub(crate) old_label: bool,
+    pub old_label: bool,
     /// Format 2-5's switch for one scoop along the front wall.
     #[serde(rename = "scoop", skip_serializing)]
-    pub(crate) old_scoop: bool,
+    pub old_scoop: bool,
 }
 
 /// `fp` is the bin's footprint in mm: its box (whole cells and extensions) and, for a shaped
@@ -274,7 +275,10 @@ impl Inside {
         let old = self.dividers[i];
         // Tabs on the divider move with it.
         for t in &mut self.tabs {
-            if t.facing.axis() == old.axis && (t.at - old.at).abs() < 1e-6 && t.from >= old.from - 1e-6 && t.to <= old.to + 1e-6
+            if t.facing.axis() == old.axis
+                && (t.at - old.at).abs() < 1e-6
+                && t.from >= old.from - 1e-6
+                && t.to <= old.to + 1e-6
             {
                 t.at = at;
             }
@@ -289,7 +293,10 @@ impl Inside {
         if i < self.dividers.len() {
             let d = self.dividers.remove(i);
             self.tabs.retain(|t| {
-                !(t.facing.axis() == d.axis && (t.at - d.at).abs() < 1e-6 && t.from >= d.from - 1e-6 && t.to <= d.to + 1e-6)
+                !(t.facing.axis() == d.axis
+                    && (t.at - d.at).abs() < 1e-6
+                    && t.from >= d.from - 1e-6
+                    && t.to <= d.to + 1e-6)
             });
         }
     }

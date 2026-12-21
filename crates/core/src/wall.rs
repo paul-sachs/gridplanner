@@ -198,7 +198,10 @@ impl WallRun {
     }
 
     fn holds(&self, it: &WallItem) -> bool {
-        self.facing == it.facing && (self.at - it.at).abs() < 1e-6 && it.from >= self.from - 1e-6 && it.to <= self.to + 1e-6
+        self.facing == it.facing
+            && (self.at - it.at).abs() < 1e-6
+            && it.from >= self.from - 1e-6
+            && it.to <= self.to + 1e-6
     }
 
     /// How much of `[from, to]` it covers.
@@ -466,7 +469,11 @@ impl Inside {
 
     /// An item with ends within the margin of a corner or divider moved onto it.
     pub fn snap_item(&self, fp: &Footprint, it: WallItem) -> WallItem {
-        match self.walls(fp).into_iter().find(|r| r.facing == it.facing && (r.at - it.at).abs() < 1e-6 && r.cover(it.from, it.to) > 0.0) {
+        match self
+            .walls(fp)
+            .into_iter()
+            .find(|r| r.facing == it.facing && (r.at - it.at).abs() < 1e-6 && r.cover(it.from, it.to) > 0.0)
+        {
             Some(run) => WallItem { from: run.snap_end(it.from), to: run.snap_end(it.to), ..it },
             None => it,
         }
@@ -505,7 +512,9 @@ impl Inside {
     pub fn add_anywhere(&mut self, fp: &Footprint, kind: ItemKind) -> Result<usize, ItemError> {
         let mut tries: Vec<WallItem> = Inside::classic(fp, kind).into_iter().collect();
         let mut runs = self.walls_for(fp, kind);
-        runs.sort_by_key(|r| (!r.outer, [Facing::Front, Facing::Back, Facing::Right, Facing::Left].iter().position(|f| *f == r.facing)));
+        runs.sort_by_key(|r| {
+            (!r.outer, [Facing::Front, Facing::Back, Facing::Right, Facing::Left].iter().position(|f| *f == r.facing))
+        });
         let classic = tries.first().map(|c| c.facing);
         for r in runs.iter().filter(|r| Some(r.facing) == classic).chain(runs.iter()) {
             for w in r.stops.windows(2) {
@@ -610,7 +619,11 @@ impl Inside {
                     .iter()
                     .filter(fits)
                     .filter(|r| {
-                        if it.at.is_finite() { (r.at - it.at).abs() < 1e-6 } else { (r.at * it.facing.sign() - far).abs() < 1e-6 }
+                        if it.at.is_finite() {
+                            (r.at - it.at).abs() < 1e-6
+                        } else {
+                            (r.at * it.facing.sign() - far).abs() < 1e-6
+                        }
                     })
                     .filter(|r| r.cover(it.from, it.to) > 0.0)
                     .max_by(|a, b| a.cover(it.from, it.to).total_cmp(&b.cover(it.from, it.to)));
