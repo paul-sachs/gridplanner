@@ -12,6 +12,14 @@ repository = "https://github.com/paul-sachs/gridplanner"
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "b1d08e2078e80f414c979753979c81c29070b94c", default-features = false }
 
+# Debug builds (cargo run/build, `rune dev` restart mode, cargo test): our crates stay unoptimised with
+# full debug info, so edits rebuild fast; dependencies (Rune, boolmesh, …) build once at opt-level 1
+# without debug info, so the debug app and the geom tests run about 3x faster and target/ is less than
+# half the size.
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
 [profile.release]
 opt-level = "s"
 lto = "thin"
@@ -20,6 +28,15 @@ strip = "symbols"
 
 [profile.release.build-override]
 opt-level = 0
+
+# Release speed for trying things (`--profile dev-release`): no LTO, parallel codegen and incremental
+# builds, so an app edit relinks in seconds instead of about 75 s. Binaries are ~18% larger; ship
+# with `release` or `release-lean`.
+[profile.dev-release]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
 
 [profile.release-lean]
 inherits = "release"
@@ -32,3 +49,8 @@ panic = "abort"
 inherits = "dev"
 debug = 0
 incremental = true
+
+# rune dev's hot builds bypass sccache, so optimised dependencies would cost every fresh worktree
+# about 2 extra minutes on its first hot build; keep them unoptimised here.
+[profile.rune-hot.package."*"]
+opt-level = 0
