@@ -10,9 +10,10 @@ use crate::Plan;
 /// 3 lets bins extend into the partial cells of the padding (`Bin::ext`); 4 adds shaped bins, with
 /// some cells of their box turned off (`Bin::off`); 5 adds the print settings (`Plan::print`:
 /// material, infill, walls, export choice); 6 adds edge profiles to extensions (`Bin::edges`:
-/// chamfered, coved or stepped floating sides). Older plans load with plain, unextended,
-/// rectangular bins with straight edges and the default print settings.
-pub const PLAN_VERSION: u32 = 6;
+/// chamfered, coved or stepped floating sides); 7 adds the corner fillet (`Print::fillet`). Older
+/// plans load with plain, unextended, rectangular bins with straight edges and the default print
+/// settings (format 6 and older plans with the default fillet).
+pub const PLAN_VERSION: u32 = 7;
 
 #[derive(Serialize, Deserialize)]
 struct PlanFile {

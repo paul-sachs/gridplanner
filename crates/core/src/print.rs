@@ -1,5 +1,6 @@
-//! How the kit is printed: the material and slicer assumptions behind the filament estimate, and
-//! which files an export writes. Saved with the plan (format 4).
+//! How the kit is printed: the material and slicer assumptions behind the filament estimate, which
+//! files an export writes, and how round the bins' inside corners are. Saved with the plan (format
+//! 5; the corner fillet since format 7).
 
 use serde::{Deserialize, Serialize};
 
@@ -80,18 +81,24 @@ pub struct Print {
     /// Wall loops (perimeters).
     pub walls: u32,
     pub export: ExportFormat,
+    /// Radius in mm of the fillets in a bin's inside corners, where walls and dividers meet each
+    /// other and the floor; 0 leaves them square.
+    pub fillet: f64,
 }
 
 impl Default for Print {
     /// Bambu Studio's and OrcaSlicer's "0.20mm Standard" process: 15% infill, 2 walls.
     fn default() -> Self {
-        Print { material: Material::Pla, infill: 0.15, walls: 2, export: ExportFormat::Both }
+        Print { material: Material::Pla, infill: 0.15, walls: 2, export: ExportFormat::Both, fillet: Print::FILLET }
     }
 }
 
 impl Print {
     pub const INFILLS: [f64; 4] = [0.10, 0.15, 0.25, 0.40];
     pub const WALLS: [u32; 3] = [2, 3, 4];
+    /// The default corner fillet, mm: enough that a nozzle never turns a sharp inside corner.
+    pub const FILLET: f64 = 1.5;
+    pub const FILLETS: [f64; 4] = [0.0, 1.0, 1.5, 2.5];
     /// Assumed nozzle line width and layer height, mm.
     pub const LINE_WIDTH: f64 = 0.42;
     pub const LAYER: f64 = 0.2;

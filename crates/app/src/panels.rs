@@ -1722,6 +1722,22 @@ fn kit_section(s: &State, u: UiTheme) -> El {
                 .on_press(move |s: &mut State| s.set_print(|p| p.walls = w)),
         );
     }
+    let mut fillets = row().key("fillet").gap(4.0);
+    for f in Print::FILLETS {
+        let label = if f == 0.0 { "Off".to_string() } else { format!("{} mm", gridplanner_core::fmt_mm(f)) };
+        fillets = fillets.child(
+            pick(&format!("fillet-{}", (f * 10.0).round()), &label, (print.fillet - f).abs() < 1e-6)
+                .help(if f == 0.0 {
+                    "Square inside corners".to_string()
+                } else {
+                    format!(
+                        "Round the bins' inside corners, where walls and dividers meet each other and the floor, {} mm",
+                        gridplanner_core::fmt_mm(f)
+                    )
+                })
+                .on_press(move |s: &mut State| s.set_print(|p| p.fillet = f)),
+        );
+    }
     let labelled = |key: &str, label: &str, control: El| {
         row()
             .key(key.to_string())
@@ -1734,6 +1750,7 @@ fn kit_section(s: &State, u: UiTheme) -> El {
     sec.child(labelled("row-material", "Material", materials))
         .child(labelled("row-infill", "Infill", infills))
         .child(labelled("row-walls", "Walls", walls))
+        .child(labelled("row-fillet", "Fillet", fillets))
         .child(note(
             u,
             &format!(

@@ -76,6 +76,14 @@ pub fn kit(plan: &Plan) -> Kit {
     let bins: Vec<usize> = (0..parts.len()).filter(|&k| parts[k].kind == PartKind::Bin).collect();
     let distinct = bins.len();
     let _ = writeln!(list, "\nBins: {} total, {distinct} distinct", plan.bins.len());
+    if distinct > 0 {
+        let f = plan.print.fillet;
+        let _ = if f > 0.0 {
+            writeln!(list, "  Inside corners filleted {} mm (smaller in narrow compartments).", fmt_mm(f))
+        } else {
+            writeln!(list, "  Inside corners left square.")
+        };
+    }
     for k in bins {
         let (p, m) = (&parts[k], &meshes[k]);
         let name = format!("{}.stl", p.name);
