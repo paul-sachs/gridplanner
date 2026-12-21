@@ -17,6 +17,7 @@ const COLOR: g::TextureFormat = g::TextureFormat::Rgba8Unorm;
 const UNIFORMS: &str = r#"
 struct U {
     vp: mat4x4<f32>,
+    inv_vp: mat4x4<f32>,
     eye: vec4<f32>,
     light: vec4<f32>,
     ghost_bg: vec4<f32>,
@@ -26,7 +27,9 @@ struct U {
     sheet2: vec4<f32>,
     grid_minor: vec4<f32>,
     grid_major: vec4<f32>,
-    grid_step: vec4<f32>,
+    ground0: vec4<f32>,
+    ground1: vec4<f32>,
+    ground2: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> u: U;
 fn ghost_amount() -> f32 { return u.eye.w; }
@@ -66,9 +69,16 @@ struct SOut { @builtin(position) p: vec4<f32> }
     let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
     return SOut(vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0, 1.0));
 }
-fn grid_line(p: f32, step: f32, width: f32) -> f32 {
-    let f = p - floor(p / step) * step;
-    return select(0.0, 1.0, f < width);
+// The drafting grid lies on the ground plane in world space, under the drawer: a ray from the
+// eye through each pixel meets the plane, and the hit's distance to the nearest grid line, in
+// pixels (from its screen-space derivative), gives an antialiased line about `w` pixels wide.
+// A level fades out as its cells shrink toward a few pixels, so distant lines never alias, and
+// the whole grid fades at grazing angles and away from the drawer.
+fn grid_level(q: vec2<f32>, w: f32) -> f32 {
+    let fw = max(fwidth(q), vec2<f32>(1e-6));
+    let g = abs(fract(q - 0.5) - 0.5) / fw;
+    let line = 1.0 - min(min(g.x, g.y) / w, 1.0);
+    return line * (1.0 - smoothstep(0.12, 0.3, max(fw.x, fw.y)));
 }
 @fragment fn fs_sheet(i: SOut) -> @location(0) vec4<f32> {
     let size = u.view.xy;
@@ -78,12 +88,25 @@ fn grid_line(p: f32, step: f32, width: f32) -> f32 {
     let d = length((uv - c) / r);
     var col = select(mix(u.sheet1.rgb, u.sheet2.rgb, clamp((d - 0.45) / 0.55, 0.0, 1.0)),
                      mix(u.sheet0.rgb, u.sheet1.rgb, d / 0.45), d < 0.45);
-    let s = u.view.z;
-    let px = i.p.xy;
-    let minor = max(grid_line(px.x, u.grid_step.x * s, s), grid_line(px.y, u.grid_step.x * s, s));
-    let major = max(grid_line(px.x, u.grid_step.y * s, s), grid_line(px.y, u.grid_step.y * s, s));
-    col = mix(col, u.grid_minor.rgb, u.grid_minor.a * minor);
-    col = mix(col, u.grid_major.rgb, u.grid_major.a * major);
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let a = u.inv_vp * vec4<f32>(ndc, 0.0, 1.0);
+    let b = u.inv_vp * vec4<f32>(ndc, 1.0, 1.0);
+    let p0 = a.xyz / a.w;
+    let ray = b.xyz / b.w - p0;
+    let len = max(length(ray), 1e-6);
+    let dy = select(ray.y, -1e-6, abs(ray.y) < 1e-6);
+    let t = (u.ground1.x - p0.y) / dy;
+    let hit = p0 + ray * t;
+    // Drawer coordinates (the world's z runs the other way), from the baseplate grid's origin.
+    let at = vec2<f32>(hit.x, -hit.z);
+    let w = max(u.view.z * 0.7, 1.0);
+    let major = grid_level((at - u.ground0.xy) / u.ground0.z, w);
+    let minor = grid_level((at - u.ground2.xy) / u.ground0.w, w * 0.8);
+    let grazing = smoothstep(0.015, 0.12, abs(ray.y) / len);
+    let near = 1.0 - smoothstep(u.ground1.w, u.ground1.w * 2.6, length(at - u.ground1.yz));
+    let k = select(0.0, grazing * near, t > 0.0);
+    col = mix(col, u.grid_minor.rgb, u.grid_minor.a * minor * k);
+    col = mix(col, u.grid_major.rgb, u.grid_major.a * major * k);
     return vec4<f32>(col, 1.0);
 }
 "#;
@@ -215,7 +238,7 @@ struct Out { @builtin(position) p: vec4<f32>, @location(0) uv: vec2<f32> }
 @fragment fn fs_lin(i: Out) -> @location(0) vec4<f32> { return vec4<f32>(pow(textureSample(img, smp, i.uv).rgb, vec3<f32>(2.2)), 1.0); }
 "#;
 
-const UNIFORM_FLOATS: usize = 16 + 4 * 10;
+const UNIFORM_FLOATS: usize = 32 + 4 * 12;
 
 struct Targets {
     size: [u32; 2],
@@ -557,9 +580,42 @@ pub struct View {
     pub eye: Vec3,
 }
 
+/// Where the drafting grid lies on the ground, in drawer millimetres: it continues the
+/// baseplate's cells past the drawer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ground {
+    /// A major line crossing (a baseplate cell's corner), in drawer x and depth.
+    pub origin: [f32; 2],
+    /// A minor line crossing: the same as `origin`, or where a bin's divider snaps start.
+    pub minor_origin: [f32; 2],
+    /// Major lines (a cell's pitch) and minor lines.
+    pub major: f32,
+    pub minor: f32,
+    /// The plane's height.
+    pub y: f32,
+    /// The grid fades out beyond `radius` (fully by 2.6 times it) from `center`.
+    pub center: [f32; 2],
+    pub radius: f32,
+}
+
+impl Default for Ground {
+    fn default() -> Self {
+        Ground {
+            origin: [0.0; 2],
+            minor_origin: [0.0; 2],
+            major: 42.0,
+            minor: 21.0,
+            y: 0.0,
+            center: [0.0; 2],
+            radius: 400.0,
+        }
+    }
+}
+
 /// A 3D viewport painted at one Rune effect slot.
 pub struct Viewport3d {
     pub style: SceneStyle,
+    pub ground: Ground,
     /// How far geometry marked as ghostable (see `Scene::ghostable`) fades into the sheet:
     /// 0 drawn normally, 1 a faint ghost.
     pub ghost: f32,
@@ -571,7 +627,15 @@ pub struct Viewport3d {
 
 impl Default for Viewport3d {
     fn default() -> Self {
-        Viewport3d { style: SceneStyle::BLUEPRINT, ghost: 0.0, gpu: None, slot_px: None, scale: 2.0, resized: false }
+        Viewport3d {
+            style: SceneStyle::BLUEPRINT,
+            ground: Ground::default(),
+            ghost: 0.0,
+            gpu: None,
+            slot_px: None,
+            scale: 2.0,
+            resized: false,
+        }
     }
 }
 
@@ -616,7 +680,9 @@ impl Viewport3d {
         let light = Vec3::new(st.light[0], st.light[1], -st.light[2]).normalize_or_zero();
         let mut u = [0f32; UNIFORM_FLOATS];
         u[..16].copy_from_slice(&v.view_proj.to_cols_array());
-        let rows: [[f32; 4]; 10] = [
+        u[16..32].copy_from_slice(&v.view_proj.inverse().to_cols_array());
+        let gr = self.ground;
+        let rows: [[f32; 4]; 12] = [
             [v.eye.x, v.eye.y, v.eye.z, self.ghost.clamp(0.0, 1.0)],
             [light.x, light.y, light.z, st.shade],
             [st.ghost_bg[0], st.ghost_bg[1], st.ghost_bg[2], st.ghost_keep],
@@ -626,10 +692,12 @@ impl Viewport3d {
             st.sheet[2],
             st.grid_minor,
             st.grid_major,
-            [st.grid_step[0], st.grid_step[1], 0.0, 0.0],
+            [gr.origin[0], gr.origin[1], gr.major.max(1e-3), gr.minor.max(1e-3)],
+            [gr.y, gr.center[0], gr.center[1], gr.radius.max(1.0)],
+            [gr.minor_origin[0], gr.minor_origin[1], 0.0, 0.0],
         ];
         for (k, r) in rows.iter().enumerate() {
-            u[16 + k * 4..20 + k * 4].copy_from_slice(r);
+            u[32 + k * 4..36 + k * 4].copy_from_slice(r);
         }
         let gpu = self.gpu.as_mut().unwrap();
         f.write_buffer(&gpu.uniforms, 0, bytemuck::cast_slice(&u));

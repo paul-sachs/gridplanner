@@ -34,11 +34,9 @@ pub struct SceneStyle {
     /// The sheet behind the scene: a radial gradient from `sheet[0]` at its centre through
     /// `sheet[1]` to `sheet[2]` at the corners.
     pub sheet: [[f32; 4]; 3],
-    /// The drafting grid on the sheet: minor and major lines (colour with alpha) and their
-    /// spacing in points.
+    /// The drafting grid on the ground (see `Ground`): minor and major lines, colour with alpha.
     pub grid_minor: [f32; 4],
     pub grid_major: [f32; 4],
-    pub grid_step: [f32; 2],
     /// What ghosted geometry fades toward, and how much of it stays at a full fade.
     pub ghost_bg: [f32; 4],
     pub ghost_keep: f32,
@@ -107,9 +105,8 @@ impl SceneStyle {
     /// Blueprint v3: a cyanotype sheet with white line work and solid multicolour bins in ink.
     pub const BLUEPRINT: SceneStyle = SceneStyle {
         sheet: [rgb(0x1A5EA4, 1.0), rgb(0x145394, 1.0), rgb(0x0E3E73, 1.0)],
-        grid_minor: rgb(0xDCECFF, 0.055),
-        grid_major: rgb(0xDCECFF, 0.13),
-        grid_step: [12.0, 60.0],
+        grid_minor: rgb(0xDCECFF, 0.07),
+        grid_major: rgb(0xDCECFF, 0.16),
         ghost_bg: rgb(0x145394, 1.0),
         ghost_keep: 0.35,
         light: [-0.35, 0.75, -0.6],
