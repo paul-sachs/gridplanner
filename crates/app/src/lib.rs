@@ -1335,6 +1335,16 @@ pub fn start() {
             ("editor-paint", scene_editor_paint),
             ("fillets", |s| scene_fillets(s, gridplanner_core::Print::FILLET)),
             ("fillets-square", |s| scene_fillets(s, 0.0)),
+            ("fillets-floating", |s| {
+                scene_edges(s);
+                let id = s.ed.plan.bins.last().map(|b| b.id).unwrap_or(0);
+                s.ed.plan.edit_inside(id, |i, fp| {
+                    let _ = i.add(fp, Divider { axis: Axis::X, at: 21.0, from: 0.0, to: fp[0] });
+                    let _ = i.add(fp, Divider { axis: Axis::Y, at: 21.0, from: 0.0, to: fp[1] });
+                });
+                scene_editor_extended(s);
+                s.bin_view(false);
+            }),
             ("fillets-shaped", |s| {
                 scene_fillets(s, gridplanner_core::Print::FILLET);
                 s.edit_bin(2);

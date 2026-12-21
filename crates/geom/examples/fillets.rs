@@ -8,7 +8,7 @@ use gridplanner_core::{Axis, Divider, EdgeProfile, Inside, Print};
 use gridplanner_geom::{bin_filleted, check};
 
 /// Name, box width and depth, height, extensions, off cells, insides.
-type Part = (&'static str, u32, u32, u32, [f64; 4], Vec<[i32; 2]>, Inside);
+type Part = (&'static str, u32, u32, u32, [f64; 4], [EdgeProfile; 4], Vec<[i32; 2]>, Inside);
 
 fn main() {
     let dir = std::env::args().nth(1).unwrap_or_else(|| ".".into());
@@ -34,20 +34,29 @@ fn main() {
         scoop: true,
         ..Inside::default()
     };
-    let parts: [Part; 6] = [
-        ("bin-2x2x6-3div-tab-scoop", 2, 2, 6, [0.0; 4], vec![], grid),
-        ("bin-3x1x4-6div", 3, 1, 4, [0.0; 4], vec![], rows),
-        ("bin-2x2x3-L", 2, 2, 3, [0.0; 4], vec![[1, 1]], Inside::default()),
-        ("bin-2x2x4-L-2div", 2, 2, 4, [0.0; 4], vec![[1, 1]], l_inside),
-        ("bin-3x2x4-U-2div-tab-scoop", 3, 2, 4, [0.0; 4], vec![[1, 1]], u_inside),
-        ("bin-2x1x3-r9", 2, 1, 3, [0.0, 0.0, 9.0, 0.0], vec![], Inside::default()),
+    let st = EdgeProfile::Straight;
+    let c45 = EdgeProfile::Chamfer { angle: 45.0 };
+    let floating = Inside {
+        dividers: vec![line(Axis::X, 20.0, 0.0, 51.0), line(Axis::Y, 25.0, 0.0, 68.0)],
+        label: true,
+        scoop: true,
+        ..Inside::default()
+    };
+    let parts: [Part; 7] = [
+        ("bin-2x2x6-3div-tab-scoop", 2, 2, 6, [0.0; 4], [st; 4], vec![], grid),
+        ("bin-3x1x4-6div", 3, 1, 4, [0.0; 4], [st; 4], vec![], rows),
+        ("bin-2x2x3-L", 2, 2, 3, [0.0; 4], [st; 4], vec![[1, 1]], Inside::default()),
+        ("bin-2x2x4-L-2div", 2, 2, 4, [0.0; 4], [st; 4], vec![[1, 1]], l_inside),
+        ("bin-3x2x4-U-2div-tab-scoop", 3, 2, 4, [0.0; 4], [st; 4], vec![[1, 1]], u_inside),
+        ("bin-2x1x3-r9", 2, 1, 3, [0.0, 0.0, 9.0, 0.0], [st; 4], vec![], Inside::default()),
+        ("bin-1x1x6-r9c45-b26c45-2div-tab-scoop", 1, 1, 6, [0.0, 0.0, 9.0, 26.0], [st, st, c45, c45], vec![], floating),
     ];
-    for (name, w, d, h, ext, off, inside) in parts {
+    for (name, w, d, h, ext, edges, off, inside) in parts {
         let t = Instant::now();
-        let square = bin_filleted(w, d, h, ext, &[EdgeProfile::Straight; 4], &off, &inside, 0.0);
+        let square = bin_filleted(w, d, h, ext, &edges, &off, &inside, 0.0);
         let ms0 = t.elapsed().as_secs_f64() * 1e3;
         let t = Instant::now();
-        let m = bin_filleted(w, d, h, ext, &[EdgeProfile::Straight; 4], &off, &inside, Print::FILLET);
+        let m = bin_filleted(w, d, h, ext, &edges, &off, &inside, Print::FILLET);
         let ms = t.elapsed().as_secs_f64() * 1e3;
         let c = check(&m);
         std::fs::write(format!("{dir}/{name}.stl"), m.stl(name)).expect("write");

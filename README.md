@@ -58,6 +58,8 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
   thick round it. The radius (Off, 1, 1.5 or 2.5 mm; 1.5 by default) is the Kit panel's **Fillet**
   setting, saved with the plan, and shrinks to fit narrow compartments. Apart from that small
   outside rounding in a shaped bin's notch, a bin's outside, feet and stacking lip are unchanged.
+  Over a floating edge, fillets are trimmed to the underside like the rest of the insides; the
+  raised floor there meets the walls and dividers without a floor fillet.
 - Share links: **Copy Share Link** (⌥⌘C) puts a link on the clipboard that opens the whole plan in the web
   build, with no server: the plan file's compact JSON, deflated and base64url-encoded, in the
   URL's fragment (`#plan=1.…`, where `1` is the link format; the plan inside keeps its own format
