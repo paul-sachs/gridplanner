@@ -10,10 +10,13 @@ use crate::Plan;
 /// 3 lets bins extend into the partial cells of the padding (`Bin::ext`); 4 adds shaped bins, with
 /// some cells of their box turned off (`Bin::off`); 5 adds the print settings (`Plan::print`:
 /// material, infill, walls, export choice); 6 adds edge profiles to extensions (`Bin::edges`:
-/// chamfered, coved or stepped floating sides); 7 adds the corner fillet (`Print::fillet`). Older
-/// plans load with plain, unextended, rectangular bins with straight edges and the default print
-/// settings (format 6 and older plans with the default fillet).
-pub const PLAN_VERSION: u32 = 7;
+/// chamfered, coved or stepped floating sides); 7 adds the corner fillet (`Print::fillet`); 8
+/// replaces each bin's label and scoop switches with lists of tabs and scoops placed on its walls
+/// (`Inside::tabs`, `Inside::scoops`). Older plans load with plain, unextended, rectangular bins
+/// with straight edges and the default print settings (format 6 and older plans with the default
+/// fillet), and an old label (scoop) switch becomes a tab on the back wall (a scoop on the front
+/// wall).
+pub const PLAN_VERSION: u32 = 8;
 
 #[derive(Serialize, Deserialize)]
 struct PlanFile {
@@ -68,6 +71,7 @@ pub(crate) fn plan_from_value(v: serde_json::Value) -> Result<Plan, FileError> {
     let file: PlanFile = serde_json::from_value(v).map_err(FileError::Json)?;
     let mut plan = file.plan;
     plan.next_id = plan.next_id.max(plan.bins.iter().map(|b| b.id + 1).max().unwrap_or(1));
+    plan.migrate();
     plan.settle(None);
     Ok(plan)
 }

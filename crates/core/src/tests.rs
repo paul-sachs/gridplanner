@@ -417,12 +417,16 @@ fn shrinking_a_bin_drops_dividers_that_no_longer_fit() {
     p.edit_inside(id, |inside, span| {
         inside.add(span, Divider { axis: Axis::Y, at: 63.0, from: 0.0, to: 84.0 }).unwrap();
         inside.add(span, Divider { axis: Axis::X, at: 21.0, from: 0.0, to: 84.0 }).unwrap();
-        inside.label = true;
+        inside.add_anywhere(span, ItemKind::Tab).unwrap();
     });
     p.resize(id, 1, 2, 3);
     let b = p.bin(id).unwrap();
     assert_eq!(b.inside.dividers, [Divider { axis: Axis::X, at: 21.0, from: 0.0, to: 42.0 }]);
-    assert!(b.inside.label);
+    assert_eq!(
+        b.inside.tabs,
+        [WallItem { facing: Facing::Front, at: 84.0, from: 0.0, to: 42.0 }],
+        "the tab follows the back wall"
+    );
     p.resize(id, 1, 2, 1);
     assert!(!p.bin(id).unwrap().has_room_inside(), "a 1u bin keeps its insides but can't build them");
 }
@@ -434,10 +438,11 @@ fn plans_round_trip_insides_and_version_1_plans_still_load() {
     p.edit_inside(id, |inside, span| {
         inside.grid = DividerGrid::Quarter;
         inside.add(span, Divider { axis: Axis::X, at: 21.0, from: 0.0, to: 42.0 }).unwrap();
-        inside.scoop = true;
+        inside.add_anywhere(span, ItemKind::Scoop).unwrap();
     });
     let json = to_json(&p);
-    assert!(json.contains(&format!("\"version\": {PLAN_VERSION}")) && json.contains("\"scoop\": true"), "{json}");
+    assert!(json.contains(&format!("\"version\": {PLAN_VERSION}")) && json.contains("\"scoops\""), "{json}");
+    assert!(!json.contains("\"scoop\":") && !json.contains("\"label\":"), "no old switches written: {json}");
     assert_eq!(from_json(&json).unwrap(), p);
 
     let v1 = r#"{"format":"gridplanner","version":1,"plan":{"drawer":{"width":220,"depth":178,"height":70,
@@ -648,7 +653,8 @@ fn version_2_plans_load_with_their_insides_and_no_extensions() {
     let p = from_json(v2).expect("version 2 plans load");
     let b = &p.bins[0];
     assert_eq!(b.ext, [false; 4]);
-    assert!(b.inside.label && b.inside.dividers.len() == 1);
+    assert_eq!(b.inside.tabs, [WallItem { facing: Facing::Front, at: 42.0, from: 0.0, to: 42.0 }], "on the back wall");
+    assert!(b.inside.scoops.is_empty() && b.inside.dividers.len() == 1);
     assert_eq!(p.inside_span(b), [42.0, 42.0]);
     assert!(p.issues().is_empty());
 }
@@ -768,7 +774,7 @@ fn sessions_keep_extended_bins_and_migrate_version_2_plans() {
         "inside":{"dividers":[],"grid":"half","label":true,"scoop":false}}],"next_id":2}}}"#;
     let old = session_from_json(v2).expect("sessions holding version 2 plans load");
     assert_eq!(old.plan.bins[0].ext, [false; 4]);
-    assert!(old.plan.bins[0].inside.label);
+    assert_eq!(old.plan.bins[0].inside.tabs.len(), 1, "the old label switch is a tab in autosaves too");
 }
 
 /// The L: a 2 × 2 box without its back-right cell.
@@ -1095,8 +1101,7 @@ fn busy_plan() -> Plan {
     for i in 0..10 {
         let id = p.add(i, 0, 1, 2, 3 + (i as u32 % 3), i as u8);
         p.edit_inside(id, |inside, span| {
-            inside.label = true;
-            inside.scoop = i % 2 == 0;
+            *inside = std::mem::take(inside).with_classic(span, true, i % 2 == 0);
             inside.add(span, Divider { axis: Axis::X, at: 42.0, from: 0.0, to: span[0] }).unwrap();
         });
     }
@@ -1291,4 +1296,205 @@ fn rotating_a_bin_turns_its_edges_with_it() {
     // Clockwise: the back turns to the right, the right to the front.
     assert_eq!(b.edges[2], EdgeProfile::Chamfer { angle: 45.0 });
     assert_eq!(b.edges[1], EdgeProfile::Cove { radius: 6.0 });
+}
+
+fn item(facing: Facing, at: f64, from: f64, to: f64) -> WallItem {
+    WallItem { facing, at, from, to }
+}
+
+#[test]
+fn every_straight_wall_is_a_place_for_tabs_and_outer_walls_for_scoops() {
+    // A 2 × 2 (84 mm) with a wall front to back at 42 mm, and one across its left half at 42.
+    let fp = Footprint::rect([84.0, 84.0]);
+    let mut inside = Inside::default();
+    inside.add(&fp, Divider { axis: Axis::Y, at: 42.0, from: 0.0, to: 84.0 }).unwrap();
+    inside.add(&fp, Divider { axis: Axis::X, at: 42.0, from: 0.0, to: 42.0 }).unwrap();
+    let walls = inside.walls(&fp);
+    assert_eq!(walls.iter().filter(|w| w.outer).count(), 4);
+    assert_eq!(walls.len(), 4 + 2 * 2, "both faces of each divider");
+    let back = walls.iter().find(|w| w.outer && w.facing == Facing::Front).unwrap();
+    assert_eq!((back.at, back.from, back.to), (84.0, 0.0, 84.0));
+    let stops: Vec<(f64, StopKind)> = back.stops.iter().map(|s| (s.at, s.kind)).collect();
+    assert_eq!(stops, [(0.0, StopKind::Corner), (42.0, StopKind::Divider), (84.0, StopKind::Corner)]);
+    // The across wall ends on the outer wall and on the long divider.
+    let across = walls.iter().find(|w| !w.outer && w.facing == Facing::Back).unwrap();
+    assert_eq!(across.stops.iter().map(|s| s.kind).collect::<Vec<_>>(), [StopKind::Corner, StopKind::Divider]);
+
+    // A click near a wall takes that compartment's width.
+    assert_eq!(inside.item_at(&fp, ItemKind::Tab, [60.0, 80.0]), Some(item(Facing::Front, 84.0, 42.0, 84.0)));
+    assert_eq!(inside.item_at(&fp, ItemKind::Tab, [20.0, 80.0]), Some(item(Facing::Front, 84.0, 0.0, 42.0)));
+    // In front of the across divider's back face: a tab on the divider, facing back.
+    assert_eq!(inside.item_at(&fp, ItemKind::Tab, [20.0, 48.0]), Some(item(Facing::Back, 42.0, 0.0, 42.0)));
+    // On the long divider's right face: the whole face, as nothing meets it from the right.
+    assert_eq!(inside.item_at(&fp, ItemKind::Tab, [50.0, 60.0]), Some(item(Facing::Right, 42.0, 0.0, 84.0)));
+    // Scoops only find outer walls, and there is none within reach of the same point.
+    assert_eq!(inside.item_at(&fp, ItemKind::Scoop, [50.0, 60.0]), None);
+    assert_eq!(inside.item_at(&fp, ItemKind::Scoop, [60.0, 4.0]), Some(item(Facing::Back, 0.0, 42.0, 84.0)));
+    assert_eq!(inside.item_at(&fp, ItemKind::Scoop, [80.0, 30.0]), Some(item(Facing::Left, 84.0, 0.0, 84.0)));
+    assert_eq!(inside.item_at(&fp, ItemKind::Tab, [42.0, 1000.0]), None);
+}
+
+#[test]
+fn bins_take_many_tabs_and_scoops_and_reject_bad_spots() {
+    let fp = Footprint::rect([84.0, 84.0]);
+    let mut inside = Inside::default();
+    inside.add(&fp, Divider { axis: Axis::Y, at: 42.0, from: 0.0, to: 84.0 }).unwrap();
+    // One tab per compartment on the back wall, one on the left wall, a scoop on each half of
+    // the front wall and one on the right wall's front half.
+    let t = ItemKind::Tab;
+    let s = ItemKind::Scoop;
+    inside.add_item(&fp, t, item(Facing::Front, 84.0, 0.0, 42.0)).unwrap();
+    inside.add_item(&fp, t, item(Facing::Front, 84.0, 42.0, 84.0)).unwrap();
+    inside.add_item(&fp, t, item(Facing::Right, 0.0, 20.0, 60.0)).unwrap();
+    inside.add_item(&fp, s, item(Facing::Back, 0.0, 0.0, 42.0)).unwrap();
+    inside.add_item(&fp, s, item(Facing::Back, 0.0, 42.0, 84.0)).unwrap();
+    inside.add_item(&fp, s, item(Facing::Left, 84.0, 20.0, 50.0)).unwrap();
+    assert_eq!((inside.tabs.len(), inside.scoops.len()), (3, 3));
+    // A tab on the long divider's left face, facing the left compartment.
+    assert_eq!(inside.add_item(&fp, t, item(Facing::Left, 42.0, 22.0, 66.0)), Ok(3));
+    // Ends within 5 mm of a corner snap onto it.
+    let mut free = Inside::default();
+    let i = free.add_item(&fp, t, item(Facing::Front, 84.0, 3.0, 50.0)).unwrap();
+    assert_eq!(free.tabs[i], item(Facing::Front, 84.0, 0.0, 50.0), "snapped into the corner");
+
+    let check = |it: WallItem, k: ItemKind| inside.check_item(&fp, k, &it, None);
+    assert_eq!(check(item(Facing::Front, 84.0, 10.0, 30.0), t), Err(ItemError::Overlap));
+    assert_eq!(check(item(Facing::Front, 80.0, 10.0, 30.0), t), Err(ItemError::NotOnWall));
+    assert_eq!(check(item(Facing::Left, 42.0, 30.0, 70.0), s), Err(ItemError::OuterOnly));
+    assert_eq!(check(item(Facing::Left, 42.0, 30.0, 36.0), t), Err(ItemError::TooNarrow));
+    assert_eq!(free.check_item(&fp, t, &item(Facing::Back, 0.0, 2.0, 40.0), None), Err(ItemError::NearCorner));
+    assert_eq!(free.check_item(&fp, t, &item(Facing::Back, 0.0, 6.0, 40.0), None), Ok(()));
+    // A wall standing in front of a tab, and a compartment too shallow for one.
+    let mut shelf = Inside::default();
+    shelf.add(&fp, Divider { axis: Axis::X, at: 76.0, from: 0.0, to: 84.0 }).unwrap();
+    assert_eq!(shelf.check_item(&fp, t, &item(Facing::Front, 84.0, 0.0, 84.0), None), Err(ItemError::Divider));
+    assert_eq!(shelf.check_item(&fp, t, &item(Facing::Front, 76.0, 0.0, 84.0), None), Ok(()), "on the shelf's face");
+    let mut narrow = Inside::default();
+    narrow.add(&fp, Divider { axis: Axis::X, at: 10.5, from: 0.0, to: 84.0 }).unwrap();
+    assert_eq!(narrow.check_item(&fp, t, &item(Facing::Front, 10.5, 0.0, 84.0), None), Err(ItemError::NoRoom));
+    // A divider can't be drawn into a tab, and deleting one takes its tabs.
+    let before = inside.clone();
+    let blocked = inside.add(&fp, Divider { axis: Axis::X, at: 76.0, from: 0.0, to: 42.0 });
+    assert_eq!(blocked, Err(DividerError::Blocked));
+    assert_eq!(inside, before);
+    let mut on_div = Inside::default();
+    on_div.add(&fp, Divider { axis: Axis::Y, at: 42.0, from: 0.0, to: 84.0 }).unwrap();
+    on_div.add_item(&fp, t, item(Facing::Left, 42.0, 0.0, 84.0)).unwrap();
+    on_div.move_to(&fp, 0, 52.5).unwrap();
+    assert_eq!(on_div.tabs, [item(Facing::Left, 52.5, 0.0, 84.0)], "the tab moves with its divider");
+    on_div.remove(0);
+    assert!(on_div.tabs.is_empty());
+}
+
+#[test]
+fn shaped_bins_take_tabs_and_scoops_on_any_straight_outer_wall() {
+    // The L: its lower right arm's back wall stops where the left arm's right wall goes on up.
+    let mut p = plan();
+    let id = p.add_shaped(0, 0, 2, 2, &L, 3, 0);
+    let fp = p.footprint(p.bin(id).unwrap());
+    let inside = Inside::default();
+    let walls = inside.walls(&fp);
+    assert_eq!(walls.len(), 6, "an L has six straight walls");
+    let inner = walls.iter().find(|w| w.facing == Facing::Front && w.at == 42.0).unwrap();
+    assert_eq!((inner.from, inner.to), (42.0, 84.0));
+    assert_eq!(inner.stops.iter().map(|s| s.kind).collect::<Vec<_>>(), [StopKind::Open, StopKind::Corner]);
+    p.edit_inside(id, |i, fp| {
+        i.add_item(fp, ItemKind::Tab, i.item_at(fp, ItemKind::Tab, [60.0, 38.0]).unwrap()).unwrap();
+        i.add_item(fp, ItemKind::Tab, i.item_at(fp, ItemKind::Tab, [20.0, 80.0]).unwrap()).unwrap();
+        // The right arm's right wall would meet the inner tab in the corner.
+        let side = i.item_at(fp, ItemKind::Scoop, [80.0, 20.0]).unwrap();
+        assert_eq!(side, item(Facing::Left, 84.0, 0.0, 42.0));
+        assert_eq!(i.add_item(fp, ItemKind::Scoop, side), Err(ItemError::Overlap));
+        i.add_item(fp, ItemKind::Scoop, i.item_at(fp, ItemKind::Scoop, [60.0, 4.0]).unwrap()).unwrap();
+    });
+    let b = p.bin(id).unwrap();
+    assert_eq!(b.inside.tabs, [item(Facing::Front, 42.0, 42.0, 84.0), item(Facing::Front, 84.0, 0.0, 42.0)]);
+    assert_eq!(b.inside.scoops, [item(Facing::Back, 0.0, 0.0, 84.0)]);
+
+    // A plan saved before tabs could go anywhere puts its tab on the L's farthest-back wall and
+    // its scoop on the front.
+    let mut old: serde_json::Value = serde_json::from_str(&to_json(&p)).unwrap();
+    old["version"] = 5.into();
+    old["plan"]["bins"][0]["inside"] =
+        serde_json::json!({ "dividers": [], "grid": "half", "label": true, "scoop": true });
+    let q = from_json(&old.to_string()).unwrap();
+    let b = &q.bins[0];
+    assert_eq!(b.inside.tabs, [item(Facing::Front, 84.0, 0.0, 42.0)]);
+    assert_eq!(b.inside.scoops, [item(Facing::Back, 0.0, 0.0, 84.0)]);
+    assert_eq!(from_json(&to_json(&q)).unwrap(), q, "migrated plans save in the new format");
+}
+
+#[test]
+fn tabs_and_scoops_follow_resizes_and_rotation_and_slide_along_their_walls() {
+    let mut p = plan();
+    let id = p.add(0, 0, 2, 1, 3, 0);
+    p.edit_inside(id, |i, fp| {
+        i.add_anywhere(fp, ItemKind::Tab).unwrap();
+        i.add_anywhere(fp, ItemKind::Scoop).unwrap();
+        i.add_item(fp, ItemKind::Tab, item(Facing::Left, 84.0, 0.0, 42.0)).unwrap_err();
+    });
+    assert_eq!(p.bin(id).unwrap().inside.tabs, [item(Facing::Front, 42.0, 0.0, 84.0)]);
+    // Deeper: the tab stays on the back wall, now at 84.
+    p.resize(id, 2, 2, 3);
+    let b = p.bin(id).unwrap();
+    assert_eq!(b.inside.tabs, [item(Facing::Front, 84.0, 0.0, 84.0)]);
+    assert_eq!(b.inside.scoops, [item(Facing::Back, 0.0, 0.0, 84.0)]);
+    // Turned a quarter clockwise, the back wall becomes the right wall and the front the left.
+    p.resize(id, 3, 2, 3);
+    p.rotate(id);
+    let b = p.bin(id).unwrap();
+    assert_eq!((b.w, b.d), (2, 3));
+    assert_eq!(b.inside.tabs, [item(Facing::Left, 84.0, 0.0, 126.0)]);
+    assert_eq!(b.inside.scoops, [item(Facing::Right, 0.0, 0.0, 126.0)]);
+    // Narrower and slid: ends pull onto a corner within 5 mm of it.
+    p.edit_inside(id, |i, fp| {
+        let it = i.stretched(fp, ItemKind::Tab, 0, true, 60.0).unwrap();
+        assert_eq!(it, item(Facing::Left, 84.0, 0.0, 60.0));
+        i.set_item(fp, ItemKind::Tab, 0, it).unwrap();
+        assert_eq!(i.slid(fp, ItemKind::Tab, 0, 30.0).unwrap(), item(Facing::Left, 84.0, 30.0, 90.0));
+        assert_eq!(
+            i.slid(fp, ItemKind::Tab, 0, 63.0).unwrap(),
+            item(Facing::Left, 84.0, 66.0, 126.0),
+            "kept on the wall"
+        );
+        assert_eq!(
+            i.slid(fp, ItemKind::Tab, 0, 3.0).unwrap(),
+            item(Facing::Left, 84.0, 0.0, 60.0),
+            "pulled back into the corner"
+        );
+        assert_eq!(i.stretched(fp, ItemKind::Tab, 0, true, 2.0).unwrap().width(), ITEM_MIN);
+    });
+    // Shrinking it into one cell keeps them, trimmed.
+    p.resize(id, 1, 1, 3);
+    let b = p.bin(id).unwrap();
+    assert_eq!(b.inside.tabs, [item(Facing::Left, 42.0, 0.0, 42.0)]);
+}
+
+#[test]
+fn version_7_plans_with_floating_edges_and_fillets_move_their_tab_and_scoop_onto_walls() {
+    // A bin extended over the right and back padding, chamfered over the back, in a plan with
+    // a 2.5 mm fillet, saved with the label and scoop switches of format 7.
+    let mut p = pauls_plan();
+    let id = p.add(10, 7, 1, 1, 4, 0);
+    p.place(id, 11, 8);
+    p.set_edge(id, 3, EdgeProfile::Chamfer { angle: 45.0 });
+    p.print.fillet = 2.5;
+    let mut old: serde_json::Value = serde_json::from_str(&to_json(&p)).unwrap();
+    old["version"] = 7.into();
+    old["plan"]["bins"][0]["inside"] =
+        serde_json::json!({ "dividers": [], "grid": "half", "label": true, "scoop": true });
+    let q = from_json(&old.to_string()).expect("version 7 plans load");
+    let b = &q.bins[0];
+    assert_eq!(b.edges, p.bins[0].edges);
+    assert_eq!(q.print.fillet, 2.5);
+    // The tab spans the extended back wall, over the floating side; the scoop the front.
+    let span = q.footprint(b).span;
+    assert!(span[0] > 42.0 && span[1] > 42.0, "{span:?}");
+    assert_eq!(b.inside.tabs, [item(Facing::Front, span[1], 0.0, span[0])]);
+    assert_eq!(b.inside.scoops, [item(Facing::Back, 0.0, 0.0, span[0])]);
+    let json = to_json(&q);
+    assert!(json.contains(&format!("\"version\": {PLAN_VERSION}")) && !json.contains("\"label\""), "{json}");
+    assert_eq!(from_json(&json).unwrap(), q);
+    let link = from_link(&raw_link(1, &old.to_string())).expect("version 7 plans in links load");
+    assert_eq!(link.bins[0].inside, b.inside);
 }

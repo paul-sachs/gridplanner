@@ -1,10 +1,11 @@
-//! What's inside a bin: divider walls on a grid finer than a cell, a label tab and a finger scoop.
+//! What's inside a bin: divider walls on a grid finer than a cell, label tabs and finger scoops
+//! (see `wall`).
 //! Divider positions are in mm from the bin's front-left grid corner (its footprint's corner on
 //! the 42 mm grid), so they move with the bin.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Footprint, PITCH};
+use crate::{Footprint, PITCH, WallItem};
 
 /// Divider walls are this thick, like the bin's own walls.
 pub const DIVIDER_T: f64 = 1.2;
@@ -110,6 +111,8 @@ pub enum DividerError {
     TooShort,
     AtWall,
     TooClose,
+    /// It would stand in front of a tab or scoop, or leave one a sliver from a corner.
+    Blocked,
 }
 
 impl DividerError {
@@ -118,6 +121,7 @@ impl DividerError {
             DividerError::TooShort => "Drag further to draw a divider.",
             DividerError::AtWall => "A divider needs at least 5 mm from the bin's outer wall.",
             DividerError::TooClose => "That's within 4 mm of another divider; compartments need room.",
+            DividerError::Blocked => "That wall would run into a label tab or scoop; move or delete it first.",
         }
     }
 }
@@ -129,17 +133,26 @@ pub struct Inside {
     pub dividers: Vec<Divider>,
     /// The grid dividers snap to while drawing.
     pub grid: DividerGrid,
-    /// A Gridfinity-style label tab along the back wall.
-    pub label: bool,
-    /// A finger scoop along the front wall.
-    pub scoop: bool,
+    /// Label tabs, each along a stretch of outer wall or a divider (plan format 8).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<WallItem>,
+    /// Finger scoops, each along a stretch of outer wall (plan format 8).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scoops: Vec<WallItem>,
+    /// Format 2-5's switch for one tab along the back wall: set only while an older plan loads,
+    /// which turns it into a tab (see `Inside::migrate`).
+    #[serde(rename = "label", skip_serializing)]
+    pub old_label: bool,
+    /// Format 2-5's switch for one scoop along the front wall.
+    #[serde(rename = "scoop", skip_serializing)]
+    pub old_scoop: bool,
 }
 
 /// `fp` is the bin's footprint in mm: its box (whole cells and extensions) and, for a shaped
 /// bin, which cells are on. Dividers are clipped to the cells that are on.
 impl Inside {
     pub fn is_plain(&self) -> bool {
-        self.dividers.is_empty() && !self.label && !self.scoop
+        self.dividers.is_empty() && self.tabs.is_empty() && self.scoops.is_empty()
     }
 
     /// The nearest grid point to `p`, inside the bin.
@@ -225,8 +238,24 @@ impl Inside {
         for p in &parts {
             self.check(fp.span, p, None)?;
         }
+        let before = self.clone();
         self.dividers.extend(parts);
         self.merge();
+        self.keep_items(fp, before)
+    }
+
+    /// After a divider change: keeps tabs and scoops on their walls, or undoes the change (to
+    /// `before`) if it spoils one that was fine.
+    fn keep_items(&mut self, fp: &Footprint, before: Inside) -> Result<(), DividerError> {
+        let was = before.items_ok(fp);
+        let n = (self.tabs.len(), self.scoops.len());
+        self.fit_items(fp);
+        let now = self.items_ok(fp);
+        let spoiled = (self.tabs.len(), self.scoops.len()) != n || was.iter().zip(&now).any(|(a, b)| *a && !*b);
+        if spoiled {
+            *self = before;
+            return Err(DividerError::Blocked);
+        }
         Ok(())
     }
 
@@ -242,14 +271,33 @@ impl Inside {
         for p in &parts {
             self.check(fp.span, p, Some(i))?;
         }
+        let before = self.clone();
+        let old = self.dividers[i];
+        // Tabs on the divider move with it.
+        for t in &mut self.tabs {
+            if t.facing.axis() == old.axis
+                && (t.at - old.at).abs() < 1e-6
+                && t.from >= old.from - 1e-6
+                && t.to <= old.to + 1e-6
+            {
+                t.at = at;
+            }
+        }
         self.dividers.splice(i..=i, parts);
         self.merge();
-        Ok(())
+        self.keep_items(fp, before)
     }
 
+    /// Removes divider `i` and the tabs on it.
     pub fn remove(&mut self, i: usize) {
         if i < self.dividers.len() {
-            self.dividers.remove(i);
+            let d = self.dividers.remove(i);
+            self.tabs.retain(|t| {
+                !(t.facing.axis() == d.axis
+                    && (t.at - d.at).abs() < 1e-6
+                    && t.from >= d.from - 1e-6
+                    && t.to <= d.to + 1e-6)
+            });
         }
     }
 
@@ -280,11 +328,11 @@ impl Inside {
         }
     }
 
-    /// After the bin is resized: drops dividers whose line no longer fits, and trims the rest.
-    /// Moves every divider by `by` mm ([x, y]), as when the footprint's corner moves out from
+    /// Moves every divider, tab and scoop by `by` mm ([x, y]), as when the footprint's corner moves out from
     /// under them. Ends that met the outer walls of a bin `span` mm across stay on the walls:
     /// a 0 end stays 0, and a far end is left past the wall for `fit` to bring back onto it.
     pub fn shift(&mut self, by: [f64; 2], span: [f64; 2]) {
+        self.shift_items(by, span);
         for d in &mut self.dividers {
             let (along, across) = if d.axis == Axis::X { (0, 1) } else { (1, 0) };
             if d.from > 1e-9 {
@@ -295,6 +343,8 @@ impl Inside {
         }
     }
 
+    /// After the bin is resized: drops dividers whose line no longer fits and trims the rest, then
+    /// fits the tabs and scoops (see `fit_items`).
     pub fn fit(&mut self, fp: &Footprint) {
         let span = fp.span;
         self.dividers.retain_mut(|d| {
@@ -311,5 +361,6 @@ impl Inside {
             }
         }
         self.merge();
+        self.fit_items(fp);
     }
 }

@@ -8,8 +8,8 @@ use std::io::{Read, Write};
 #[cfg(not(target_arch = "wasm32"))]
 use gridplanner_core::from_json;
 use gridplanner_core::{
-    Bin, DividerGrid, EDGE_KINDS, EdgeProfile, ExportFormat, Issue, Material, PITCH, Pad, Plan, PlateLayout, Print,
-    Printer, UNIT, Units, to_json,
+    Bin, DividerGrid, EDGE_KINDS, EdgeProfile, ExportFormat, Issue, ItemKind, Material, PITCH, Pad, Plan, PlateLayout,
+    Print, Printer, UNIT, Units, to_json,
 };
 use gridplanner_geom::{PartKind, Plate, PrintSummary, filament_weight, fmt_minutes, footprint};
 use rune::tok::type_;
@@ -20,7 +20,7 @@ use rune::{
 
 use crate::commands::{Cmd, palette_items, run_item};
 use crate::theme::UiTheme;
-use crate::{COLORS, Field, Overlay, PRESETS, State, fmt_len};
+use crate::{COLORS, Field, Overlay, PRESETS, State, Tool, fmt_len};
 
 /// The titlebar's height; floating panels start below it.
 pub const BAR_H: f32 = 52.0;
@@ -562,11 +562,11 @@ fn inside_summary(b: &Bin) -> String {
     if !i.dividers.is_empty() {
         parts.push(plural(i.dividers.len() as i32, "divider"));
     }
-    if i.label {
-        parts.push("label tab".to_string());
-    }
-    if i.scoop {
-        parts.push("scoop".to_string());
+    for kind in ItemKind::ALL {
+        let n = i.items(kind).len();
+        if n > 0 {
+            parts.push(plural(n as i32, kind.name()));
+        }
     }
     let mut out = if parts.is_empty() { "Empty inside".to_string() } else { format!("Inside: {}", parts.join(", ")) };
     if !b.has_room_inside() && !i.is_plain() {
@@ -667,10 +667,30 @@ fn inspector(s: &State, u: UiTheme, b: &Bin) -> El {
             .child(caps(u, "Inside").mb(4.0))
             .child(rowv("walls", "Walls", i.dividers.len().to_string()))
             .child(rowv("cells", "Cells", b.cell_list().len().to_string()))
-            .child(rowv("tab", "Label tab", if i.label { "yes" } else { "no" }.into()))
-            .child(rowv("scoop-row", "Scoop", if i.scoop { "yes" } else { "no" }.into()));
+            .child(rowv("tab", "Label tabs", i.tabs.len().to_string()))
+            .child(rowv("scoop-row", "Scoops", i.scoops.len().to_string()));
+        if let Some((kind, k)) = s.item
+            && let Some(it) = i.items(kind).get(k)
+        {
+            let fp = plan.footprint(b);
+            let wall = match i.run_of(&fp, it) {
+                Some(r) if r.outer => it.facing.wall_name().to_string(),
+                _ => "a divider".to_string(),
+            };
+            let name = if kind == ItemKind::Tab { "Label tab" } else { "Scoop" };
+            c = c.child(sep(u).my(8.0)).child(caps(u, name).mb(4.0)).child(rowv("item-wall", "On", wall)).child(rowv(
+                "item-width",
+                "Width",
+                format!("{} {}", fmt_len(it.width(), plan.drawer.units), plan.drawer.units.suffix()),
+            ));
+            c = c.child(
+                button(u, "item-delete", &format!("Delete {}  ⌫", kind.name()), true)
+                    .mt(6.0)
+                    .on_press(|s: &mut State| s.delete_item()),
+            );
+        }
         if !b.has_room_inside() {
-            c = c.child(note(u, "Dividers, a label tab and a scoop need a bin 2u or taller.").mt(6.0));
+            c = c.child(note(u, "Dividers, label tabs and scoops need a bin 2u or taller.").mt(6.0));
         }
         return c.child(bin_status(u, plan, b).mt(8.0));
     }
@@ -693,7 +713,7 @@ fn inspector(s: &State, u: UiTheme, b: &Bin) -> El {
             .press(u.press)
             .focusable(true)
             .label("Edit inside")
-            .help("Zoom in on the bin to draw dividers and set its tab and scoop (or double-click it)")
+            .help("Zoom in on the bin to draw dividers and place label tabs and scoops (or double-click it)")
             .on_press(move |s: &mut State| s.edit_bin(id))
             .child(text("Edit inside").font(type_::LABEL).color(u.text).a11y_hidden())
             .child(kbd(u, "↵")),
@@ -809,19 +829,15 @@ fn tool_strip(s: &State, u: UiTheme, b: &Bin, window_w: f32) -> El {
         .border(1.0, u.panel_line)
         .shadow(12.0, 32.0, u.shadow)
         .backdrop_blur(u.blur)
-        .child(toggle(u, "mode-walls", "⊢  Wall", !s.paint).help("Drag across the bin to draw a wall").on_press(
-            |s: &mut State| {
-                s.paint = false;
-                s.bump();
-            },
-        ))
         .child(
-            toggle(u, "mode-cells", "▦  Paint cells", s.paint)
+            toggle(u, "mode-walls", "⊢  Wall", s.tool == Tool::Walls)
+                .help("Drag across the bin to draw a wall")
+                .on_press(|s: &mut State| s.set_tool(Tool::Walls)),
+        )
+        .child(
+            toggle(u, "mode-cells", "▦  Paint cells", s.tool == Tool::Paint)
                 .help("Turn cells off or on to make an L, U or any shape")
-                .on_press(|s: &mut State| {
-                    s.paint = true;
-                    s.bump();
-                }),
+                .on_press(|s: &mut State| s.set_tool(Tool::Paint)),
         )
         .child(el().w(1.0).h(22.0).fill(u.line));
     if b.has_room_inside() {
@@ -838,14 +854,14 @@ fn tool_strip(s: &State, u: UiTheme, b: &Bin, window_w: f32) -> El {
             .child(segmented(u, "divider-grid", segs))
             .child(el().w(1.0).h(22.0).fill(u.line))
             .child(
-                toggle(u, "label-tab", "▭  Label tab", i.label)
-                    .help("A Gridfinity-style tab along the back wall")
-                    .on_press(|s: &mut State| s.edit_inside(|i, _| i.label = !i.label)),
+                toggle(u, "label-tab", "▭  Label", s.tool == Tool::Tab)
+                    .help("Click any wall to add a Gridfinity-style label tab; drag one to slide or resize it")
+                    .on_press(|s: &mut State| s.set_tool(Tool::Tab)),
             )
             .child(
-                toggle(u, "scoop", "◟  Scoop", i.scoop)
-                    .help("A finger scoop along the front wall")
-                    .on_press(|s: &mut State| s.edit_inside(|i, _| i.scoop = !i.scoop)),
+                toggle(u, "scoop", "◟  Scoop", s.tool == Tool::Scoop)
+                    .help("Click an outer wall to add a finger scoop; drag one to slide or resize it")
+                    .on_press(|s: &mut State| s.set_tool(Tool::Scoop)),
             )
             .child(el().w(1.0).h(22.0).fill(u.line))
             .child({
@@ -866,8 +882,10 @@ fn tool_strip(s: &State, u: UiTheme, b: &Bin, window_w: f32) -> El {
 
 /// The hint line: what the mouse does right now.
 fn hint(s: &State) -> &'static str {
-    if s.editing.is_some() && s.paint {
+    if s.editing.is_some() && s.tool == Tool::Paint {
         "Click or drag over cells to turn them off or on · drag beside the bin to orbit · esc returns"
+    } else if s.editing.is_some() && s.tool.item().is_some() {
+        "Click a highlighted wall to add · drag one to slide it, its end to resize · ⌫ deletes · esc returns"
     } else if s.editing.is_some() {
         "Drag across the bin to draw a wall · drag a wall to move it · click a wall to delete it · esc returns"
     } else {
@@ -1401,6 +1419,16 @@ fn bin_menu(s: &State, u: UiTheme, id: u32) -> El {
     c = c.child(menu_row(u, "ctx-duplicate".into(), "Duplicate", "⌘D", true, false).on_press(run(Cmd::Duplicate)));
     if !editing {
         c = c.child(menu_row(u, "ctx-rotate".into(), "Rotate a quarter", "R", true, false).on_press(run(Cmd::Rotate)));
+    }
+    c = c
+        .child(sep(u).my(4.0))
+        .child(menu_row(u, "ctx-add-tab".into(), "Add label tab", "", true, false).on_press(run(Cmd::AddTab)))
+        .child(menu_row(u, "ctx-add-scoop".into(), "Add scoop", "", true, false).on_press(run(Cmd::AddScoop)));
+    if editing && let Some((kind, _)) = s.item {
+        c = c.child(
+            menu_row(u, "ctx-delete-item".into(), &format!("Delete {}", kind.name()), "⌫", true, true)
+                .on_press(|s: &mut State| s.delete_item()),
+        );
     }
     c.child(sep(u).my(4.0))
         .child(height)

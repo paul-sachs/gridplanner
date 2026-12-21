@@ -34,8 +34,8 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
   "Paint cells" turns cells of the bin's box off or back on (click, or drag over several). A bin
   stays in one piece with no holes; turning off a whole edge row or column shrinks its box. Walls,
   cavity and stacking lip follow the outline (outside corners rounded, inside corners filleted), every
-  cell gets a standard foot, dividers are cut to the cells, and the label tab and scoop go on the
-  longest straight back and front walls. An extended side grows the cells along it that are on.
+  cell gets a standard foot, dividers are cut to the cells, and label tabs and scoops go on any
+  straight stretch of its outline. An extended side grows the cells along it that are on.
   Stacking, the support check and the drop-in spot all go cell by cell. R turns the selected bin a
   quarter clockwise (its shape, extensions and dividers). Shaped bins export as their own STLs,
   named by shape (`bin-2x2x3-L.stl`, `bin-3x2x3-Z.stl`, or `-shaped`), with a cell map in the parts
@@ -43,9 +43,9 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
 - Checks: a stacked bin is supported only when every cell under it has the same top height; stacks
   taller than the drawer minus headroom turn red, with a message saying how to fix it.
 - The bin editor: double-click a bin (or "Edit inside", or ↵) and the view flies in to frame it while the
-  rest of the drawer fades out; the inspector shows the bin's size and insides, and a tool strip holds Wall / Paint cells, the snap, Label tab, Scoop and Clear. Inside a bin: a
-  label tab along the back wall, a finger scoop along the front wall, and divider walls on a grid
-  finer than a cell (½ cell, ¼ cell or 1 mm). Drag across the bin to draw a wall (it runs to the
+  rest of the drawer fades out; the inspector shows the bin's size and insides, and a tool strip holds Wall / Paint cells, the snap, Label, Scoop and Clear. Inside a bin:
+  any number of label tabs (on any straight outer wall or either face of a divider), finger scoops
+  (on any straight outer wall), and divider walls on a grid finer than a cell (½ cell, ¼ cell or 1 mm). Drag across the bin to draw a wall (it runs to the
   outer wall when it ends within 5 mm of one), drag a wall to move it, click it or drag it off the
   bin to delete it; drag beside the bin to orbit, and switch between Top and 3D in the
   title bar. Done or Esc flies back to the drawer. Walls keep 5 mm from the outer walls and 4 mm
@@ -113,9 +113,15 @@ If the drawer already has a baseplate, choose "I already have one": bins are sti
 same grid and padding, and the kit is bins only.
 
 Bins are gridfinity-rebuilt-style boxes: 41.5 mm per cell, 7 mm units, standard feet and a
-4.4 mm stacking lip. Dividers are 1.2 mm walls; the label tab reaches 14 mm out from the back wall
-with a 45° underside (prints without supports); the scoop is a fillet of up to 12 mm radius. The
-kit names bins by their insides, e.g. `bin-2x2x6-3div-tab-scoop.stl`.
+4.4 mm stacking lip. Dividers are 1.2 mm walls; a label tab reaches 14 mm out from its wall with
+a 45° underside (prints without supports); a scoop is a fillet of up to 12 mm radius. With the
+Label or Scoop tool the walls it can use light up: click one to add a tab or scoop across that
+compartment's wall, drag one to slide it along the wall or its end to resize it, ⌫ or the
+right-click menu deletes it. Ends run into a corner or stay at least 5 mm from it, and tabs and
+scoops can't overlap each other or stand in front of a divider. "Add Label Tab" / "Add Scoop" in
+⌘K, the Bin menu and the right-click menu add one where it fits first. Plans from before format 6
+keep their tab on the back wall and scoop on the front wall. The kit names bins by their insides,
+e.g. `bin-2x2x6-3div-tab-scoop.stl` or `bin-2x1x3-2tab.stl`.
 
 Bins can also grow into the frame's partial cells (KrissGrab's spacerless extensions): push a bin
 one cell past a padded edge, ⌥-drag its side out to the plate's edge, or step its width/depth past

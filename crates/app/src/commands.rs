@@ -20,6 +20,8 @@ pub enum Cmd {
     Rotate,
     Delete,
     EditInside,
+    AddTab,
+    AddScoop,
     View3d,
     ViewTop,
     ViewSide,
@@ -30,7 +32,7 @@ pub enum Cmd {
 }
 
 impl Cmd {
-    pub const ALL: [Cmd; 19] = [
+    pub const ALL: [Cmd; 21] = [
         Cmd::Open,
         Cmd::Save,
         Cmd::CopyLink,
@@ -43,6 +45,8 @@ impl Cmd {
         Cmd::Rotate,
         Cmd::Delete,
         Cmd::EditInside,
+        Cmd::AddTab,
+        Cmd::AddScoop,
         Cmd::View3d,
         Cmd::ViewTop,
         Cmd::ViewSide,
@@ -66,6 +70,8 @@ impl Cmd {
             Cmd::Rotate => "Rotate Bin",
             Cmd::Delete => "Delete Bin",
             Cmd::EditInside => "Edit Inside",
+            Cmd::AddTab => "Add Label Tab",
+            Cmd::AddScoop => "Add Scoop",
             Cmd::View3d => "View: 3D",
             Cmd::ViewTop => "View: Top",
             Cmd::ViewSide => "View: Side",
@@ -91,6 +97,7 @@ impl Cmd {
             Cmd::Rotate => "R",
             Cmd::Delete => "⌫",
             Cmd::EditInside => "↵",
+            Cmd::AddTab | Cmd::AddScoop => "",
             Cmd::View3d => "⌘1",
             Cmd::ViewTop => "⌘2",
             Cmd::ViewSide => "⌘3",
@@ -125,7 +132,7 @@ impl Cmd {
         match self {
             Cmd::Open | Cmd::Save | Cmd::CopyLink | Cmd::OpenLink | Cmd::Setup | Cmd::Export => "File",
             Cmd::Undo | Cmd::Redo => "Edit",
-            Cmd::Duplicate | Cmd::Rotate | Cmd::Delete | Cmd::EditInside => "Bin",
+            Cmd::Duplicate | Cmd::Rotate | Cmd::Delete | Cmd::EditInside | Cmd::AddTab | Cmd::AddScoop => "Bin",
             Cmd::View3d | Cmd::ViewTop | Cmd::ViewSide | Cmd::Frame | Cmd::Reset | Cmd::Palette => "View",
             Cmd::Shortcuts => "Help",
         }
@@ -136,7 +143,7 @@ impl Cmd {
         match self {
             Cmd::Undo => s.ed.can_undo(),
             Cmd::Redo => s.ed.can_redo(),
-            Cmd::Duplicate | Cmd::Delete => bin,
+            Cmd::Duplicate | Cmd::Delete | Cmd::AddTab | Cmd::AddScoop => bin,
             Cmd::Rotate | Cmd::EditInside => bin && s.editing.is_none(),
             Cmd::ViewSide => s.editing.is_none(),
             _ => true,
@@ -159,12 +166,15 @@ impl Cmd {
             Cmd::Redo => s.redo(),
             Cmd::Duplicate => s.duplicate_selected(),
             Cmd::Rotate => s.rotate_selected(),
+            Cmd::Delete if s.editing.is_some() && s.item.is_some() => s.delete_item(),
             Cmd::Delete => s.delete_selected(),
             Cmd::EditInside => {
                 if let Some(id) = s.selected {
                     s.edit_bin(id)
                 }
             }
+            Cmd::AddTab => s.add_item(gridplanner_core::ItemKind::Tab),
+            Cmd::AddScoop => s.add_item(gridplanner_core::ItemKind::Scoop),
             Cmd::View3d if s.editing.is_some() => s.bin_view(false),
             Cmd::ViewTop if s.editing.is_some() => s.bin_view(true),
             Cmd::View3d => s.camera(Preset::Iso),
@@ -297,6 +307,8 @@ pub fn palette_items(s: &State, query: &str) -> Vec<Item> {
             (format!("Edit inside Bin {n}"), "↵", Act::Cmd(Cmd::EditInside)),
             (format!("Duplicate Bin {n}"), "⌘D", Act::Cmd(Cmd::Duplicate)),
             (format!("Rotate Bin {n}"), "R", Act::Cmd(Cmd::Rotate)),
+            (format!("Add a label tab to Bin {n}"), "", Act::Cmd(Cmd::AddTab)),
+            (format!("Add a scoop to Bin {n}"), "", Act::Cmd(Cmd::AddScoop)),
             (format!("Make Bin {n} taller ({}u)", b.h + 1), "", Act::Taller),
             (format!("Make Bin {n} shorter ({}u)", b.h.saturating_sub(1).max(1)), "", Act::Shorter),
             (format!("Delete Bin {n}"), "⌫", Act::Cmd(Cmd::Delete)),
@@ -342,5 +354,30 @@ mod tests {
         assert!(titles("U 2x2").is_empty(), "a U needs three columns");
         assert!(titles("export").is_empty());
         assert!(palette_items(&s, "expo").iter().any(|i| i.act == Act::Cmd(Cmd::Export)));
+    }
+
+    #[test]
+    fn tabs_and_scoops_are_added_from_the_palette_and_the_editor_picks_the_tool() {
+        let mut s = State::new(gridplanner_core::Plan::default());
+        s.add_bin(2, 1, 3, &[]);
+        let id = s.selected.unwrap();
+        let titles: Vec<String> = palette_items(&s, "add").into_iter().map(|i| i.title).collect();
+        assert!(titles.contains(&format!("Add a label tab to Bin {id}")), "{titles:?}");
+        s.add_item(gridplanner_core::ItemKind::Tab);
+        s.add_item(gridplanner_core::ItemKind::Tab);
+        s.add_item(gridplanner_core::ItemKind::Scoop);
+        let b = s.plan().bin(id).unwrap();
+        let walls: Vec<&str> = b.inside.tabs.iter().map(|t| t.facing.wall_name()).collect();
+        assert_eq!(walls, ["back wall", "front wall"], "the second tab takes the next free wall");
+        assert!(b.inside.scoops.is_empty());
+        assert!(s.status.as_deref().unwrap_or("").starts_with("No room for a scoop"), "{:?}", s.status);
+        s.ed.undo();
+        assert_eq!(s.plan().bin(id).unwrap().inside.tabs.len(), 1, "each add is one undo step");
+        s.edit_bin(id);
+        s.add_item(gridplanner_core::ItemKind::Scoop);
+        assert_eq!(s.tool, crate::Tool::Scoop);
+        s.item = Some((gridplanner_core::ItemKind::Tab, 0));
+        s.delete_item();
+        assert!(s.plan().bin(id).unwrap().inside.tabs.is_empty());
     }
 }

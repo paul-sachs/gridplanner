@@ -11,8 +11,8 @@ mod view3d;
 mod web;
 
 use gridplanner_core::{
-    Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, Footprint, LIP, LONG_LINK, PITCH, Pad, Plan, Print,
-    Printer, UNIT, Units, from_link, session_from_json, session_to_json, share_link,
+    Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, Footprint, ItemKind, LIP, LONG_LINK, PITCH, Pad, Plan,
+    Print, Printer, UNIT, Units, WallItem, from_link, session_from_json, session_to_json, share_link,
 };
 use gridplanner_render3d::{Camera, MAX_PITCH, Preset, Vec3, ray_plane_y};
 use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, TextEdit, Tx, el};
@@ -104,6 +104,39 @@ pub enum Handle {
     Top,
 }
 
+/// What a drag on the bin does in the bin editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    /// Draws, moves and deletes divider walls.
+    Walls,
+    /// Turns cells on and off.
+    Paint,
+    /// Places label tabs on walls; drags tabs and scoops along them.
+    Tab,
+    /// Places scoops on outer walls; drags tabs and scoops along them.
+    Scoop,
+}
+
+impl Tool {
+    /// The tab or scoop it places, if it places one.
+    pub fn item(self) -> Option<ItemKind> {
+        match self {
+            Tool::Tab => Some(ItemKind::Tab),
+            Tool::Scoop => Some(ItemKind::Scoop),
+            _ => None,
+        }
+    }
+}
+
+/// Which part of a tab or scoop a drag holds: its middle slides it along its wall, an end
+/// resizes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grab {
+    Slide,
+    From,
+    To,
+}
+
 /// What a pointer drag in the viewport (or from the palette) is doing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gesture {
@@ -163,6 +196,23 @@ pub enum Gesture {
         at: f64,
         moved: bool,
         off: bool,
+    },
+    /// A press with the Label or Scoop tool on a wall: releasing it adds `item` there.
+    ItemPlace {
+        id: u32,
+        kind: ItemKind,
+        item: WallItem,
+    },
+    /// Dragging tab or scoop `index` (its middle slides it, an end resizes it) from where the
+    /// press was `u0` mm along its wall; `item` is where it would go now.
+    ItemDrag {
+        id: u32,
+        kind: ItemKind,
+        index: usize,
+        grab: Grab,
+        u0: f64,
+        item: WallItem,
+        moved: bool,
     },
 }
 
@@ -282,8 +332,13 @@ pub struct State {
     pub held: Option<u32>,
     /// The bin whose dividers are being drawn, seen from above; and the camera to go back to.
     pub editing: Option<u32>,
-    /// In the bin editor, drags paint the bin's cells on and off instead of drawing walls.
-    pub paint: bool,
+    /// What drags on the bin do in the bin editor.
+    pub tool: Tool,
+    /// The tab or scoop picked in the bin editor, for ⌫ and the context menu.
+    pub item: Option<(ItemKind, usize)>,
+    /// Where the pointer is over the bin being edited (mm on its divider-top plane), while the
+    /// Label or Scoop tool shows which wall a click would use.
+    pub pointer: Option<[f64; 2]>,
     pub cam_before: Option<Camera>,
     /// Bumped when the camera should fly to `cam` on a spring (entering or leaving the bin
     /// editor, a preset) instead of following it closely.
@@ -331,7 +386,9 @@ impl State {
             selected: None,
             held: None,
             editing: None,
-            paint: false,
+            tool: Tool::Walls,
+            item: None,
+            pointer: None,
             cam_before: None,
             fly: 0,
             hover: None,
@@ -661,7 +718,8 @@ impl State {
         }
         self.selected = Some(id);
         self.editing = Some(id);
-        self.paint = false;
+        self.tool = Tool::Walls;
+        self.item = None;
         self.bin_view(true);
     }
 
@@ -734,6 +792,8 @@ impl State {
     /// Leaves the bin editor, flying back to the drawer camera from before it.
     pub fn stop_editing(&mut self) {
         self.editing = None;
+        self.item = None;
+        self.pointer = None;
         match self.cam_before.take() {
             Some(c) => self.fly_to(c),
             None => self.bump(),
@@ -745,6 +805,46 @@ impl State {
         let top = self.top_down();
         self.resize_selected(dw, dd, dh);
         self.bin_view(top);
+    }
+
+    /// Picks what drags on the bin do in the bin editor.
+    pub fn set_tool(&mut self, t: Tool) {
+        self.tool = t;
+        self.item = None;
+        self.status = None;
+        self.bump();
+    }
+
+    /// Adds a label tab or scoop to the selected bin. Outside the bin editor it goes where it
+    /// fits first (the back wall for a tab, the front for a scoop, else a free compartment); in
+    /// the editor the Label or Scoop tool is picked so a click places it.
+    pub fn add_item(&mut self, kind: ItemKind) {
+        let Some(id) = self.selected else { return };
+        if self.editing == Some(id) {
+            self.set_tool(if kind == ItemKind::Tab { Tool::Tab } else { Tool::Scoop });
+            return;
+        }
+        let mut result = Ok(0);
+        self.ed.edit(|p| {
+            p.edit_inside(id, |i, fp| result = i.add_anywhere(fp, kind));
+        });
+        let short = self.plan().bin(id).is_some_and(|b| !b.has_room_inside());
+        self.status = Some(match result {
+            Ok(_) if short => format!("Added a {}; it's built once the bin is 2u or taller", kind.name()),
+            Ok(_) => format!("Added a {} to Bin {id}; Edit inside to move it", kind.name()),
+            Err(e) => format!("No room for a {}: {}", kind.name(), e.message()),
+        });
+        self.bump();
+    }
+
+    /// Deletes the tab or scoop picked in the bin editor.
+    pub fn delete_item(&mut self) {
+        let (Some(id), Some((kind, i))) = (self.editing, self.item.take()) else { return };
+        self.ed.edit(|p| {
+            p.edit_inside(id, |inside, _| inside.remove_item(kind, i));
+        });
+        self.status = Some(format!("Deleted the {}", kind.name()));
+        self.bump();
     }
 
     /// Edits the selected bin's insides as one undoable step.
@@ -789,6 +889,23 @@ pub fn shown_dividers(s: &State, b: &Bin) -> (gridplanner_core::Inside, Option<D
             let d = inside.dividers.remove(index);
             (!off).then_some(Divider { at, ..d })
         }
+        _ => None,
+    };
+    (inside, live)
+}
+
+/// A bin's tabs and scoops as they show right now: with one being dragged taken out, and that
+/// one where the drag has it (or one about to be placed), to draw live.
+pub fn shown_items(s: &State, b: &Bin) -> (gridplanner_core::Inside, Option<(ItemKind, WallItem)>) {
+    let mut inside = b.inside.clone();
+    let live = match s.gesture {
+        Gesture::ItemDrag { id, kind, index, item, moved: true, .. }
+            if id == b.id && index < inside.items(kind).len() =>
+        {
+            inside.remove_item(kind, index);
+            Some((kind, item))
+        }
+        Gesture::ItemPlace { id, kind, item } if id == b.id => Some((kind, item)),
         _ => None,
     };
     (inside, live)
@@ -939,21 +1056,25 @@ pub fn sample_plan() -> Plan {
     let quad = p.add(0, 3, 2, 2, 3, 5);
     p.add(2, 3, 1, 1, 6, 6);
     let line = |axis, at, from, to| Divider { axis, at, from, to };
-    // A 2 × 2 with a label tab and six compartments; a tall 1 × 2 with a scoop, a tab and a shelf
-    // split; the 2 × 2 × 6 with a scoop.
+    // A 2 × 2 with six compartments and a label tab in each back one and on the shelf wall in
+    // front of the first two; a tall 1 × 2 with a scoop, a tab and a shelf split; the 2 × 2 × 6
+    // with a scoop.
     p.edit_inside(quad, |i, s| {
-        i.label = true;
         let _ = i.add(s, line(Axis::Y, 42.0, 0.0, 84.0));
         let _ = i.add(s, line(Axis::X, 42.0, 0.0, 84.0));
         let _ = i.add(s, line(Axis::Y, 21.0, 0.0, 42.0));
         let _ = i.add(s, line(Axis::Y, 63.0, 0.0, 42.0));
+        for at in [[20.0, 80.0], [60.0, 80.0], [10.0, 38.0], [30.0, 38.0]] {
+            if let Some(it) = i.item_at(s, ItemKind::Tab, at) {
+                let _ = i.add_item(s, ItemKind::Tab, it);
+            }
+        }
     });
     p.edit_inside(4, |i, s| {
-        i.label = true;
-        i.scoop = true;
+        *i = std::mem::take(i).with_classic(s, true, true);
         let _ = i.add(s, line(Axis::X, 42.0, 0.0, 42.0));
     });
-    p.edit_inside(5, |i, _| i.scoop = true);
+    p.edit_inside(5, |i, s| *i = std::mem::take(i).with_classic(s, false, true));
     // Grown into the partial cells: 9 mm on the right, and the back-right corner.
     let r = p.add(9, 0, 2, 1, 3, 1);
     p.place(r, 10, 0);
@@ -961,7 +1082,7 @@ pub fn sample_plan() -> Plan {
     p.place(c, 11, 8);
     // Its dividers span the extension: one along the whole cell's edge, one across the back.
     p.edit_inside(c, |i, s| {
-        i.label = true;
+        *i = std::mem::take(i).with_classic(s, true, false);
         let _ = i.add(s, line(Axis::Y, 42.0, 0.0, s[1]));
         let _ = i.add(s, line(Axis::X, 42.0, 0.0, s[0]));
     });
@@ -1069,6 +1190,27 @@ fn scene_editor_edges_supports(s: &mut State) {
     s.bin_side_view(3);
 }
 
+/// The 2 × 2 with tabs in its compartments, the Label tool on and the pointer by the front wall
+/// of its front-right compartment: the walls it can use lit, and the tab a click adds outlined.
+fn scene_editor_tabs(s: &mut State) {
+    s.edit_bin(6);
+    s.set_tool(Tool::Tab);
+    s.pointer = Some([60.0, 6.0]);
+}
+
+fn scene_editor_tabs_3d(s: &mut State) {
+    scene_editor_tabs(s);
+    s.item = Some((ItemKind::Tab, 2));
+    s.bin_view(false);
+}
+
+/// The Scoop tool: only outer walls light up.
+fn scene_editor_scoops(s: &mut State) {
+    s.edit_bin(6);
+    s.set_tool(Tool::Scoop);
+    s.pointer = Some([20.0, 6.0]);
+}
+
 fn scene_editor_3d(s: &mut State) {
     s.edit_bin(6);
     s.bin_view(false);
@@ -1103,13 +1245,12 @@ pub fn shaped_plan() -> Plan {
     p.place(z, 9, 7);
     let line = |axis, at, from, to| Divider { axis, at, from, to };
     p.edit_inside(z, |i, fp| {
-        i.label = true;
-        i.scoop = true;
+        *i = std::mem::take(i).with_classic(fp, true, true);
         let _ = i.add(fp, line(Axis::Y, 63.0, 0.0, fp[1]));
         let _ = i.add(fp, line(Axis::Y, 105.0, 0.0, fp[1]));
     });
     p.edit_inside(u, |i, fp| {
-        i.scoop = true;
+        *i = std::mem::take(i).with_classic(fp, false, true);
         let _ = i.add(fp, line(Axis::X, 63.0, 0.0, fp[0]));
     });
     p.add_shaped(8, 3, 3, 2, &[[0, 1], [2, 1]], 2, 1);
@@ -1153,7 +1294,7 @@ fn scene_editor_paint(s: &mut State) {
     let id = s.plan().bins.iter().find(|b| b.w == 3 && b.d == 2 && b.off == [[1, 1]] && b.z == 0).map(|b| b.id);
     if let Some(id) = id {
         s.edit_bin(id);
-        s.paint = true;
+        s.tool = Tool::Paint;
     }
 }
 
@@ -1249,6 +1390,10 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     match e.key {
         Key::Enter if s.editing.is_none() && s.selected.is_some() => {
             commands::Cmd::EditInside.run(s, tx);
+            true
+        }
+        Key::Backspace | Key::Delete if s.editing.is_some() && s.item.is_some() => {
+            s.delete_item();
             true
         }
         Key::Backspace | Key::Delete if s.selected.is_some() => {
@@ -1350,6 +1495,9 @@ pub fn start() {
                 s.edit_bin(2);
                 s.bin_view(false);
             }),
+            ("editor-tabs", scene_editor_tabs),
+            ("editor-tabs-3d", scene_editor_tabs_3d),
+            ("editor-scoops", scene_editor_scoops),
             ("kit-mini", scene_kit_mini),
             ("kit-custom", scene_kit_custom),
             ("open-link", scene_open_link),

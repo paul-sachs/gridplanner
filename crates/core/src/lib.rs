@@ -1,5 +1,5 @@
 //! Drawer plan model: bins on the 42 mm Gridfinity grid, gravity stacking, support and height
-//! validation, baseplate layout, bin insides (dividers, label tab, scoop), and undo/redo. No UI and
+//! validation, baseplate layout, bin insides (dividers, label tabs, scoops), and undo/redo. No UI and
 //! no geometry.
 
 mod drawer;
@@ -13,6 +13,7 @@ mod print;
 mod session;
 mod shape;
 mod share;
+mod wall;
 
 pub use drawer::{Drawer, Pad, Pins, Printer, Units};
 pub use edge::{
@@ -31,6 +32,9 @@ pub use print::{ExportFormat, Material, Print};
 pub use session::{SESSION_VERSION, Session, View, session_from_json, session_to_json};
 pub use shape::{Footprint, ShapeError, check as check_shape, kind as shape_kind, rotate_cw};
 pub use share::{LINK_VERSION, LONG_LINK, ShareError, WEB_URL, from_link, is_link, link as share_link};
+pub use wall::{
+    Facing, ITEM_MARGIN, ITEM_MIN, ItemError, ItemKind, SCOOP_R, Stop, StopKind, TAB_DEPTH, WallItem, WallRun,
+};
 
 /// Grid pitch in mm.
 pub const PITCH: f64 = 42.0;

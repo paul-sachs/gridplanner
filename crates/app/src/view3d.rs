@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use gridplanner_core::{
-    Axis, BASEPLATE_H, Bin, DIVIDER_MARGIN, Divider, DividerGrid, Drawer, Edge, EdgeProfile, Inside, PITCH, Plan,
-    PlateLayout,
+    Axis, BASEPLATE_H, Bin, DIVIDER_MARGIN, Divider, DividerGrid, Drawer, Edge, EdgeProfile, Inside, ItemKind, PITCH,
+    Plan, PlateLayout, WallItem,
 };
 use gridplanner_render3d::{
     Camera, FlatMesh, Ground, Scene, SceneData, SceneStyle, Stroke, Vec2, Vec3, View, Viewport3d, feature_edges,
@@ -16,7 +16,7 @@ use rune::compose::{Compositor, Frame};
 
 use crate::{
     Gesture, Handle, SLOT, State, bin_box, bin_origin, cell_boxes, fmt_dim, grid_lines, inside_plane, mesh_origin,
-    shown_dividers,
+    shown_dividers, shown_items,
 };
 
 /// Bins glide to where they snap, and resize, on a snappy spring with a hint of overshoot.
@@ -78,9 +78,63 @@ impl BinAnim {
 }
 
 /// A bin's mesh cache key: its cells, height, extensions (0.01 mm), shape and, for bins with
-/// room, label tab and scoop, the edge profiles of its extended sides, and the corner fillet (its
-/// bits); dividers are drawn as boxes on top, with their fillets, so drawing them stays live.
-type MeshKey = (i32, i32, u32, [i64; 4], Vec<[i32; 2]>, bool, bool, [String; 4], u64);
+/// room, its tabs and scoops (with the dividers they may end on), the edge profiles of its
+/// extended sides, and the corner fillet (its bits); dividers are drawn as boxes on top, with
+/// their fillets, so drawing them stays live.
+type MeshKey = (i32, i32, u32, [i64; 4], Vec<[i32; 2]>, Vec<[i64; 5]>, Vec<[i64; 4]>, [String; 4], u64);
+
+fn mm(v: f64) -> i64 {
+    (v * 100.0).round() as i64
+}
+
+/// A tab's or scoop's box in the drawer (world) for drawing it live: its footprint, from where it
+/// starts to where it ends in height.
+fn item_box(plan: &Plan, b: &Bin, kind: ItemKind, it: &WallItem) -> (Vec3, Vec3) {
+    let o = bin_origin(plan, b);
+    let base = (gridplanner_core::BIN_REST_Z + b.z as f64 * gridplanner_core::UNIT) as f32;
+    let top = gridplanner_geom::inside_top(b.h) as f32;
+    let floor = gridplanner_geom::CAVITY_FLOOR as f32;
+    let (z0, z1) = match kind {
+        ItemKind::Tab => (top - 4.0, top),
+        ItemKind::Scoop => (floor, floor + (gridplanner_core::SCOOP_R as f32).min(0.75 * (top - floor))),
+    };
+    // From the wall's face: about 1.5 mm in from an outer wall's line, 0.6 from a divider's.
+    let r = it.rect(kind.reach() - 1.5);
+    let lo = Vec3::new((o[0] + r[0]) as f32, base + z0, (o[1] + r[1]) as f32);
+    let hi = Vec3::new((o[0] + r[2]) as f32, base + z1, (o[1] + r[3]) as f32);
+    (lo, hi)
+}
+
+/// With the Label or Scoop tool: each stretch of wall it can use as a line along the wall's
+/// face, and the tab or scoop a click would add where the pointer is (red when it can't go
+/// there).
+fn item_hints(sc: &mut Scene, plan: &Plan, b: &Bin, kind: ItemKind, pointer: Option<[f64; 2]>, st: &SceneStyle) {
+    let o = bin_origin(plan, b);
+    let fp = plan.footprint(b);
+    let y = inside_plane(plan, b) + 0.3;
+    let line = Stroke::solid(st.resize_hint, 2.0);
+    let under = st.wall_under.with_width(4.0);
+    for r in b.inside.walls_for(&fp, kind) {
+        // Clear of the stacking lip's overhang on outer walls, which hides the wall's face from
+        // above.
+        let face = if r.outer { 3.6 } else { 1.0 };
+        let it = WallItem { facing: r.facing, at: r.at, from: r.from + 1.5, to: r.to - 1.5 };
+        let [p, q] = [it.point(it.from, face), it.point(it.to, face)];
+        let w = |p: [f64; 2]| Vec3::new((o[0] + p[0]) as f32, y, (o[1] + p[1]) as f32);
+        sc.line(w(p), w(q), under);
+        sc.line(w(p), w(q), line);
+    }
+    let Some(p) = pointer else { return };
+    if b.inside.item_near(p).is_some() {
+        return;
+    }
+    if let Some(it) = b.inside.item_at(&fp, kind, p) {
+        let it = b.inside.snap_item(&fp, it);
+        let ok = b.inside.check_item(&fp, kind, &it, None).is_ok();
+        let (lo, hi) = item_box(plan, b, kind, &it);
+        sc.box_edges(lo, hi, if ok { st.core } else { Stroke::solid(st.bad, 2.6) });
+    }
+}
 
 /// A bin's mesh and the edges its line work draws.
 struct BinMesh {
@@ -512,23 +566,31 @@ impl View3d {
             }
             let room = b.has_room_inside();
             let ext = plan.ext_mm(b);
-            let key = (
-                b.w,
-                b.d,
-                b.h,
-                ext.map(|e| (e * 100.0).round() as i64),
-                b.off.clone(),
-                room && b.inside.label,
-                room && b.inside.scoop,
-                std::array::from_fn::<_, 4, _>(|k| if ext[k] > 0.0 { b.edges[k].code() } else { String::new() }),
-                plan.print.fillet.to_bits(),
-            );
-            let mesh = self.bins.entry(key.clone()).or_insert_with(|| {
-                let shell = Inside { label: key.5, scoop: key.6, ..Inside::default() };
+            let (items, live_item) = shown_items(s, b);
+            let has_items = room && !(items.tabs.is_empty() && items.scoops.is_empty());
+            let shell = if has_items {
+                Inside {
+                    dividers: items.dividers.clone(),
+                    tabs: items.tabs.clone(),
+                    scoops: items.scoops.clone(),
+                    ..Inside::default()
+                }
+            } else {
+                Inside::default()
+            };
+            let item_keys = ItemKind::ALL
+                .into_iter()
+                .flat_map(|k| shell.items(k).iter().map(move |it| (k, it)))
+                .map(|(k, it)| [k as i64 * 4 + it.facing as i64, mm(it.at), mm(it.from), mm(it.to), 0])
+                .collect();
+            let divider_keys = shell.dividers.iter().map(|d| [d.axis as i64, mm(d.at), mm(d.from), mm(d.to)]).collect();
+            let codes = std::array::from_fn(|k| if ext[k] > 0.0 { b.edges[k].code() } else { String::new() });
+            let fillet = plan.print.fillet;
+            let key = (b.w, b.d, b.h, ext.map(mm), b.off.clone(), item_keys, divider_keys, codes, fillet.to_bits());
+            let mesh = self.bins.entry(key).or_insert_with(|| {
                 let edges = std::array::from_fn(|k| if ext[k] > 0.0 { b.edges[k] } else { EdgeProfile::Straight });
-                let fillet = f64::from_bits(key.8);
                 let m =
-                    gridplanner_geom::bin_filleted(b.w as u32, b.d as u32, b.h, ext, &edges, &b.off, &shell, fillet);
+                    gridplanner_geom::bin_shape_items(b.w as u32, b.d as u32, b.h, ext, &edges, &b.off, &shell, fillet);
                 BinMesh { mesh: FlatMesh::new(&m), edges: feature_edges(&m) }
             });
             // The mesh fits the target box; stretch it onto the box drawn this frame.
@@ -569,7 +631,43 @@ impl View3d {
                     sc.screen_text(at, 9.0, &text, Stroke::solid(st.readout_text, 1.3));
                 }
             }
-            if s.editing == Some(b.id) && s.paint {
+            if s.editing == Some(b.id) {
+                // The tab or scoop being dragged or placed, and the one picked.
+                if let Some((kind, it)) = live_item {
+                    let fp = plan.footprint(b);
+                    let except = match s.gesture {
+                        Gesture::ItemDrag { kind, index, .. } => Some((kind, index)),
+                        _ => None,
+                    };
+                    let ok = b.inside.check_item(&fp, kind, &b.inside.snap_item(&fp, it), except).is_ok();
+                    let (lo, hi) = item_box(plan, b, kind, &it);
+                    sc.cuboid(lo, hi, flat(if ok { st.wall } else { st.bad }));
+                    sc.box_edges(lo, hi, st.wall_under.with_width(1.2));
+                    // Its width, in a chip beside it.
+                    if let Some(c) = project((lo + hi) / 2.0) {
+                        let text = format!("{} mm", fmt_dim(it.width()));
+                        let tw = gridplanner_render3d::text_width(&text) * 9.0;
+                        let at = c + Vec2::new(tw / 2.0 + 22.0, 0.0);
+                        let half = Vec2::new(tw / 2.0 + 7.0, 9.0);
+                        sc.screen_rect(at - half - 1.0, at + half + 1.0, st.readout_border);
+                        sc.screen_rect(at - half, at + half, st.readout);
+                        sc.screen_text(at, 9.0, &text, Stroke::solid(st.readout_text, 1.3));
+                    }
+                } else if let Some((kind, i)) = s.item
+                    && let Some(it) = b.inside.items(kind).get(i)
+                {
+                    let (lo, hi) = item_box(plan, b, kind, it);
+                    sc.box_edges(lo - 0.4, hi + 0.4, st.halo);
+                    sc.box_edges(lo - 0.4, hi + 0.4, st.core);
+                }
+                if let Some(kind) = s.tool.item()
+                    && room
+                    && !matches!(s.gesture, Gesture::ItemDrag { .. } | Gesture::ItemPlace { .. })
+                {
+                    item_hints(&mut sc, plan, b, kind, s.pointer, &st);
+                }
+            }
+            if s.editing == Some(b.id) && s.tool == crate::Tool::Paint {
                 paint_grid(&mut sc, plan, b, &st);
             } else if s.editing == Some(b.id) && room {
                 edit_grid(&mut sc, plan, b, &st);
