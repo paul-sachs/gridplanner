@@ -15,4 +15,4 @@ pub use scene::{
     ray_plane_y,
 };
 pub use style::{MUSTARD, SceneStyle, Stroke, rgb};
-pub use viewport::{View, Viewport3d};
+pub use viewport::{Ground, View, Viewport3d};

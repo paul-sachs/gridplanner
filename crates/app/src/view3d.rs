@@ -5,10 +5,10 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use gridplanner_core::{
-    Axis, BASEPLATE_H, Bin, DIVIDER_MARGIN, Divider, Drawer, Edge, Inside, PITCH, Plan, PlateLayout,
+    Axis, BASEPLATE_H, Bin, DIVIDER_MARGIN, Divider, DividerGrid, Drawer, Edge, Inside, PITCH, Plan, PlateLayout,
 };
 use gridplanner_render3d::{
-    Camera, FlatMesh, Scene, SceneData, SceneStyle, Stroke, Vec2, Vec3, View, Viewport3d, feature_edges,
+    Camera, FlatMesh, Ground, Scene, SceneData, SceneStyle, Stroke, Vec2, Vec3, View, Viewport3d, feature_edges,
 };
 use rune::Spring;
 use rune::compose::{Compositor, Frame};
@@ -165,6 +165,33 @@ fn lit(c: [f32; 4]) -> [f32; 4] {
 
 fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
+}
+
+/// The drafting grid on the floor: major lines continue the baseplate's cells past the drawer,
+/// minor lines halve them, or in the bin editor mark the divider snap in use from the bin's corner.
+fn ground(s: &State) -> Ground {
+    let plan = s.plan();
+    let d = plan.drawer;
+    let g = plan.grid();
+    let origin = [g.grid[0] as f32, g.grid[1] as f32];
+    let (minor_origin, minor) = match s.editing.and_then(|id| plan.bin(id)) {
+        Some(b) => {
+            let f = plan.footprint_mm(b);
+            let step = if b.inside.grid == DividerGrid::Mm { PITCH / 8.0 } else { b.inside.grid.step() };
+            ([f[0] as f32, f[1] as f32], step as f32)
+        }
+        None => (origin, (PITCH / 2.0) as f32),
+    };
+    let (w, dd) = (d.width as f32, d.depth as f32);
+    Ground {
+        origin,
+        minor_origin,
+        major: PITCH as f32,
+        minor,
+        y: 0.0,
+        center: [w / 2.0, dd / 2.0],
+        radius: 0.75 * w.max(dd),
+    }
 }
 
 /// The drawer, its walls and the baseplate preview: rebuilt only when the drawer changes. Drawn
@@ -594,6 +621,7 @@ impl Compositor<State> for View3d {
         self.ghost = if (g - goal).abs() < 1e-3 && v.abs() < 1e-2 { [goal, 0.0] } else { [g, v] };
         self.viewport.ghost = self.ghost[0];
         self.viewport.style = crate::theme::current().scene;
+        self.viewport.ground = ground(&f.rt.state);
         self.moving |= moving || self.ghost[0] != goal;
         let scale = self.viewport.scale();
         let window = [f.size.0 as f32 / scale, f.size.1 as f32 / scale];
@@ -614,5 +642,32 @@ impl Compositor<State> for View3d {
 
     fn animating(&self) -> bool {
         self.moving
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gridplanner_core::Pad;
+
+    #[test]
+    fn the_ground_grid_continues_the_baseplate_cells() {
+        let mut s = State::new(crate::sample_plan());
+        for pad in [[Pad::Start, Pad::End], [Pad::Even, Pad::Even], [Pad::End, Pad::Start]] {
+            let mut d = s.plan().drawer;
+            d.pad = pad;
+            s.set_drawer(|x| *x = d);
+            let g = s.plan().grid();
+            let gr = ground(&s);
+            assert_eq!(gr.origin, [g.grid[0] as f32, g.grid[1] as f32]);
+            assert_eq!((gr.major, gr.minor), (42.0, 21.0));
+            assert_eq!(gr.minor_origin, gr.origin);
+        }
+        let b = s.plan().bins[0].clone();
+        s.editing = Some(b.id);
+        let f = s.plan().footprint_mm(&b);
+        let gr = ground(&s);
+        assert_eq!(gr.minor_origin, [f[0] as f32, f[1] as f32]);
+        assert_eq!(gr.minor, b.inside.grid.step() as f32);
     }
 }
