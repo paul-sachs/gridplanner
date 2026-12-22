@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Footprint, PITCH, Pocket, WallItem};
+use crate::{Footprint, PITCH, Pocket, PocketError, WallItem};
 
 /// Divider walls are this thick, like the bin's own walls.
 pub const DIVIDER_T: f64 = 1.2;
@@ -330,6 +330,16 @@ impl Inside {
                 _ => self.dividers.push(d),
             }
         }
+    }
+
+    /// Why `pocket`, as pocket `index` (or a new one), can't go where it is: it runs into the
+    /// walls, or overlaps another pocket.
+    pub fn pocket_problem(&self, fp: &Footprint, index: Option<usize>, pocket: &Pocket) -> Option<PocketError> {
+        if !pocket.fits(fp) {
+            return Some(PocketError::Walls);
+        }
+        let others = self.pockets.iter().enumerate().filter(|(i, _)| Some(*i) != index);
+        others.into_iter().any(|(_, o)| o.overlaps(pocket)).then_some(PocketError::Overlap)
     }
 
     /// Moves every divider, tab and scoop by `by` mm ([x, y]), as when the footprint's corner moves out from

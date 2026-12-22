@@ -116,7 +116,7 @@ fn pocket_lines(sc: &mut Scene, s: &State, plan: &Plan, b: &Bin, st: &SceneStyle
             _ => {}
         }
         let picked = s.pocket == Some(i);
-        let strokes: Vec<Stroke> = if !q.fits(&fp) {
+        let strokes: Vec<Stroke> = if b.inside.pocket_problem(&fp, Some(i), &q).is_some() {
             vec![Stroke::solid(st.bad, 2.0)]
         } else if picked {
             vec![st.halo, st.core]

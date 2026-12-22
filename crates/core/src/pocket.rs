@@ -31,7 +31,9 @@ pub const FINGER_DS: (f64, f64) = (10.0, 40.0);
 pub const FINGER_EXTRA: f64 = 3.0;
 /// The top of the bin's floor above its feet (the geometry's cavity floor): pockets and finger
 /// holes stop here, leaving the floor whole.
-pub const POCKET_FLOOR: f64 = 4.75 + 1.2;
+pub const POCKET_FLOOR: f64 = 4.75 + POCKET_MIN_FLOOR;
+/// The floor left under a pocket at its deepest, mm: the bin's own floor over its feet.
+pub const POCKET_MIN_FLOOR: f64 = 1.2;
 /// Pockets and finger holes stay this far in from the bin's grid edge: clear of its walls (whose
 /// inner face is 1.45 mm in) by about half a millimetre.
 pub const POCKET_WALL: f64 = 2.0;
@@ -71,20 +73,30 @@ pub struct Pocket {
     pub fingers: Vec<FingerHole>,
 }
 
-/// Why a pocket change didn't happen.
+/// Why a pocket change didn't happen, or why a pocket can't stay where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PocketError {
     /// Every pocket keeps at least one finger hole.
     LastFinger,
+    /// It or a finger hole runs into the bin's walls (or past a cell that is off).
+    Walls,
+    /// It overlaps another pocket.
+    Overlap,
 }
 
 impl PocketError {
     pub fn message(self) -> &'static str {
         match self {
             PocketError::LastFinger => "A pocket needs at least one finger hole to lift the tool out.",
+            PocketError::Walls => "it runs into the bin's walls; move or turn it, or make the bin bigger",
+            PocketError::Overlap => "it overlaps another pocket",
         }
     }
 }
+
+/// How near, mm, a dragged pocket's middle comes onto the bin's middle lines, or its edge onto
+/// the closest it may come to a wall.
+pub const POCKET_SNAP: f64 = 2.0;
 
 /// Shapes as i_overlay gives them: each an outer contour (counter-clockwise) and its holes.
 pub type Shapes = Vec<Vec<Vec<[f64; 2]>>>;
@@ -114,7 +126,20 @@ impl Pocket {
     /// filled white (Tracefinity's holes through a tool) are islands left standing. Centred at
     /// `pos`, with one finger hole.
     pub fn from_svg(name: &str, src: &str, pos: [f64; 2]) -> Result<Pocket, SvgError> {
-        Pocket::from_parts(name, &svg_parts(src)?, pos).ok_or(SvgError::NoShapes)
+        let parts = svg_parts(src)?;
+        if Pocket::outlines(&parts) > 1 {
+            return Err(SvgError::ManyOutlines);
+        }
+        Pocket::from_parts(name, &parts, pos).ok_or(SvgError::NoShapes)
+    }
+
+    /// How many separate outlines an SVG's shapes make, once overlapping ones merge.
+    fn outlines(parts: &[SvgPart]) -> usize {
+        let solid: Shapes = parts.iter().filter(|p| !p.white).fold(Vec::new(), |acc: Shapes, p| {
+            let shape: Shapes = p.rings.simplify_shape(FillRule::EvenOdd);
+            if acc.is_empty() { shape } else { acc.overlay(&shape, OverlayRule::Union, FillRule::NonZero) }
+        });
+        solid.len()
     }
 
     /// A pocket for an SVG's shapes (see [`Pocket::from_svg`]); None when they enclose nothing.
@@ -309,6 +334,30 @@ impl Pocket {
         let room = vec![room(fp)];
         let out: Shapes = self.top_cut().overlay(&room, OverlayRule::Difference, FillRule::NonZero);
         shapes_area(&out) < 0.5
+    }
+
+    /// Whether two pockets' cuts (finger holes included) overlap.
+    pub fn overlaps(&self, other: &Pocket) -> bool {
+        let out: Shapes = self.top_cut().overlay(&other.top_cut(), OverlayRule::Intersect, FillRule::NonZero);
+        shapes_area(&out) > 0.5
+    }
+
+    /// Where a pocket dragged to `pos` goes in a bin `span` mm across: in half-millimetre steps,
+    /// its middle onto the bin's middle lines and its edges onto the closest they may come to the
+    /// walls, each within `POCKET_SNAP`.
+    pub fn snapped(&self, span: [f64; 2], pos: [f64; 2]) -> [f64; 2] {
+        let mut q = self.clone();
+        q.pos = [0.0, 0.0];
+        let e = q.extent();
+        [0, 1].map(|k| {
+            let v = (pos[k] * 2.0).round() / 2.0;
+            let (lo, hi) = (POCKET_WALL - e[k], span[k] - POCKET_WALL - e[k + 2]);
+            [span[k] / 2.0, lo, hi]
+                .into_iter()
+                .filter(|t| (pos[k] - t).abs() <= POCKET_SNAP)
+                .min_by(|a, b| (pos[k] - a).abs().total_cmp(&(pos[k] - b).abs()))
+                .unwrap_or(v)
+        })
     }
 
     /// The pocket's bounds in the bin with its finger holes: [x0, y0, x1, y1].

@@ -768,7 +768,7 @@ fn pockets_section(s: &State, u: UiTheme, plan: &Plan, b: &Bin) -> El {
     c = c.child(
         button(u, "pocket-add", "Add pocket from SVG…", true)
             .mt(4.0)
-            .help("A traced tool outline (Tracefinity's tool.svg, Tooltrace, Inkscape) sunk into the bin, filled solid")
+            .help("A traced tool outline (Tracefinity's tool.svg, Tooltrace, Inkscape) sunk into the bin, filled solid; or drop an SVG on the view")
             .on_press(|s: &mut State, tx: &mut Tx| import_pocket(s, tx)),
     );
     let Some(i) = s.pocket.filter(|&i| i < n) else {
@@ -854,14 +854,9 @@ fn pockets_section(s: &State, u: UiTheme, plan: &Plan, b: &Bin) -> El {
     } else {
         c = c.child(note(u, "Finger holes stop at the floor with the pocket.").mt(2.0));
     }
-    if !q.fits(&plan.footprint(b)) {
+    if let Some(e) = b.inside.pocket_problem(&plan.footprint(b), Some(i), q) {
         c = c.child(
-            text("✕ Runs into the bin's walls; it's cut short there")
-                .key("pocket-bad")
-                .font(SMALL)
-                .color(u.bad)
-                .mt(4.0)
-                .wrap(),
+            text(format!("✕ Cut short: {}", e.message())).key("pocket-bad").font(SMALL).color(u.bad).mt(4.0).wrap(),
         );
     }
     c
@@ -1030,6 +1025,9 @@ fn tool_strip(s: &State, u: UiTheme, b: &Bin, window_w: f32) -> El {
 /// With the Label or Scoop tool, why the tab or scoop the pointer would add can't go there (its
 /// ghost shows red), for the hint line.
 fn blocked_reason(s: &State) -> Option<String> {
+    if let Some(why) = pocket_reason(s) {
+        return Some(why);
+    }
     let kind = s.tool.item()?;
     let b = s.editing.and_then(|id| s.plan().bin(id))?;
     if !b.has_room_inside() || s.gesture != crate::Gesture::Idle {
@@ -1037,6 +1035,33 @@ fn blocked_reason(s: &State) -> Option<String> {
     }
     let e = crate::placement(s, b, kind, s.pointer?, s.slop)?.result.err()?;
     Some(format!("Can't add a {} here: {}", kind.name(), e.message()))
+}
+
+/// In the bin editor, why the pocket being dragged can't go where it is (its outline shows red),
+/// or why the picked one is cut short, for the hint line.
+fn pocket_reason(s: &State) -> Option<String> {
+    let b = s.editing.and_then(|id| s.plan().bin(id))?;
+    let fp = s.plan().footprint(b);
+    let (index, q) = match s.gesture {
+        crate::Gesture::PocketMove { index, pos, .. } => {
+            let mut q = b.inside.pockets.get(index)?.clone();
+            q.pos = pos;
+            (index, q)
+        }
+        crate::Gesture::FingerDrag { index, finger, at, .. } => {
+            let mut q = b.inside.pockets.get(index)?.clone();
+            q.fingers.get_mut(finger)?.at = at;
+            (index, q)
+        }
+        crate::Gesture::Idle => (s.pocket?, b.inside.pockets.get(s.pocket?)?.clone()),
+        _ => return None,
+    };
+    let e = b.inside.pocket_problem(&fp, Some(index), &q)?;
+    Some(if s.gesture == crate::Gesture::Idle {
+        format!("This pocket is cut short: {}", e.message())
+    } else {
+        format!("Can't put the pocket here: {}", e.message())
+    })
 }
 
 /// The hint line: what the mouse does right now.
@@ -2507,6 +2532,30 @@ pub fn import_plan(_: &mut State, tx: &mut Tx) {
     );
 }
 
+/// Reads an SVG picked or dropped on the window into a tool pocket (see
+/// `State::add_pocket_svg`).
+#[cfg(target_arch = "wasm32")]
+pub fn read_pocket(_: &mut State, h: &rune::FileHandle) {
+    crate::web::pocket_picked(Ok(Some(h.clone())));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_pocket(s: &mut State, h: &rune::FileHandle) {
+    let mut text = String::new();
+    match h.reader().and_then(|mut r| r.read_to_string(&mut text)) {
+        Ok(_) => s.add_pocket_svg(h.name(), &text),
+        Err(e) => s.status = Some(format!("Import failed: {e}")),
+    }
+}
+
+/// Tool outlines (SVG) dropped on the window become pockets; other files are ignored.
+pub fn drop_pockets(s: &mut State, files: &[rune::FileHandle]) {
+    match files.iter().find(|f| f.name().to_ascii_lowercase().ends_with(".svg")) {
+        Some(f) => read_pocket(s, f),
+        None => s.status = Some("Drop an SVG tool outline to make a pocket".into()),
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 pub fn import_pocket(_: &mut State, tx: &mut Tx) {
     tx.pick_file(
@@ -2520,18 +2569,10 @@ pub fn import_pocket(_: &mut State, tx: &mut Tx) {
 pub fn import_pocket(_: &mut State, tx: &mut Tx) {
     tx.pick_file(
         options("Add tool pocket", "", "Tool outline (SVG)", "svg"),
-        |s: &mut State, r: FileHandleResult, _: &mut Tx| {
-            let read = |r: FileHandleResult| -> Result<Option<(String, String)>, String> {
-                let Some(h) = r.map_err(|e| format!("{e:?}"))? else { return Ok(None) };
-                let mut text = String::new();
-                h.reader().map_err(|e| e.to_string())?.read_to_string(&mut text).map_err(|e| e.to_string())?;
-                Ok(Some((h.name().to_string(), text)))
-            };
-            match read(r) {
-                Ok(Some((name, svg))) => s.add_pocket_svg(&name, &svg),
-                Ok(None) => {}
-                Err(e) => s.status = Some(format!("Import failed: {e}")),
-            }
+        |s: &mut State, r: FileHandleResult, _: &mut Tx| match r {
+            Ok(Some(h)) => read_pocket(s, &h),
+            Ok(None) => {}
+            Err(e) => s.status = Some(format!("Import failed: {e:?}")),
         },
     );
 }

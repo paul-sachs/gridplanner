@@ -550,4 +550,28 @@ mod tests {
         s.ed.undo();
         assert_eq!(s.plan().bin(id).unwrap().inside.pockets.len(), 1);
     }
+
+    #[test]
+    fn dropped_svgs_become_pockets_and_depth_stops_at_the_floor() {
+        let svg = include_str!("../../core/tests/fixtures/tracefinity-pliers.svg");
+        let mut s = State::new(gridplanner_core::Plan::default());
+        crate::panels::drop_pockets(&mut s, &[rune::FileHandle::from_bytes("notes.txt", b"hi".to_vec())]);
+        assert!(s.plan().bins.is_empty());
+        assert!(s.status.as_deref().unwrap_or("").contains("Drop an SVG"));
+        crate::panels::drop_pockets(&mut s, &[rune::FileHandle::from_bytes("pliers.svg", svg.as_bytes().to_vec())]);
+        let id = s.editing.unwrap();
+        let b = s.plan().bin(id).unwrap();
+        assert_eq!((b.inside.pockets.len(), b.inside.pockets[0].name.as_str()), (1, "pliers"));
+
+        // A 4u bin takes 21.05 mm at most; asking for more stops there, with the reason.
+        for _ in 0..12 {
+            s.pocket_depth(1.0);
+        }
+        let q = &s.plan().bin(id).unwrap().inside.pockets[0];
+        assert!((q.depth - gridplanner_core::Pocket::max_depth(4)).abs() < 1e-9, "{}", q.depth);
+        assert!(s.status.as_deref().unwrap_or("").contains("1.2 mm floor"), "{:?}", s.status);
+        s.pocket_depth(-1.0);
+        assert_eq!(s.plan().bin(id).unwrap().inside.pockets[0].depth, 20.0);
+        assert_eq!(s.status, None);
+    }
 }

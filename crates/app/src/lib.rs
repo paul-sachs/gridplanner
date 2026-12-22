@@ -971,8 +971,22 @@ impl State {
         self.editing.and_then(|id| self.plan().bin(id)).and_then(|b| b.inside.pockets.get(self.pocket?))
     }
 
+    /// Deepens or shallows the picked pocket by `by` mm, at most as deep as keeps the bin's floor
+    /// under it (saying so when it stops there).
     pub fn pocket_depth(&mut self, by: f64) {
-        self.edit_pocket(|q, _| q.depth = ((q.depth + by).round()).max(POCKET_DEPTH_MIN));
+        let Some(units) = self.editing.and_then(|id| self.plan().bin(id)).map(|b| b.h) else { return };
+        let max = Pocket::max_depth(units);
+        let Some(depth) = self.picked_pocket().map(|q| q.depth) else { return };
+        let want = (depth + by).round().max(POCKET_DEPTH_MIN);
+        let to = if by > 0.0 && want > max { max.max(depth.min(max)) } else { want };
+        self.edit_pocket(|q, _| q.depth = to);
+        self.status = (by > 0.0 && want > max + 1e-6).then(|| {
+            format!(
+                "A {units}u bin takes a pocket {} mm deep at most, keeping its {} mm floor; make the bin taller for more",
+                gridplanner_core::fmt_mm(max),
+                gridplanner_core::fmt_mm(gridplanner_core::POCKET_MIN_FLOOR)
+            )
+        });
     }
 
     pub fn pocket_clearance(&mut self, by: f64) {
@@ -1493,6 +1507,22 @@ fn scene_editor_pocket_3d(s: &mut State) {
     s.bin_view(false);
 }
 
+/// The wrench dragged against the bin's front wall: its outline red, the reason on the hint line.
+fn scene_editor_pocket_bad(s: &mut State) {
+    scene_editor_pocket(s);
+    let id = s.editing.unwrap_or(0);
+    let pos = s.picked_pocket().map_or([0.0; 2], |q| q.pos);
+    s.gesture = Gesture::PocketMove { id, index: 0, grab: [0.0; 2], pos: [pos[0], pos[1] - 9.0], moved: true };
+}
+
+/// A real Tracefinity export (pliers traced from its own test photo), dropped on the view.
+fn scene_editor_pliers(s: &mut State) {
+    *s = State::new(Plan::new(Drawer { width: 320.0, depth: 260.0, height: 60.0, ..Drawer::default() }));
+    s.add_pocket_svg("pliers.svg", include_str!("../../core/tests/fixtures/tracefinity-pliers.svg"));
+    s.status = None;
+    s.bin_view(false);
+}
+
 /// The wrench's bin in the drawer, from the usual angle.
 fn scene_pocket(s: &mut State) {
     scene_editor_pocket(s);
@@ -1902,6 +1932,8 @@ pub fn start() {
             ("pocket", scene_pocket),
             ("editor-pocket", scene_editor_pocket),
             ("editor-pocket-3d", scene_editor_pocket_3d),
+            ("editor-pocket-bad", scene_editor_pocket_bad),
+            ("editor-pliers", scene_editor_pliers),
             ("editor-hover-bad", scene_editor_hover_bad),
             ("kit-mini", scene_kit_mini),
             ("kit-custom", scene_kit_custom),

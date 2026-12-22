@@ -8,6 +8,10 @@
 pub enum SvgError {
     NotSvg,
     NoShapes,
+    /// A path or polyline that doesn't close: not an outline.
+    OpenPath,
+    /// Separate outlines: a pocket takes one tool.
+    ManyOutlines,
 }
 
 impl SvgError {
@@ -15,6 +19,10 @@ impl SvgError {
         match self {
             SvgError::NotSvg => "That file isn't an SVG.",
             SvgError::NoShapes => "That SVG has no closed shapes to make a pocket from.",
+            SvgError::OpenPath => "That SVG has an open path; a pocket needs a closed outline (end the path with Z).",
+            SvgError::ManyOutlines => {
+                "That SVG has more than one separate outline; a pocket takes one tool (export tools one at a time)."
+            }
         }
     }
 }
@@ -243,8 +251,14 @@ fn arc(out: &mut Vec<[f64; 2]>, p0: [f64; 2], rx: f64, ry: f64, phi: f64, large:
     }
 }
 
-/// The rings of a path's data; open subpaths are closed.
-fn path(d: &str) -> Vec<Vec<[f64; 2]>> {
+/// Whether a ring's ends meet, so it was drawn closed without saying so.
+fn ends_meet(r: &[[f64; 2]]) -> bool {
+    r.len() >= 3 && (r[0][0] - r[r.len() - 1][0]).hypot(r[0][1] - r[r.len() - 1][1]) < 0.01
+}
+
+/// The rings of a path's data; a subpath that neither ends in Z nor comes back to its start is
+/// open.
+fn path(d: &str) -> Result<Vec<Vec<[f64; 2]>>, SvgError> {
     let mut cmds: Vec<(char, Vec<f64>)> = Vec::new();
     let mut from = 0;
     let mut cmd = None;
@@ -262,7 +276,12 @@ fn path(d: &str) -> Vec<Vec<[f64; 2]>> {
     }
     let mut rings = Vec::new();
     let mut cur: Vec<[f64; 2]> = Vec::new();
-    let flush = |cur: &mut Vec<[f64; 2]>, rings: &mut Vec<Vec<[f64; 2]>>| {
+    let mut open = false;
+    // An unclosed subpath with any length is open; a lone moveto is nothing.
+    let mut flush = |cur: &mut Vec<[f64; 2]>, rings: &mut Vec<Vec<[f64; 2]>>, closed: bool| {
+        if cur.len() >= 2 && !closed && !ends_meet(cur) {
+            open = true;
+        }
         if cur.len() >= 3 {
             rings.push(std::mem::take(cur));
         } else {
@@ -283,7 +302,7 @@ fn path(d: &str) -> Vec<Vec<[f64; 2]>> {
                     let b = base(p);
                     p = [b[0] + xy[0], b[1] + xy[1]];
                     if up == 'M' && k == 0 {
-                        flush(&mut cur, &mut rings);
+                        flush(&mut cur, &mut rings, false);
                         start = p;
                     }
                     cur.push(p);
@@ -337,15 +356,15 @@ fn path(d: &str) -> Vec<Vec<[f64; 2]>> {
                 }
             }
             'Z' => {
-                flush(&mut cur, &mut rings);
+                flush(&mut cur, &mut rings, true);
                 p = start;
             }
             _ => {}
         }
         (last_c, last_q) = (next_c, next_q);
     }
-    flush(&mut cur, &mut rings);
-    rings
+    flush(&mut cur, &mut rings, false);
+    if open { Err(SvgError::OpenPath) } else { Ok(rings) }
 }
 
 fn ellipse(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<[f64; 2]> {
@@ -435,9 +454,13 @@ pub fn svg_parts(src: &str) -> Result<Vec<SvgPart>, SvgError> {
         let rings: Vec<Vec<[f64; 2]>> = match t.name {
             "polygon" | "polyline" => {
                 let n = numbers(t.get("points").unwrap_or(""));
-                vec![n.as_chunks::<2>().0.to_vec()]
+                let r = n.as_chunks::<2>().0.to_vec();
+                if t.name == "polyline" && r.len() >= 2 && !ends_meet(&r) {
+                    return Err(SvgError::OpenPath);
+                }
+                vec![r]
             }
-            "path" => path(t.get("d").unwrap_or("")),
+            "path" => path(t.get("d").unwrap_or(""))?,
             "rect" => {
                 let (x, y, w, h) = (t.num("x"), t.num("y"), t.num("width"), t.num("height"));
                 vec![vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]]]

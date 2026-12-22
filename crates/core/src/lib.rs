@@ -37,7 +37,7 @@ pub use library::{
 pub use plan::{Bin, Issue, Plan, Span, fmt_mm};
 pub use pocket::{
     FINGER_D, FINGER_DS, FINGER_EXTRA, FingerHole, POCKET_CLEARANCE, POCKET_CLEARANCES, POCKET_DEPTH, POCKET_DEPTH_MIN,
-    POCKET_FLOOR, POCKET_WALL, Pocket, PocketError, Shapes, circle,
+    POCKET_FLOOR, POCKET_MIN_FLOOR, POCKET_SNAP, POCKET_WALL, Pocket, PocketError, Shapes, circle,
 };
 pub use print::{ExportFormat, Material, Print};
 pub use session::{SESSION_VERSION, Session, View, session_from_json, session_to_json};

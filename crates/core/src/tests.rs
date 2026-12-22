@@ -1677,6 +1677,17 @@ fn svg_outlines_load_in_mm_with_y_back() {
     let want = 600.0 + std::f64::consts::PI * 100.0 - 95.66 - std::f64::consts::PI * 16.0;
     assert!((a - want).abs() < 2.0, "{a} vs {want}");
 
+    // Open outlines and several tools in one file are turned away, with a reason.
+    let open = r#"<svg viewBox="0 0 50 50"><path d="M 0,0 L 40,0 L 40,20 L 0,20" fill="none"/></svg>"#;
+    assert_eq!(svg_rings(open), Err(SvgError::OpenPath));
+    let line = r#"<svg viewBox="0 0 50 50"><polyline points="0,0 40,0 40,20"/></svg>"#;
+    assert_eq!(svg_rings(line), Err(SvgError::OpenPath));
+    let back = r#"<svg viewBox="0 0 50 50"><path d="M 0,0 L 40,0 L 40,20 L 0,0"/></svg>"#;
+    assert!(svg_rings(back).is_ok(), "ends that meet are closed");
+    let two = r#"<svg viewBox="0 0 100 50"><rect width="30" height="20"/><rect x="50" width="30" height="20"/></svg>"#;
+    assert_eq!(Pocket::from_svg("two", two, [0.0, 0.0]), Err(SvgError::ManyOutlines));
+    assert!(SvgError::ManyOutlines.message().contains("one tool"));
+
     assert_eq!(svg_rings("<html></html>"), Err(SvgError::NotSvg));
     assert_eq!(
         svg_rings(r#"<svg viewBox="0 0 10 10"><line x1="0" y1="0" x2="5" y2="5"/></svg>"#),
@@ -1807,4 +1818,69 @@ fn pockets_save_in_plan_format_9_and_always_load_with_a_finger_hole() {
     let q = &loaded.bin(id).unwrap().inside.pockets[0];
     assert_eq!(q.fingers.len(), 1);
     assert_eq!(q.fingers[0].d, FINGER_D);
+}
+
+#[test]
+fn dragged_pockets_snap_to_the_middle_and_the_walls_and_say_why_they_cant_go() {
+    let mut plan = plan();
+    let id = plan.add(0, 0, 3, 2, 4, 0);
+    plan.add_pocket(id, Pocket::from_svg("a", TOOL_SVG, [0.0, 0.0]).unwrap());
+    let b = plan.bin(id).unwrap();
+    let fp = plan.footprint(b);
+    let q = b.inside.pockets[0].clone();
+    // Half-millimetre steps; the middle lines (63, 42) pull within 2 mm.
+    assert_eq!(q.snapped(fp.span, [40.26, 60.4]), [40.5, 60.5]);
+    assert_eq!(q.snapped(fp.span, [61.3, 43.9]), [63.0, 42.0]);
+    // An edge pulls onto the closest it may come to the left wall: the cut's left edge 2 mm in.
+    let e = {
+        let mut z = q.clone();
+        z.pos = [0.0, 0.0];
+        z.extent()
+    };
+    let flush = POCKET_WALL - e[0];
+    assert_eq!(q.snapped(fp.span, [flush + 1.6, 70.0])[0], flush);
+    let mut at = q.clone();
+    at.pos = [flush, 60.0];
+    assert!(at.fits(&fp));
+    assert_eq!(b.inside.pocket_problem(&fp, Some(0), &at), None);
+
+    // Past the wall, or on top of another pocket, with the reason.
+    at.pos[0] = flush - 1.0;
+    assert_eq!(b.inside.pocket_problem(&fp, Some(0), &at), Some(PocketError::Walls));
+    let i = plan.add_pocket(id, Pocket::from_svg("b", TOOL_SVG, [0.0, 0.0]).unwrap()).unwrap();
+    let b = plan.bin(id).unwrap();
+    let second = &b.inside.pockets[i];
+    assert_eq!(b.inside.pocket_problem(&fp, Some(i), second), Some(PocketError::Overlap));
+    let mut apart = second.clone();
+    apart.pos[1] = 70.0;
+    let mut first = b.inside.pockets[0].clone();
+    first.pos[1] = 16.0;
+    assert!(!first.overlaps(&apart));
+    assert!(
+        PocketError::Walls.message().contains("walls") && PocketError::Overlap.message().contains("another pocket")
+    );
+}
+
+#[test]
+fn format_8_plans_links_and_saved_projects_still_load_and_pockets_travel_in_all_three() {
+    // A format 8 file (no pockets key) loads as before.
+    let mut p8 = plan();
+    let id = p8.add(0, 0, 2, 1, 4, 0);
+    let v8 = to_json(&p8).replace(&format!("\"version\": {PLAN_VERSION}"), "\"version\": 8");
+    assert!(!v8.contains("pockets"));
+    assert_eq!(from_json(&v8).unwrap().bins, p8.bins);
+
+    // Pockets round-trip through a share link and the saved-projects library.
+    let mut p9 = p8.clone();
+    p9.add_pocket(id, Pocket::from_svg("wrench", TOOL_SVG, [0.0, 0.0]).unwrap());
+    let link = share_link(WEB_URL, &p9);
+    assert_eq!(from_link(&link).unwrap().bin(id).unwrap().inside, p9.bin(id).unwrap().inside);
+    assert_eq!(from_link(&share_link(WEB_URL, &p8)).unwrap().bins, p8.bins);
+    let mut store = MemStore::default();
+    let session = Session { plan: p9.clone(), view: None };
+    let (mut lib, _) = Library::open(&mut store, None, || p8.clone(), 1000);
+    let pid = lib.create(&mut store, "Tools", &session, 2000);
+    assert_eq!(lib.load(&store, &pid).unwrap().plan.bin(id).unwrap().inside, p9.bin(id).unwrap().inside);
+    // An autosaved session too.
+    assert_eq!(session_from_json(&session_to_json(&session)).unwrap().plan, session.plan);
 }

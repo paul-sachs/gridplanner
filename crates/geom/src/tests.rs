@@ -2355,3 +2355,50 @@ fn a_traced_wrench_pocket_is_a_clean_solid() {
     let s = section(&m, 26.0, true, ring[1] - 21.0);
     assert!(s.iter().any(|[a, z]| *a < ring[0] - 84.0 && *z > ring[0] - 84.0), "{s:?}");
 }
+
+/// A real Tracefinity export: its tool.svg for the pliers in its own MIT test photo
+/// (backend/tests/fixtures/paper-corners/shadowed-pliers.jpg), traced by a self-hosted
+/// Tracefinity with its local IS-Net model. One outline about its own origin, and the hole
+/// between the handles as a white ring.
+#[test]
+fn a_real_tracefinity_tool_svg_becomes_a_pocket_where_it_was_placed() {
+    let svg = include_str!("../../core/tests/fixtures/tracefinity-pliers.svg");
+    let p = Pocket::from_svg("pliers", svg, [0.0, 0.0]).unwrap();
+    let [w, h] = p.size();
+    assert!(close(w, 60.14, 0.01) && close(h, 196.97, 0.01), "{w} × {h}");
+    assert_eq!(p.rings.len(), 2, "outline and the gap between the handles");
+    let mut plan = Plan::new(Drawer { width: 400.0, depth: 300.0, ..Drawer::default() });
+    let [gw, gd, gh, turns] = plan.pocket_bin_size(&p);
+    assert_eq!([gw, gd, gh, turns], [2, 5, 4, 0]);
+    let id = plan.add(0, 0, gw as i32, gd as i32, gh, 0);
+    plan.add_pocket(id, p);
+    let b = plan.bin(id).unwrap();
+    let q = &b.inside.pockets[0];
+    assert!(q.fits(&plan.footprint(b)));
+    let m = bin_filleted(gw, gd, gh, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &b.inside, Print::FILLET);
+    let c = assert_watertight("pliers bin", &m);
+    assert_eq!(c.euler, 2);
+    // Positioned as placed: the bin is centred on its cells, the pocket's middle at q.pos from
+    // the front-left grid corner, so a section across its middle is cut from the outline's left
+    // edge less the clearance to its right edge plus the clearance.
+    let mid = [q.pos[0] - 42.0, q.pos[1] - 105.0];
+    let [top, floor, _] = q.levels(gh);
+    let s = section(&m, (top + floor) / 2.0, true, mid[1]);
+    let gap = s.windows(2).map(|w| [w[0][1], w[1][0]]).max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0]))).unwrap();
+    // The outline's own extent along this line, grown by the clearance.
+    let ring: Vec<[f64; 2]> = q.rings[0].iter().map(|&pt| q.place(pt)).collect();
+    let n = ring.len();
+    let mut xs: Vec<f64> = (0..n)
+        .filter_map(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            let y = mid[1] + 105.0;
+            ((a[1] - y) * (b[1] - y) < 0.0).then(|| a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) - 42.0)
+        })
+        .collect();
+    xs.sort_by(f64::total_cmp);
+    let (x0, x1) = (xs[0] - q.clearance, xs[xs.len() - 1] + q.clearance);
+    assert!(close(gap[0], x0, 0.1) && close(gap[1], x1, 0.1), "cut {gap:?}, outline {x0}..{x1}");
+    // The floor under the pocket keeps the bin's floor: solid just below it.
+    let s = section(&m, CAVITY_FLOOR - 0.3, true, mid[1]);
+    assert_eq!(s.len(), 1, "{s:?}");
+}

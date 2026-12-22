@@ -153,16 +153,19 @@ keep their tab on the back wall and scoop on the front wall. The kit names bins 
 e.g. `bin-2x2x6-3div-tab-scoop.stl` or `bin-2x1x3-2tab.stl`.
 
 Tool pockets: "Add pocket from SVG…" in the bin editor's inspector (also ⌘K, the Bin menu and the
-right-click menu) reads a traced tool outline: Tracefinity's `tool.svg`, Tooltrace or an Inkscape
-drawing in mm (polygons, paths with curves and arcs, rects, circles, transforms; shapes filled white
-are holes through the tool and stand as islands). The bin fills solid to 1 mm under its lip and
+right-click menu), or an SVG dropped on the view, reads a traced tool outline: Tracefinity's
+`tool.svg`, Tooltrace or an Inkscape drawing in mm or px with a viewBox (polygons, paths with curves
+and arcs, rects, circles, transforms; shapes filled white are holes through the tool and stand as
+islands). Open paths and files with several separate outlines are turned away with the reason. The bin fills solid to 1 mm under its lip and
 the outline, grown by a clearance (0.5 mm by default), is cut 12 mm deep (it stops at the bin's
-floor). Every pocket has at least one finger hole, 20 mm across by default and centred on the
+floor, which stays 1.2 mm thick: the depth stepper stops there and says so). Every pocket has at least one finger hole, 20 mm across by default and centred on the
 pocket's edge, that goes 3 mm deeper than the pocket where the floor allows. Drag a pocket to move
-it and a finger hole to slide it round the edge; the inspector sets depth, clearance, turn, finger
+it (half-millimetre steps; its middle snaps to the bin's middle lines and its edges to the walls'
+clearance within 2 mm) and a finger hole to slide it round the edge; a pocket dragged into a wall
+or another pocket draws red with the reason on the hint line, and is refused on release; the inspector sets depth, clearance, turn, finger
 hole size, adds finger holes (the last one can't be removed) and deletes the pocket. With no bin
-picked, the pocket gets a new bin sized for it. A pocket that runs into the walls shows red and is
-cut short there; it never cuts the walls or floor. The kit names such bins by the tool, e.g.
+picked, the pocket gets a new bin sized for it. A pocket that already runs into the walls (a bin
+made smaller) shows red and is cut short there; it never cuts the walls or floor. The kit names such bins by the tool, e.g.
 `bin-4x1x4-pocket-wrench.stl`.
 
 Bins can also grow into the frame's partial cells (KrissGrab's spacerless extensions): push a bin
