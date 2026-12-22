@@ -58,6 +58,11 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
   thick round it. The radius (Off, 1, 1.5 or 2.5 mm; 1.5 by default) is the Kit panel's **Fillet**
   setting, saved with the plan, and shrinks to fit narrow compartments. Apart from that small
   outside rounding in a shaped bin's notch, a bin's outside, feet and stacking lip are unchanged.
+- Rounded outside corners: a bin's upright outer corners are rounded 3.75 mm (gridfinity-rebuilt's
+  radius) from the feet up through the stacking lip, extended and shaped bins included. Where two
+  walls meet in an L, the bend's outside is rounded about the inside fillet's centre, by that radius
+  plus the wall (1.2 mm with fillets Off), so the wall stays 1.2 mm thick round it; a wall's free end
+  is rounded right across.
   Over a floating edge, fillets are trimmed to the underside like the rest of the insides; the
   raised floor there meets the walls and dividers without a floor fillet.
 - Share links: **Copy Share Link** (⌥⌘C) puts a link on the clipboard that opens the whole plan in the web
@@ -138,7 +143,10 @@ radius that turns to 45°) or Step (a flat underside at a height). A floating si
 partial cells and needs nothing under them, so it clears a drawer wall's slope, fillet or lip, and a
 stacked bin can overhang a lower one. Its underside starts at the body's bottom (4.75 mm, above the
 4.2 mm frame) on the last whole cell's line and rises outward; the cavity floor follows it 1.2 mm
-above, and the profile is capped flat 4 mm under the bin's top. Chamfers of 45° or more and coves print
+above, and the profile is capped flat 4 mm under the bin's top. Where the underside comes in, its
+corners with the standing sides stay rounded 3.75 mm (the cavity's with them, so the wall keeps its
+thickness); where two floating sides meet, the corner starts as a sharp hip and rounds out as it
+rises (a cone, like the feet's corners), so it is never flatter than the profiles. Chamfers of 45° or more and coves print
 without supports; the editor and parts list say when a profile doesn't (a shallow chamfer, a flat
 over 5 mm, or a bin too short for the slope: a 45° edge over 26 mm needs 5u). Files are named by
 profile, e.g. `bin-1x2x5-r9-b26c45.stl` (c chamfer angle, v cove radius, s step height).

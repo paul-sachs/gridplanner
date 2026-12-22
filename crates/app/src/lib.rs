@@ -14,7 +14,7 @@ use gridplanner_core::{
     Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, Footprint, ItemKind, LIP, LONG_LINK, PITCH, Pad, Plan,
     Print, Printer, UNIT, Units, WallItem, from_link, session_from_json, session_to_json, share_link,
 };
-use gridplanner_render3d::{Camera, MAX_PITCH, Preset, Vec3, ray_plane_y};
+use gridplanner_render3d::{Camera, MAX_PITCH, MIN_PITCH, Preset, Vec3, ray_plane_y};
 use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, TextEdit, Tx, el};
 
 pub const SLOT: u32 = 7;
@@ -1319,6 +1319,37 @@ fn scene_fillets(s: &mut State, fillet: f64) {
     s.bin_view(false);
 }
 
+/// A 2 × 2 × 5 bin with walls meeting in an L (front-left compartment), a T and a wall standing
+/// free, its inside corners filleted `fillet` mm: the L's outside and the free wall's ends rounded.
+fn scene_rounded_walls(s: &mut State, fillet: f64) {
+    let mut p = Plan::new(Drawer { width: 260.0, depth: 200.0, height: 80.0, ..Drawer::default() });
+    let id = p.add(1, 1, 2, 2, 5, 2);
+    let line = |axis, at, from, to| Divider { axis, at, from, to };
+    p.edit_inside(id, |i, fp| {
+        let _ = i.add(fp, line(Axis::X, 42.0, 0.0, 42.0));
+        let _ = i.add(fp, line(Axis::Y, 42.0, 0.0, 42.0));
+        let _ = i.add(fp, line(Axis::Y, 21.0, 42.0, fp[1]));
+        let _ = i.add(fp, line(Axis::X, 21.0, 52.0, 74.0));
+    });
+    p.print.fillet = fillet;
+    *s = State::new(p);
+    s.edit_bin(id);
+    s.bin_view(false);
+}
+
+/// The demo's corner bin with floating edges, seen low from its back-right corner: the corners
+/// its cove and chamfer make with the standing sides rounded up the undersides.
+fn scene_rounded_floating(s: &mut State) {
+    scene_edges(s);
+    scene_editor_extended(s);
+    s.bin_view(false);
+    let mut cam = s.cam;
+    cam.yaw = 2.35;
+    cam.pitch = MIN_PITCH;
+    cam.dist *= 0.75;
+    s.fly_to(cam);
+}
+
 fn scene_open_link(s: &mut State) {
     let link = share_link(gridplanner_core::WEB_URL, &shaped_plan());
     s.link = Some(TextEdit::new(link));
@@ -1490,6 +1521,9 @@ pub fn start() {
                 scene_editor_extended(s);
                 s.bin_view(false);
             }),
+            ("rounded-walls", |s| scene_rounded_walls(s, gridplanner_core::Print::FILLET)),
+            ("rounded-walls-square", |s| scene_rounded_walls(s, 0.0)),
+            ("rounded-floating", scene_rounded_floating),
             ("fillets-shaped", |s| {
                 scene_fillets(s, gridplanner_core::Print::FILLET);
                 s.edit_bin(2);

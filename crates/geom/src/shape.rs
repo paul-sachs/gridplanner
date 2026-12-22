@@ -5,6 +5,8 @@ use boolmesh::prelude::*;
 use crate::Mesh;
 
 const SEG: usize = 8;
+/// The smallest rounded corner an outline keeps; a smaller one is left sharp.
+pub(crate) const ROUND_MIN: f64 = 0.3;
 
 /// One horizontal ring of a rounded-rectangle loft: height, half extents and corner radius.
 #[derive(Clone, Copy, Debug)]
@@ -129,13 +131,19 @@ pub(crate) struct Outline {
     corners: Vec<[f64; 2]>,
     /// Each corner's inward normals of the edges into and out of it, and whether it is convex.
     normals: Vec<([f64; 2], [f64; 2], bool)>,
-    r: f64,
+    /// Each convex corner's radius at inset 0.
+    r: Vec<f64>,
     fillet: Option<f64>,
 }
 
 impl Outline {
     /// `poly` is the outline at inset 0, before rounding.
     pub(crate) fn new(poly: &[[f64; 2]], r: f64, fillet: Option<f64>) -> Outline {
+        Outline::with_radii(poly, &vec![r; poly.len()], fillet)
+    }
+
+    /// Like [`Outline::new`] with each corner's own radius `r[k]` (used where it is convex).
+    pub(crate) fn with_radii(poly: &[[f64; 2]], r: &[f64], fillet: Option<f64>) -> Outline {
         let n = poly.len();
         let unit = |a: [f64; 2], b: [f64; 2]| {
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -149,18 +157,18 @@ impl Outline {
             let (d1, d2) = (unit(p, v), unit(v, q));
             let (n1, n2) = ([-d1[1], d1[0]], [-d2[1], d2[0]]);
             let convex = d1[0] * d2[1] - d1[1] * d2[0] > 0.0;
-            core.push([v[0] + r * (n1[0] + n2[0]), v[1] + r * (n1[1] + n2[1])]);
+            core.push([v[0] + r[k] * (n1[0] + n2[0]), v[1] + r[k] * (n1[1] + n2[1])]);
             normals.push((n1, n2, convex));
         }
-        Outline { core, corners: poly.to_vec(), normals, r, fillet }
+        Outline { core, corners: poly.to_vec(), normals, r: r.to_vec(), fillet }
     }
 
     /// The ring `inset` mm in from the rounded outline, at height `z`: the same number of points at
     /// every inset, so rings loft into each other.
     pub(crate) fn ring(&self, z: f64, inset: f64) -> Vec<[f64; 3]> {
-        let rho = (self.r - inset).max(0.3);
         let mut out = Vec::new();
-        for ((c, v), &(n1, n2, convex)) in self.core.iter().zip(&self.corners).zip(&self.normals) {
+        for (((c, v), &(n1, n2, convex)), r) in self.core.iter().zip(&self.corners).zip(&self.normals).zip(&self.r) {
+            let rho = (r - inset).max(ROUND_MIN);
             if let (false, Some(fr)) = (convex, self.fillet) {
                 // Tangent to both edges' insets: centred out past the corner, the same centre at
                 // every inset (bar a sliver kept where an outward inset would close the arc).
@@ -178,6 +186,16 @@ impl Outline {
                 for i in 0..=SEG / 2 {
                     let a = a0 + sweep * i as f64 / (SEG / 2) as f64;
                     out.push([o[0] + rho * a.cos(), o[1] + rho * a.sin(), z]);
+                }
+            } else if convex && r - inset <= ROUND_MIN + 1e-9 {
+                // Too small to round, at this inset: a sharp corner, with the arc's points spread
+                // along its edges.
+                let p = [v[0] + inset * (n1[0] + n2[0]), v[1] + inset * (n1[1] + n2[1])];
+                let (d1, d2) = ([n1[1], -n1[0]], [n2[1], -n2[0]]);
+                for i in 0..=SEG {
+                    let s = ROUND_MIN * (1.0 - 2.0 * i as f64 / SEG as f64);
+                    let d = if s >= 0.0 { [-d1[0] * s, -d1[1] * s] } else { [-d2[0] * s, -d2[1] * s] };
+                    out.push([p[0] + d[0], p[1] + d[1], z]);
                 }
             } else if convex {
                 let a0 = (-n1[1]).atan2(-n1[0]);

@@ -1,15 +1,19 @@
-//! Floating extension edges: the solids cut from a bin under a side whose extension hangs over
-//! its partial cell (see `gridplanner_core::EdgeProfile`), and the matching rise of its cavity's
-//! floor, so the overhang is a hollow ramp with an even floor rather than a solid block.
+//! Floating extension edges: the outline of a bin whose side's extension hangs over its partial
+//! cell (see `gridplanner_core::EdgeProfile`), coming in up the underside with its corners rounded
+//! like the bin's others, and the matching rise of its cavity's floor, so the overhang is a hollow
+//! ramp with an even floor rather than a solid block.
 
 use gridplanner_core::{EDGE_BASE, EdgeProfile, edge_cap};
 
-use crate::Mesh;
-use crate::shape::{loft_points, orient};
+use crate::shape::{Outline, ROUND_MIN, loft_points, loft_poly, orient};
+use crate::{BIN_CLEARANCE, BIN_RADIUS, Mesh};
 
 /// The floor over a floating edge is this thick, measured square to the underside (the bin's
 /// floor thickness).
 pub(crate) const EDGE_FLOOR: f64 = 1.2;
+/// Where an underside ends in a flat ceiling, the side comes back out to its face over this
+/// much height, so the outline's rings stay apart.
+const FLAT_RISE: f64 = 0.02;
 
 /// One floating side of a bin being built: which side (0 left, 1 front, 2 right, 3 back), where
 /// its last whole cell's grid line is in the build's coordinates, and its underside as (u, rise)
@@ -37,8 +41,58 @@ impl Floating {
             .collect()
     }
 
-    fn rises(&self) -> bool {
+    pub(crate) fn rises(&self) -> bool {
         self.under.iter().any(|p| p[1] > 1e-6)
+    }
+
+    /// The underside up to where it stops rising (any flat ceiling at its end left off).
+    fn rising(&self) -> &[[f64; 2]] {
+        let top = self.under.iter().map(|p| p[1]).fold(0.0, f64::max);
+        let end = self.under.iter().position(|p| p[1] >= top - 1e-9).map_or(0, |i| i + 1);
+        &self.under[..end]
+    }
+
+    /// The heights where the underside turns, where it reaches the outer face, where a corner
+    /// with another floating side starts to round (see [`Envelope::ring`]), and where a flat
+    /// ceiling at its end meets the face.
+    fn breaks(&self) -> Vec<f64> {
+        let pts = self.rising();
+        let mut out: Vec<f64> = pts.iter().map(|p| EDGE_BASE + p[1]).collect();
+        let face = self.width - BIN_CLEARANCE / 2.0;
+        for at in [face, face - (BIN_RADIUS - ROUND_MIN)] {
+            for s in pts.windows(2) {
+                let ([u0, r0], [u1, r1]) = (s[0], s[1]);
+                if u0 < at && u1 > at {
+                    out.push(EDGE_BASE + r0 + (at - u0) / (u1 - u0) * (r1 - r0));
+                }
+            }
+        }
+        if pts.len() < self.under.len()
+            && let Some(p) = pts.last()
+        {
+            out.push(EDGE_BASE + p[1] + FLAT_RISE);
+        }
+        out
+    }
+
+    /// How far out from the grid line the side's material reaches at height `z`: up to its
+    /// underside, or `None` above it, where the side stands whole.
+    fn reach(&self, z: f64) -> Option<f64> {
+        let pts = self.rising();
+        let h = z - EDGE_BASE;
+        let top = pts.last()?[1];
+        if !self.rises() || h > top + 1e-9 {
+            return None;
+        }
+        let mut best = f64::MIN;
+        for s in pts.windows(2) {
+            let ([u0, r0], [u1, r1]) = (s[0], s[1]);
+            if h >= r0 - 1e-9 && h <= r1 + 1e-9 {
+                let u = if r1 - r0 < 1e-12 { u1 } else { u0 + (h - r0).max(0.0) / (r1 - r0) * (u1 - u0) };
+                best = best.max(u);
+            }
+        }
+        Some(if best == f64::MIN { pts[0][0] } else { best })
     }
 
     /// The underside's rise above the body's bottom at `u` mm out from the grid line.
@@ -76,20 +130,6 @@ impl Floating {
         orient(loft_points(vec![ring(-reach), ring(reach)]))
     }
 
-    /// The solid under the underside, from below the feet up to the profile: cut from the bin.
-    pub fn under_cut(&self, reach: f64) -> Option<Mesh> {
-        if !self.rises() {
-            return None;
-        }
-        let end = self.width + 2.0;
-        let last = self.under.last()?[1];
-        let mut poly = vec![[0.0, -1.0]];
-        poly.extend(self.under.iter().map(|&[u, r]| [u, EDGE_BASE + r]));
-        poly.push([end, EDGE_BASE + last]);
-        poly.push([end, -1.0]);
-        Some(self.prism(&poly, reach))
-    }
-
     /// The underside moved square to itself by the floor's thickness, from a little inside the
     /// grid line: the solid taken out of the cavity so its floor follows the underside.
     pub fn floor_cut(&self, reach: f64) -> Option<Mesh> {
@@ -110,6 +150,67 @@ impl Floating {
         poly.extend(rest.iter().map(|&[u, r]| [u, EDGE_BASE + r]));
         poly.push([rest[rest.len() - 1][0], -1.0]);
         Some(self.prism(&poly, reach))
+    }
+}
+
+/// A bin's rounded outline (see [`Outline`]) whose floating sides follow their undersides: at
+/// each height a side's face comes in to where its material reaches, and the corners it makes
+/// with the sides beside it are rounded like the bin's others, radius `r` (`fillet` as there).
+pub(crate) struct Envelope<'a> {
+    pub poly: &'a [[f64; 2]],
+    pub r: f64,
+    pub fillet: Option<f64>,
+    pub sides: &'a [Floating],
+}
+
+impl Envelope<'_> {
+    /// The ring `inset` in from the outline at height `z`, each floating side's face brought in
+    /// `less` mm further than its underside. A corner between a face that comes in and one that
+    /// stands keeps its radius; between two that come in, its centre stays and its radius shrinks
+    /// by the lesser of the two, like the feet's chamfered corners, so the overhang there is no
+    /// flatter than the faces'.
+    fn ring(&self, z: f64, inset: f64, less: f64) -> Vec<[f64; 3]> {
+        let mut poly = self.poly.to_vec();
+        for f in self.sides {
+            let Some(u) = f.reach(z) else { continue };
+            let face = |v: f64| match f.side {
+                0 | 1 => v.max(f.line - u + less),
+                _ => v.min(f.line + u - less),
+            };
+            let k = f.side % 2;
+            for p in &mut poly {
+                p[k] = face(p[k]);
+            }
+        }
+        let radii: Vec<f64> = poly
+            .iter()
+            .zip(self.poly)
+            .map(|(p, q)| (self.r - (p[0] - q[0]).abs().min((p[1] - q[1]).abs())).max(0.0))
+            .collect();
+        Outline::with_radii(&poly, &radii, self.fillet).ring(z, inset)
+    }
+
+    /// A solid through rings (z, inset) bottom to top, with more rings between them wherever an
+    /// underside turns (insets interpolated), each floating face `less` mm in from its underside.
+    pub fn loft(&self, keys: &[(f64, f64)], less: f64) -> Mesh {
+        let mut breaks: Vec<f64> = self.sides.iter().flat_map(Floating::breaks).collect();
+        breaks.sort_by(f64::total_cmp);
+        let mut rings = Vec::new();
+        for w in keys.windows(2) {
+            let ((za, ia), (zb, ib)) = (w[0], w[1]);
+            rings.push(self.ring(za, ia, less));
+            let mut last = za;
+            for &z in &breaks {
+                if z > last + 1e-6 && z < zb - 1e-6 {
+                    rings.push(self.ring(z, ia + (ib - ia) * (z - za) / (zb - za), less));
+                    last = z;
+                }
+            }
+        }
+        if let Some(&(z, i)) = keys.last() {
+            rings.push(self.ring(z, i, less));
+        }
+        orient(loft_poly(rings))
     }
 }
 

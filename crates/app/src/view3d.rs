@@ -338,16 +338,16 @@ fn dividers(
     edge: Stroke,
 ) {
     let ext = plan.ext_mm(b);
+    let f = plan.print.fillet;
     for [x0, y0, z0, x1, y1, z1] in
-        gridplanner_geom::divider_boxes_edges(b.w as u32, b.d as u32, b.h, ext, &b.edges, &b.off, inside)
+        gridplanner_geom::divider_boxes_fillet(b.w as u32, b.d as u32, b.h, ext, &b.edges, &b.off, inside, f)
     {
         let lo = at + Vec3::new(x0 as f32, z0 as f32, y0 as f32) * scale;
         let hi = at + Vec3::new(x1 as f32, z1 as f32, y1 as f32) * scale;
         sc.cuboid(lo, hi, col);
         sc.box_edges(lo, hi, edge);
     }
-    let f = plan.print.fillet;
-    if inside.dividers.is_empty() || f <= 0.0 {
+    if inside.dividers.is_empty() {
         return;
     }
     let key = format!(
