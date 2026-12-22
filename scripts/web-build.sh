@@ -61,6 +61,10 @@ generated=$(cat "$out/index.html")
 js=$(sed -n "s/.*app\.js?v=\([0-9a-f]*\).*/\1/p" <<<"$generated" | head -1)
 wasm=$(sed -n "s/.*app_bg\.wasm?v=\([0-9a-f]*\).*/\1/p" <<<"$generated" | head -1)
 sed -e "s/__APP_JS__/$js/" -e "s/__APP_WASM__/$wasm/" crates/app/web/index.html >"$out/index.html"
+# The icons (assets/icon/build.sh makes them): favicons, the home-screen icon and the manifest.
+cp crates/app/web/favicon.ico crates/app/web/favicon.svg crates/app/web/apple-touch-icon.png \
+    crates/app/web/icon-192.png crates/app/web/icon-512.png crates/app/web/icon-maskable-512.png \
+    crates/app/web/site.webmanifest "$out/"
 if [ -z "$js" ] || [ -z "$wasm" ]; then
     echo "web-build: couldn't find the build hashes in Rune's page; the page loads without cache busting" >&2
 fi
