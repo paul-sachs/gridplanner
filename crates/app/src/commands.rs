@@ -19,6 +19,7 @@ pub enum Cmd {
     CopyLink,
     Setup,
     Export,
+    OpenInSlicer,
     Undo,
     Redo,
     Duplicate,
@@ -37,7 +38,7 @@ pub enum Cmd {
 }
 
 impl Cmd {
-    pub const ALL: [Cmd; 26] = [
+    pub const ALL: [Cmd; 27] = [
         Cmd::NewProject,
         Cmd::Projects,
         Cmd::Save,
@@ -49,6 +50,7 @@ impl Cmd {
         Cmd::CopyLink,
         Cmd::Setup,
         Cmd::Export,
+        Cmd::OpenInSlicer,
         Cmd::Undo,
         Cmd::Redo,
         Cmd::Duplicate,
@@ -79,6 +81,7 @@ impl Cmd {
             Cmd::CopyLink => "Copy Share Link",
             Cmd::Setup => "Drawer Setup…",
             Cmd::Export => "Export Kit…",
+            Cmd::OpenInSlicer => "Open Kit in Slicer",
             Cmd::Undo => "Undo",
             Cmd::Redo => "Redo",
             Cmd::Duplicate => "Duplicate Bin",
@@ -111,6 +114,7 @@ impl Cmd {
             Cmd::CopyLink => "⌥⌘C",
             Cmd::Setup => "⌘,",
             Cmd::Export => "⇧⌘E",
+            Cmd::OpenInSlicer => "⌘P",
             Cmd::Undo => "⌘Z",
             Cmd::Redo => "⇧⌘Z",
             Cmd::Duplicate => "⌘D",
@@ -140,6 +144,7 @@ impl Cmd {
             Cmd::CopyLink => "alt+cmd+c",
             Cmd::Setup => "cmd+comma",
             Cmd::Export => "shift+cmd+e",
+            Cmd::OpenInSlicer => "cmd+p",
             Cmd::Undo => "cmd+z",
             Cmd::Redo => "shift+cmd+z",
             Cmd::Duplicate => "cmd+d",
@@ -164,7 +169,8 @@ impl Cmd {
             | Cmd::ExportPlan
             | Cmd::CopyLink
             | Cmd::Setup
-            | Cmd::Export => "File",
+            | Cmd::Export
+            | Cmd::OpenInSlicer => "File",
             Cmd::Undo | Cmd::Redo => "Edit",
             Cmd::Duplicate | Cmd::Rotate | Cmd::Delete | Cmd::EditInside | Cmd::AddTab | Cmd::AddScoop => "Bin",
             Cmd::View3d | Cmd::ViewTop | Cmd::ViewSide | Cmd::Frame | Cmd::Reset | Cmd::Palette => "View",
@@ -183,8 +189,14 @@ impl Cmd {
             Cmd::NewProject | Cmd::Projects | Cmd::Save | Cmd::DuplicateProject | Cmd::RenameProject => {
                 s.projects.is_some()
             }
+            Cmd::OpenInSlicer => Cmd::OpenInSlicer.shown(),
             _ => true,
         }
+    }
+
+    /// Whether this build has it at all: the web build can't open a slicer.
+    pub fn shown(self) -> bool {
+        self != Cmd::OpenInSlicer || cfg!(not(target_arch = "wasm32"))
     }
 
     pub fn run(self, s: &mut State, tx: &mut Tx) {
@@ -203,7 +215,11 @@ impl Cmd {
             Cmd::ExportPlan => panels::export_plan(s, tx),
             Cmd::CopyLink => s.copy_share_link(tx),
             Cmd::Setup => s.overlay = Overlay::Setup,
-            Cmd::Export => s.overlay = Overlay::Export,
+            Cmd::Export => {
+                s.overlay = Overlay::Export;
+                s.slicer_menu = false;
+            }
+            Cmd::OpenInSlicer => panels::open_in_slicer(s, tx, None),
             Cmd::Undo => s.undo(),
             Cmd::Redo => s.redo(),
             Cmd::Duplicate => s.duplicate_selected(),
@@ -246,6 +262,7 @@ impl Cmd {
             _ if c('c') && e.mods.alt => Cmd::CopyLink,
             _ if c(',') => Cmd::Setup,
             _ if c('e') && e.mods.shift => Cmd::Export,
+            _ if c('p') && Cmd::OpenInSlicer.shown() => Cmd::OpenInSlicer,
             _ if c('d') => Cmd::Duplicate,
             _ if c('k') => Cmd::Palette,
             _ if c('1') => Cmd::View3d,
@@ -260,7 +277,7 @@ impl Cmd {
 /// window first, where `on_key` runs the same commands, so text fields keep ⌘Z and friends.
 pub fn native_menus(mut app: App<State>) -> App<State> {
     for menu in ["File", "Edit", "View", "Bin", "Help"] {
-        for cmd in Cmd::ALL.into_iter().filter(|c| c.menu() == menu) {
+        for cmd in Cmd::ALL.into_iter().filter(|c| c.menu() == menu && c.shown()) {
             let mut item = MenuItem::with_action(cmd.title(), move |s: &mut State, tx: &mut Tx| cmd.run(s, tx))
                 .id(format!("cmd-{cmd:?}").to_lowercase())
                 .menu(menu)
@@ -283,6 +300,8 @@ pub enum Act {
     Taller,
     Shorter,
     OpenProject(String),
+    /// Open the kit in this slicer (its key), and use it from now on.
+    OpenIn(&'static str),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -375,6 +394,14 @@ pub fn palette_items(s: &State, query: &str) -> Vec<Item> {
             }
         }
     }
+    if !query.trim().is_empty() {
+        for f in s.slicers.as_deref().unwrap_or(&[]) {
+            let title = format!("Open kit in {}", f.slicer().name);
+            if fuzzy(query, &title) {
+                out.push(Item { group: "Slicers", title, keys: "", act: Act::OpenIn(f.key) });
+            }
+        }
+    }
     for cmd in Cmd::ALL {
         if cmd != Cmd::Palette && cmd.enabled(s) && fuzzy(query, cmd.title()) {
             out.push(Item { group: "Commands", title: cmd.title().to_string(), keys: cmd.keys(), act: Act::Cmd(cmd) });
@@ -391,6 +418,7 @@ pub fn run_item(s: &mut State, act: &Act, tx: &mut Tx) {
         Act::Taller => s.resize_selected(0, 0, 1),
         Act::Shorter => s.resize_selected(0, 0, -1),
         Act::OpenProject(id) => s.open_project(id),
+        Act::OpenIn(key) => panels::open_in_slicer(s, tx, Some(key)),
     }
     s.bump();
 }
@@ -411,6 +439,32 @@ mod tests {
         assert!(titles("U 2x2").is_empty(), "a U needs three columns");
         assert!(titles("export").is_empty());
         assert!(palette_items(&s, "expo").iter().any(|i| i.act == Act::Cmd(Cmd::Export)));
+    }
+
+    #[test]
+    fn installed_slicers_are_in_the_palette_and_the_file_menu() {
+        let mut s = State::default();
+        assert!(palette_items(&s, "slicer").iter().any(|i| i.act == Act::Cmd(Cmd::OpenInSlicer)));
+        assert_eq!(Cmd::OpenInSlicer.menu(), "File");
+        assert!(Cmd::OpenInSlicer.shown() && Cmd::OpenInSlicer.enabled(&s));
+        let app = |key| crate::slicer::Found { key, path: format!("/Applications/{key}.app").into() };
+        s.slicers = Some(vec![app("flashstudio"), app("orca")]);
+        let rows: Vec<(String, Act)> = palette_items(&s, "open in")
+            .into_iter()
+            .filter(|i| i.group == "Slicers")
+            .map(|i| (i.title, i.act))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Open kit in Flash Studio".to_string(), Act::OpenIn("flashstudio")),
+                ("Open kit in OrcaSlicer".to_string(), Act::OpenIn("orca")),
+            ]
+        );
+        assert!(palette_items(&s, "").iter().all(|i| i.group != "Slicers"), "not listed until asked for");
+        assert_eq!(s.default_slicer().map(|f| f.key), Some("flashstudio"), "Paul's printer is a FlashForge");
+        s.last_slicer = Some("orca".into());
+        assert_eq!(s.default_slicer().map(|f| f.key), Some("orca"));
     }
 
     #[test]

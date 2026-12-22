@@ -205,6 +205,8 @@ impl State {
         next.autosave = self.autosave.take();
         next.estimate = std::mem::take(&mut self.estimate);
         next.projects = self.projects.take();
+        next.slicers = self.slicers.take();
+        next.last_slicer = self.last_slicer.take();
         *self = next;
     }
 

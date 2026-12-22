@@ -110,6 +110,7 @@ dependencies = [
  "gridplanner-render3d",
  "js-sys",
  "rune",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
