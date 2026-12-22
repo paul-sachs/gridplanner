@@ -6,6 +6,7 @@ pub(crate) mod input;
 pub(crate) mod panels;
 pub mod persist;
 pub mod projects;
+pub mod slicer;
 pub mod theme;
 mod view3d;
 #[cfg(target_arch = "wasm32")]
@@ -382,6 +383,12 @@ pub struct State {
     pub undo_toast: Option<String>,
     /// The toast showing and the clock time it appeared, to take it down after a while.
     pub toast_at: Option<(String, f64)>,
+    /// The slicers installed (desktop), once they've been looked for.
+    pub slicers: Option<Vec<slicer::Found>>,
+    /// The slicer picked last, from the app settings.
+    pub last_slicer: Option<String>,
+    /// The export panel's list of slicers is open.
+    pub slicer_menu: bool,
 }
 
 impl Default for State {
@@ -426,6 +433,9 @@ impl State {
             renaming: None,
             undo_toast: None,
             toast_at: None,
+            slicers: None,
+            last_slicer: None,
+            slicer_menu: false,
         };
         s.next_color = s.ed.plan.bins.len() as u8;
         s
@@ -585,7 +595,14 @@ impl State {
     pub fn toggle(&mut self, o: Overlay) {
         self.overlay = if self.overlay == o { Overlay::None } else { o };
         self.printer_open = false;
+        self.slicer_menu = false;
         self.bump();
+    }
+
+    /// The slicer "Open in slicer" uses: see [`slicer::default_slicer`].
+    pub fn default_slicer(&self) -> Option<&slicer::Found> {
+        let found = self.slicers.as_deref().unwrap_or(&[]);
+        slicer::default_slicer(found, self.last_slicer.as_deref(), self.plan().drawer.printer)
     }
 
     pub fn open_palette(&mut self) {
@@ -1158,6 +1175,14 @@ pub fn sample_plan() -> Plan {
         let _ = i.add(s, line(Axis::X, 42.0, 0.0, s[0]));
     });
     p
+}
+
+/// The export panel on a Mac with Paul's two slicers (Flash Studio, OrcaSlicer).
+fn scene_slicers(s: &mut State, menu: bool) {
+    let app = |key, name: &str| slicer::Found { key, path: format!("/Applications/{name}.app").into() };
+    s.slicers = Some(vec![app("flashstudio", "Flash Studio"), app("orca", "OrcaSlicer")]);
+    s.overlay = Overlay::Export;
+    s.slicer_menu = menu;
 }
 
 fn scene_extended(s: &mut State) {
@@ -1742,6 +1767,8 @@ pub fn start() {
                 scene_editor(s);
                 s.status = Some("No room for a scoop: every outer wall of this bin already has one".into());
             }),
+            ("export-slicer", |s| scene_slicers(s, false)),
+            ("export-slicer-menu", |s| scene_slicers(s, true)),
             ("toast-export", |s| {
                 s.overlay = Overlay::Export;
                 s.status = Some("Exported the kit to gridplanner-kit.zip".into());
@@ -1755,7 +1782,7 @@ pub fn start() {
         poll: Some(|s: &mut State, clock, tx: &mut Tx| {
             let plan = s.ed.plan.clone();
             let toast = toast_timer(s, clock, tx);
-            s.estimate.poll(&plan) | toast
+            s.estimate.poll(&plan) | toast | take_slicers(s)
         }),
         ..AppSpec::new("GridPlanner", (1280.0, 800.0), State::default, view)
     };
@@ -1778,6 +1805,10 @@ pub fn start() {
         app = commands::native_menus(app);
     }
     #[cfg(not(target_arch = "wasm32"))]
+    if !rune::is_headless() {
+        slicer::start_detecting();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(dir) = persist::library_dir().filter(|_| !rune::is_headless()) {
         app = app
             .init(move || persist::initial(dir))
@@ -1793,6 +1824,22 @@ pub fn start() {
             });
     }
     app.run();
+}
+
+/// Takes the slicers found in the background, and the one picked last; true when they landed.
+fn take_slicers(s: &mut State) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.slicers.is_none()
+        && let Some(found) = slicer::detected()
+    {
+        s.slicers = Some(found.to_vec());
+        if s.last_slicer.is_none() {
+            s.last_slicer = persist::library_dir().and_then(|d| slicer::load_last(&d));
+        }
+        return true;
+    }
+    let _ = s;
+    false
 }
 
 #[cfg(test)]

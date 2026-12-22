@@ -1455,7 +1455,7 @@ fn app_menu(s: &State, u: UiTheme) -> El {
             c = c.child(sep(u).my(4.0));
         }
         c = c.child(caps(u, menu).px(10.0).py(4.0));
-        for cmd in Cmd::ALL.into_iter().filter(|c| c.menu() == menu) {
+        for cmd in Cmd::ALL.into_iter().filter(|c| c.menu() == menu && c.shown()) {
             c = c.child(
                 menu_row(u, format!("menu-{cmd:?}").to_lowercase(), cmd.title(), cmd.keys(), cmd.enabled(s), false)
                     .on_press(move |s: &mut State, tx: &mut Tx| cmd.run(s, tx)),
@@ -1891,20 +1891,168 @@ fn export_panel(s: &State, u: UiTheme, window: (f32, f32)) -> El {
                 .gap(12.0)
                 .child(kit_section(s, u))
                 .scroll(ScrollSpec::default())
-                .h((window.1 - BAR_H - 120.0).clamp(160.0, 640.0)),
+                .h((window.1 - BAR_H - 120.0 - foot_extra(s)).clamp(160.0, 640.0)),
         )
+        .child(export_foot(s, u))
+}
+
+/// How much taller the desktop footer is than the web one (its hint line, and the slicer list).
+fn foot_extra(s: &State) -> f32 {
+    if cfg!(target_arch = "wasm32") {
+        return 0.0;
+    }
+    let found = s.slicers.as_ref().map_or(0, Vec::len).max(1) as f32;
+    50.0 + if s.slicer_menu { 80.0 + 28.0 * found } else { 0.0 }
+}
+
+/// On the web: what Export downloads, and Export.
+#[cfg(target_arch = "wasm32")]
+fn export_foot(s: &State, u: UiTheme) -> El {
+    row()
+        .key("export-foot")
+        .w_full()
+        .padding(GAP)
+        .border_sides([1.0, 0.0, 0.0, 0.0], u.line)
+        .child(note(u, export_help(s.plan().print.export)).grow(1.0).mr(10.0))
+        .child(primary(u, "export-go", "Export…").on_press(|s: &mut State, tx: &mut Tx| {
+            s.overlay = Overlay::None;
+            export_kit(s, tx)
+        }))
+}
+
+/// On desktop: Export… to save the kit, and "Open in <slicer> ▾", whose menu lists the slicers
+/// installed.
+#[cfg(not(target_arch = "wasm32"))]
+fn export_foot(s: &State, u: UiTheme) -> El {
+    let printer = s.plan().drawer.printer.name();
+    let default = s.default_slicer();
+    let hint = match default {
+        Some(f) if f.slicer().plates => {
+            format!(
+                "Opens the 3MF in {}. Pick the {printer} there: the plates are laid out for its bed",
+                f.slicer().name
+            )
+        }
+        Some(f) => format!("{} doesn't read plates, so it gets the kit's STLs", f.slicer().name),
+        None if s.slicers.is_some() => "No slicer found, so this saves the 3MF project instead".to_string(),
+        None => "Opens the 3MF project in your slicer".to_string(),
+    };
+    let label = default.map_or("Open in slicer".to_string(), |f| format!("Open in {}", f.slicer().name));
+    let split = row()
+        .key("slicer-split")
+        .gap(1.0)
         .child(
-            row()
-                .key("export-foot")
-                .w_full()
-                .padding(GAP)
-                .border_sides([1.0, 0.0, 0.0, 0.0], u.line)
-                .child(note(u, export_help(s.plan().print.export)).grow(1.0).mr(10.0))
-                .child(primary(u, "export-go", "Export…").on_press(|s: &mut State, tx: &mut Tx| {
-                    s.overlay = Overlay::None;
-                    export_kit(s, tx)
-                })),
+            primary(u, "slicer-go", &label)
+                .help("Write the kit to a temporary folder and open it in the slicer")
+                .on_press(|s: &mut State, tx: &mut Tx| open_in_slicer(s, tx, None)),
         )
+        .child(primary(u, "slicer-more", "▾").px(9.0).label("Choose a slicer").on_press(|s: &mut State| {
+            s.slicer_menu = !s.slicer_menu;
+            s.bump();
+        }));
+    let buttons = row()
+        .key("export-buttons")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(button(u, "export-go", "Export…", true).help(export_help(s.plan().print.export)).on_press(
+            |s: &mut State, tx: &mut Tx| {
+                s.overlay = Overlay::None;
+                export_kit(s, tx)
+            },
+        ))
+        .child(el().grow(1.0))
+        .child(split);
+    let mut foot = col().key("export-foot").w_full().padding(GAP).gap(10.0).border_sides([1.0, 0.0, 0.0, 0.0], u.line);
+    if s.slicer_menu {
+        foot = foot.child(slicer_menu(s, u));
+    }
+    foot.child(note(u, &hint)).child(buttons)
+}
+
+/// The installed slicers, the default one checked, and Save 3MF….
+#[cfg(not(target_arch = "wasm32"))]
+fn slicer_menu(s: &State, u: UiTheme) -> El {
+    let mut c = col()
+        .key("slicer-menu")
+        .w_full()
+        .padding(4.0)
+        .radius(u.radius_small)
+        .fill(u.chip)
+        .border(1.0, u.chip_line)
+        .child(caps(u, "Open in").px(10.0).py(4.0));
+    let current = s.default_slicer().map(|f| f.key);
+    let found = s.slicers.as_deref().unwrap_or(&[]);
+    if found.is_empty() {
+        c = c.child(menu_row(u, "slicer-none".into(), "No slicer found", "", false, false));
+    }
+    for f in found {
+        let (key, sl) = (f.key, f.slicer());
+        let on = current == Some(key);
+        c = c.child(
+            menu_row(u, format!("slicer-{key}"), sl.name, sl.takes(), true, false)
+                .fill(if on { u.toggled } else { Color::TRANSPARENT })
+                .checked(on)
+                .help(f.path.display().to_string())
+                .on_press(move |s: &mut State, tx: &mut Tx| open_in_slicer(s, tx, Some(key))),
+        );
+    }
+    c.child(sep(u).my(4.0)).child(menu_row(u, "slicer-save".into(), "Save 3MF Project…", "", true, false).on_press(
+        |s: &mut State, tx: &mut Tx| {
+            s.overlay = Overlay::None;
+            s.slicer_menu = false;
+            save_kit(tx, ExportFormat::ThreeMf)
+        },
+    ))
+}
+
+/// The open project's name, for the kit's file name.
+#[cfg(not(target_arch = "wasm32"))]
+fn project_name(s: &State) -> String {
+    s.projects
+        .as_ref()
+        .and_then(|p| p.lib.current.as_deref().and_then(|id| p.lib.get(id)))
+        .map_or_else(|| "GridPlanner".to_string(), |m| m.name.clone())
+}
+
+/// Opens the kit in `key` (remembered as the slicer to use from now on), or in the default one;
+/// with no slicer installed, offers to save the 3MF project instead.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_in_slicer(s: &mut State, tx: &mut Tx, key: Option<&'static str>) {
+    use crate::slicer;
+    s.overlay = Overlay::None;
+    s.slicer_menu = false;
+    let settings = crate::persist::library_dir().filter(|_| !rune::is_headless());
+    if s.slicers.is_none() {
+        s.slicers = Some(if rune::is_headless() { Vec::new() } else { slicer::detected_now().to_vec() });
+        if s.last_slicer.is_none() {
+            s.last_slicer = settings.as_deref().and_then(slicer::load_last);
+        }
+    }
+    if let Some(k) = key {
+        s.last_slicer = Some(k.to_string());
+        if let Some(dir) = &settings
+            && let Err(e) = slicer::save_last(dir, k)
+        {
+            eprintln!("gridplanner: couldn't remember the slicer in {}: {e}", dir.display());
+        }
+    }
+    let Some(found) = s.default_slicer().cloned() else {
+        s.status = Some("No slicer found: save the 3MF project and open it in yours".to_string());
+        save_kit(tx, ExportFormat::ThreeMf);
+        return;
+    };
+    s.status = Some(match slicer::send(s.plan(), &project_name(s), &found) {
+        Ok(done) => done,
+        Err(e) => format!("Couldn't open {}: {e}", found.slicer().name),
+    });
+    s.bump();
+}
+
+/// On the web there's no slicer to open: the kit downloads.
+#[cfg(target_arch = "wasm32")]
+pub fn open_in_slicer(s: &mut State, tx: &mut Tx, _: Option<&'static str>) {
+    export_kit(s, tx)
 }
 
 fn options(title: &str, name: &str, kind: &str, ext: &str) -> FileDialogOptions {
@@ -1968,7 +2116,12 @@ pub fn export_kit(s: &mut State, _: &mut Tx) {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn export_kit(s: &mut State, tx: &mut Tx) {
-    let format = s.plan().print.export;
+    save_kit(tx, s.plan().print.export)
+}
+
+/// Saves the kit in `format` where the user picks.
+#[cfg(not(target_arch = "wasm32"))]
+fn save_kit(tx: &mut Tx, format: ExportFormat) {
     let (name, kind, ext) = kit_name(format);
     let title = if format == ExportFormat::ThreeMf { "Export print project" } else { "Export printable kit" };
     tx.pick_save_file(options(title, name, kind, ext), move |s: &mut State, r: FileHandleResult, _: &mut Tx| {

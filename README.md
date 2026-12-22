@@ -92,6 +92,16 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
     tall parts grouped). Objects are named as in the parts list. On the A1/P1/X1 preset parts keep clear
     of the P1/X1 front-left exclusion zone when they can; a full 252 × 252 baseplate piece can't.
   - "Both" is one zip holding the STLs, the parts list and `gridplanner-kit.3mf`.
+- Open in slicer (⌘P, desktop on macOS): **Open in <slicer> ▾** in the Kit panel writes the 3MF to
+  `$TMPDIR/GridPlanner/<project>-kit.3mf` and opens it with `open -a`. Flash Studio, OrcaSlicer and
+  Bambu Studio get the 3MF with its plates; PrusaSlicer and Cura, which ignore plates, get the STLs.
+  Slicers are found by bundle ID (Spotlight, then /Applications and ~/Applications). The default is
+  the one picked last (kept in `settings.json` beside the project library), else the printer maker's
+  own, else Flash Studio, OrcaSlicer, Bambu Studio, PrusaSlicer, Cura. With none installed it offers
+  Save 3MF Project… instead. Kits older than a day are cleared from that folder. The slicer uses its
+  own printer, filament and process presets, so pick the plan's printer there. The web build
+  downloads the kit as before. `cargo run -p gridplanner --example open_in_slicer -- [plan.json]
+  [flashstudio|orca|bambu|prusa|cura]` does the same without the UI.
 - Print totals: the Kit panel and `parts-list.txt` list each plate with its parts, filament and rough
   print time, plus totals (parts, grams, metres, pins to cut). Material (PLA/PETG/ABS/ASA density),
   infill and wall count are settings saved with the plan. Filament is estimated by slicing each mesh
