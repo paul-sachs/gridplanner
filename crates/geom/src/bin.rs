@@ -5,11 +5,11 @@
 use boolmesh::prelude::{Manifold, OpType, compute_boolean};
 use gridplanner_core::{
     Axis, DIVIDER_T, Divider, EDGE_BASE, EdgeProfile, Facing, Footprint, INSIDE_DROP, INSIDE_MIN_UNITS, Inside,
-    ItemKind, LIP, PITCH, Print, StopKind, UNIT,
+    ItemKind, LIP, PITCH, Print, StopKind, UNIT, WallItem,
 };
 
 use crate::Mesh;
-use crate::edge::{EDGE_FLOOR, Floating, clip_boxes};
+use crate::edge::{EDGE_FLOOR, Envelope, Floating, clip_boxes};
 use crate::shape::{Outline, Ring, cuboid, inset, loft, loft_points, loft_poly, mesh, orient, solid, subtract, union};
 
 /// Each bin is this much smaller than its cells, in total per axis.
@@ -34,6 +34,9 @@ const WALL_REACH: f64 = BIN_CLEARANCE / 2.0 + 0.7;
 /// Insides are trimmed to the bin's outline inset this far, so nothing pokes through the walls'
 /// rounded corners.
 const CLIP_INSET: f64 = 0.6;
+/// Over a floating side the cavity stays this far in from the outline (just outside its walls),
+/// so round the corners the underside rounds the walls keep their thickness.
+const KEEP_INSET: f64 = 1.15;
 
 /// A wall's inner face, in from the grid edge it stands on.
 const FACE: f64 = BIN_CLEARANCE / 2.0 + WALL;
@@ -93,17 +96,29 @@ pub fn divider_boxes_shape(
     off: &[[i32; 2]],
     inside: &Inside,
 ) -> Vec<[f64; 6]> {
+    divider_boxes_with(gx, gy, units, ext, off, inside, Print::FILLET)
+}
+
+/// The straight runs of a bin's dividers as boxes, cut back where a bend or a free end is rounded
+/// (see [`divider_fillets_preview`]), for a bin whose inside corners are filleted `fillet`.
+fn divider_boxes_with(
+    gx: u32,
+    gy: u32,
+    units: u32,
+    ext: [f64; 4],
+    off: &[[i32; 2]],
+    inside: &Inside,
+    fillet: f64,
+) -> Vec<[f64; 6]> {
     if units < INSIDE_MIN_UNITS {
         return Vec::new();
     }
     let f = footprint(gx, gy, ext);
     let (z0, z1) = (CAVITY_FLOOR - 0.1, inside_top(units));
-    walls(gx, gy, ext, off, inside)
+    layout(gx, gy, units, ext, off, inside, fillet)
+        .rects
         .iter()
-        .map(|w| {
-            let [x0, y0, x1, y1] = w.rect();
-            [x0 + f[0], y0 + f[1], z0, x1 + f[0], y1 + f[1], z1]
-        })
+        .map(|&[x0, y0, x1, y1]| [x0 + f[0], y0 + f[1], z0, x1 + f[0], y1 + f[1], z1])
         .collect()
 }
 
@@ -168,7 +183,23 @@ pub fn divider_boxes_edges(
     off: &[[i32; 2]],
     inside: &Inside,
 ) -> Vec<[f64; 6]> {
-    let boxes = divider_boxes_shape(gx, gy, units, ext, off, inside);
+    divider_boxes_fillet(gx, gy, units, ext, edges, off, inside, Print::FILLET)
+}
+
+/// [`divider_boxes_edges`] for a bin whose inside corners are filleted `fillet` (which decides how
+/// far a wall's box stops short of a bend it rounds).
+#[allow(clippy::too_many_arguments)]
+pub fn divider_boxes_fillet(
+    gx: u32,
+    gy: u32,
+    units: u32,
+    ext: [f64; 4],
+    edges: &[EdgeProfile; 4],
+    off: &[[i32; 2]],
+    inside: &Inside,
+    fillet: f64,
+) -> Vec<[f64; 6]> {
+    let boxes = divider_boxes_with(gx, gy, units, ext, off, inside, fillet);
     let (hw, hd) = (gx.max(1) as f64 * PITCH / 2.0, gy.max(1) as f64 * PITCH / 2.0);
     let sides = Floating::sides(ext.map(|e| e.max(0.0)), edges, units.max(1), [-hw, -hd, hw, hd]);
     clip_boxes(boxes, &sides, 2.0)
@@ -187,15 +218,20 @@ pub fn divider_fillets(
     inside: &Inside,
     fillet: f64,
 ) -> Vec<Mesh> {
+    if units < INSIDE_MIN_UNITS {
+        return Vec::new();
+    }
+    let f = footprint(gx, gy, ext);
     let (z0, z1) = (CAVITY_FLOOR - 0.1, inside_top(units));
-    fillet_corners(gx, gy, units, ext, off, inside, fillet)
+    layout(gx, gy, units, ext, off, inside, fillet)
+        .corners
         .into_iter()
-        .map(|(p, q, r)| corner_fillet(p, q, r, z0, z1))
+        .map(|(p, q, r)| corner_fillet([p[0] + f[0], p[1] + f[1]], q, r, z0, z1))
         .collect()
 }
 
-/// Where [`divider_fillets`] puts its fillets: each corner's point (about the whole cells'
-/// centre), the quadrant it opens to (±1, ±1) and its radius.
+/// Where [`divider_fillets`] puts its fillets: each corner's point (in mm from the footprint's
+/// corner), the quadrant it opens to (±1, ±1) and its radius.
 fn fillet_corners(
     gx: u32,
     gy: u32,
@@ -208,7 +244,6 @@ fn fillet_corners(
     if units < INSIDE_MIN_UNITS || fillet < FILLET_MIN || inside.dividers.is_empty() {
         return Vec::new();
     }
-    let f = footprint(gx, gy, ext);
     let fp = Footprint::new(gx.max(1) as i32, gy.max(1) as i32, ext.map(|e| e.max(0.0)), off);
     let walls = walls(gx, gy, ext, off, inside);
     let rects: Vec<[f64; 4]> = walls.iter().map(Wall::rect).collect();
@@ -259,16 +294,16 @@ fn fillet_corners(
                 free(s, k, q[k]).min(run[k])
             };
             let r = fillet.min(step(0) / 2.0 - 0.05).min(step(1) / 2.0 - 0.05);
-            (r >= FILLET_MIN).then_some(([p[0] + f[0], p[1] + f[1]], q, r))
+            (r >= FILLET_MIN).then_some((p, q, r))
         })
         .collect()
 }
 
-/// The fillets a bin's dividers get, for drawing over [`divider_boxes_edges`]'s boxes: the
-/// upright ones of [`divider_fillets`] and each divider again with its foot flared into the floor,
-/// as one mesh of overlapping solids in the same frame. Over a floating side, as there, upright
-/// fillets stand on the underside and dividers lose their flare, so nothing shows under the
-/// overhang.
+/// The rounded pieces and fillets a bin's dividers get, for drawing over
+/// [`divider_boxes_fillet`]'s boxes: their bends and free ends, the upright fillets of
+/// [`divider_fillets`] and each divider again with its foot flared into the floor, as one mesh of
+/// overlapping solids in the same frame. Over a floating side, as there, these stand on the
+/// underside and lose their flare, so nothing shows under the overhang.
 #[allow(clippy::too_many_arguments)]
 pub fn divider_fillets_preview(
     gx: u32,
@@ -280,53 +315,319 @@ pub fn divider_fillets_preview(
     inside: &Inside,
     fillet: f64,
 ) -> Mesh {
-    if units < INSIDE_MIN_UNITS || fillet < FILLET_MIN || inside.dividers.is_empty() {
+    if units < INSIDE_MIN_UNITS || inside.dividers.is_empty() {
         return Mesh::default();
     }
     let f = footprint(gx, gy, ext);
-    let fp = Footprint::new(gx.max(1) as i32, gy.max(1) as i32, ext.map(|e| e.max(0.0)), off);
     let (hw, hd) = (gx.max(1) as f64 * PITCH / 2.0, gy.max(1) as f64 * PITCH / 2.0);
     let sides: Vec<Floating> = Floating::sides(ext.map(|e| e.max(0.0)), edges, units.max(1), [-hw, -hd, hw, hd])
         .into_iter()
-        .filter(|s| s.under.iter().any(|p| p[1] > 1e-6))
+        .filter(Floating::rises)
         .collect();
-    // For each rising side: the axis across it, the u of a coordinate, and where the overhang's
-    // floor begins.
+    // For each rising side: the axis across it, and which way is out.
     let across = |s: &Floating| {
         let axis = if s.side.is_multiple_of(2) { 0 } else { 1 };
         let sign = if s.side < 2 { -1.0 } else { 1.0 };
         (axis, sign)
     };
-    let walls = walls(gx, gy, ext, off, inside);
-    let rfs = floor_fillets(&fp, &walls, fillet);
-    let (z0, z1) = (CAVITY_FLOOR - 0.1, inside_top(units));
-    let flares = walls.iter().zip(rfs).filter(|(_, rf)| *rf >= FILLET_MIN).filter_map(|(w, rf)| {
-        let [x0, y0, x1, y1] = w.rect();
-        let mut r = [x0 + f[0], y0 + f[1], x1 + f[0], y1 + f[1]];
+    // Where something reaching from `lo` to `hi` (about the whole cells' centre) must stand, to
+    // stay above every underside.
+    let bottom = |lo: [f64; 2], hi: [f64; 2], z0: f64| {
+        let mut z = z0;
         for s in &sides {
             let (axis, sign) = across(s);
-            let cut = s.line - sign * EDGE_FLOOR;
-            if sign > 0.0 {
-                r[axis + 2] = r[axis + 2].min(cut);
-            } else {
-                r[axis] = r[axis].max(cut);
-            }
-        }
-        (r[2] - r[0] > 0.5 && r[3] - r[1] > 0.5).then(|| filleted_divider(r, w.d.axis, rf, z0, z1))
-    });
-    let corners = fillet_corners(gx, gy, units, ext, off, inside, fillet).into_iter().filter_map(|(p, q, r)| {
-        let mut bottom = z0;
-        for s in &sides {
-            let (axis, sign) = across(s);
-            let u = [p[axis] - q[axis] * FILLET_BACK, p[axis] + q[axis] * r].map(|v| sign * (v - s.line));
+            let u = [lo[axis], hi[axis]].map(|v| sign * (v - s.line));
             let u = u[0].max(u[1]);
             if u > -EDGE_FLOOR {
-                bottom = bottom.max(EDGE_BASE + s.rise_at(u));
+                z = z.max(EDGE_BASE + s.rise_at(u));
             }
         }
-        (bottom < z1 - 0.1).then(|| corner_fillet(p, q, r, bottom, z1))
+        z
+    };
+    let l = layout(gx, gy, units, ext, off, inside, fillet);
+    let (z0, z1) = (CAVITY_FLOOR - 0.1, inside_top(units));
+    let flares =
+        l.walls.iter().zip(&l.rects).zip(&l.rfs).filter(|(_, rf)| **rf >= FILLET_MIN).filter_map(|((w, r), &rf)| {
+            let mut r = [r[0] + f[0], r[1] + f[1], r[2] + f[0], r[3] + f[1]];
+            for s in &sides {
+                let (axis, sign) = across(s);
+                let cut = s.line - sign * EDGE_FLOOR;
+                if sign > 0.0 {
+                    r[axis + 2] = r[axis + 2].min(cut);
+                } else {
+                    r[axis] = r[axis].max(cut);
+                }
+            }
+            (r[2] - r[0] > 0.5 && r[3] - r[1] > 0.5).then(|| filleted_divider(r, w.d.axis, rf, z0, z1))
+        });
+    let corners = l.corners.iter().filter_map(|&(p, q, r)| {
+        let p = [p[0] + f[0], p[1] + f[1]];
+        let ends = [p[0] - q[0] * FILLET_BACK, p[1] - q[1] * FILLET_BACK];
+        let far = [p[0] + q[0] * r, p[1] + q[1] * r];
+        let lo = [ends[0].min(far[0]), ends[1].min(far[1])];
+        let hi = [ends[0].max(far[0]), ends[1].max(far[1])];
+        let b = bottom(lo, hi, z0);
+        (b < z1 - 0.1).then(|| corner_fillet(p, q, r, b, z1))
     });
-    Mesh::concat(flares.chain(corners))
+    let joints = l.joints.iter().filter_map(|j| {
+        let j = j.moved([f[0], f[1]]);
+        let (lo, hi) = j.bounds();
+        let b = bottom(lo, hi, z0);
+        (b < z1 - 0.1).then(|| Mesh::concat(j.solids(b, z1, b <= z0)))
+    });
+    Mesh::concat(flares.chain(corners).chain(joints))
+}
+
+/// How a bin's dividers are built, in mm from the footprint's corner.
+struct Layout {
+    walls: Vec<Wall>,
+    /// Each wall's box [x0, y0, x1, y1], cut back where a joint rounds it.
+    rects: Vec<[f64; 4]>,
+    /// Each wall's floor fillet.
+    rfs: Vec<f64>,
+    /// The upright fillets in inside corners (see [`fillet_corners`]), bar those of bends.
+    corners: Vec<([f64; 2], [f64; 2], f64)>,
+    joints: Vec<Joint>,
+}
+
+/// Where a divider's box gives way to a rounded piece. `rf` is its floor fillet.
+#[derive(Clone, Copy, Debug)]
+enum Joint {
+    /// Two walls meeting in an L, opening to quadrant `q` (±1, ±1): the inside corner rounded
+    /// `ri` about `c` (the inside corner's fillet, or sharp), the outside `ri` plus the wall's
+    /// thickness about the same centre, so the wall keeps its thickness round the bend.
+    Bend { c: [f64; 2], q: [f64; 2], ri: f64, rf: f64 },
+    /// A wall ending free, rounded right across about `c` on its line, facing `dir`.
+    Tip { c: [f64; 2], dir: [f64; 2], rf: f64 },
+}
+
+/// A rounded piece runs on this far straight into the walls it joins, so it overlaps them.
+const JOINT_OVERLAP: f64 = 0.3;
+
+/// The unit vector at angle `a`, exact on the axes.
+fn unit(a: f64) -> [f64; 2] {
+    let snap = |v: f64| if v.abs() < 1e-12 { 0.0 } else { v };
+    [snap(a.cos()), snap(a.sin())]
+}
+
+impl Joint {
+    fn moved(self, o: [f64; 2]) -> Joint {
+        let m = |c: [f64; 2]| [c[0] + o[0], c[1] + o[1]];
+        match self {
+            Joint::Bend { c, q, ri, rf } => Joint::Bend { c: m(c), q, ri, rf },
+            Joint::Tip { c, dir, rf } => Joint::Tip { c: m(c), dir, rf },
+        }
+    }
+
+    /// Its centre, the outside radius, the angles it sweeps and the arc segments it takes.
+    fn sweep(&self) -> ([f64; 2], f64, f64, f64, usize) {
+        use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+        match *self {
+            Joint::Bend { c, q, ri, .. } => {
+                let mid = (-q[1]).atan2(-q[0]);
+                (c, ri + DIVIDER_T, mid - FRAC_PI_4, mid + FRAC_PI_4, 4)
+            }
+            Joint::Tip { c, dir, .. } => {
+                let mid = dir[1].atan2(dir[0]);
+                (c, DIVIDER_T / 2.0, mid - FRAC_PI_2, mid + FRAC_PI_2, 8)
+            }
+        }
+    }
+
+    /// The box it stays within, flares included.
+    fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+        let (c, ro, ..) = self.sweep();
+        let rf = match *self {
+            Joint::Bend { rf, .. } | Joint::Tip { rf, .. } => rf,
+        };
+        let e = ro + rf;
+        ([c[0] - e, c[1] - e], [c[0] + e, c[1] + e])
+    }
+
+    /// The piece from `z0` to `z1` and, if `flared`, its foot's flares into the floor, as
+    /// overlapping solids.
+    fn solids(&self, z0: f64, z1: f64, flared: bool) -> Vec<Mesh> {
+        let (c, ro, a0, a1, n) = self.sweep();
+        let (ri, rf) = match *self {
+            Joint::Bend { ri, rf, .. } => (ri, rf),
+            Joint::Tip { rf, .. } => (0.0, rf),
+        };
+        let at = |r: f64, a: f64| {
+            let u = unit(a);
+            [c[0] + r * u[0], c[1] + r * u[1]]
+        };
+        let angle = |i: usize| a0 + (a1 - a0) * i as f64 / n as f64;
+        // Back along the walls from each end of the arcs.
+        let (u0, u1) = (unit(a0), unit(a1));
+        let (t0, t1) =
+            ([u0[1] * JOINT_OVERLAP, -u0[0] * JOINT_OVERLAP], [-u1[1] * JOINT_OVERLAP, u1[0] * JOINT_OVERLAP]);
+        let back = |p: [f64; 2], t: [f64; 2]| [p[0] + t[0], p[1] + t[1]];
+        let mut poly = vec![back(at(ro, a0), t0)];
+        poly.extend((0..=n).map(|i| at(ro, angle(i))));
+        poly.push(back(at(ro, a1), t1));
+        if let Joint::Bend { .. } = self {
+            poly.push(back(at(ri, a1), t1));
+            if ri >= 0.05 {
+                poly.extend((0..=n).rev().map(|i| at(ri, angle(i))));
+            } else {
+                poly.push(c);
+            }
+            poly.push(back(at(ri, a0), t0));
+        }
+        let ring = |z: f64| poly.iter().map(|p| [p[0], p[1], z]).collect::<Vec<_>>();
+        let mut parts = vec![orient(loft_poly(vec![ring(z0), ring(z1)]))];
+        if flared {
+            // Its flares run on past the arcs into the walls' flares, kept a little smaller than
+            // those (and sunk a little into the floor) so the two never share a face.
+            let (b0, b1) = (a0 - FLARE_OVERLAP, a1 + FLARE_OVERLAP);
+            let outer = flare(ro, 1.0, rf, z0);
+            if !outer.is_empty() {
+                parts.push(lathe(c, &outer, b0, b1, n + 2));
+            }
+            // Inside a bend, as far as there is room before its centre.
+            if ri >= 0.05 {
+                let inner = flare(ri, -1.0, rf.min(ri - 0.15), z0);
+                if !inner.is_empty() {
+                    parts.push(lathe(c, &inner, b0, b1, n + 2));
+                }
+            }
+        }
+        parts
+    }
+}
+
+/// A joint's flares sweep this far (radians) past its arcs, into the walls' flares.
+const FLARE_OVERLAP: f64 = 0.1;
+
+/// The (radius, z) section of a floor fillet `rf` at the foot of a face at radius `r0`, on its
+/// outside (`s` 1) or inside (`s` -1), reaching back into the wall; smaller by a margin than the
+/// walls' own (see [`Joint::solids`]). Empty if too small to keep.
+fn flare(r0: f64, s: f64, rf: f64, z0: f64) -> Vec<[f64; 2]> {
+    let (r0, rf, floor) = (r0 - s * 0.05, rf - 0.05, CAVITY_FLOOR - 0.01);
+    if rf < FILLET_MIN {
+        return Vec::new();
+    }
+    let mut out = vec![[r0 - s * 0.2, z0], [r0 + s * rf, z0]];
+    out.extend((0..=6).map(|i| {
+        let g = std::f64::consts::FRAC_PI_2 * i as f64 / 6.0;
+        [r0 + s * (rf - rf * g.sin()), floor + rf - rf * g.cos()]
+    }));
+    out.push([r0 - s * 0.2, floor + rf]);
+    out
+}
+
+/// A solid of revolution about the upright through `c`: the (radius, z) polygon `prof`, clear of
+/// the axis, swept from angle `a0` to `a1` in `n` steps.
+fn lathe(c: [f64; 2], prof: &[[f64; 2]], a0: f64, a1: f64, n: usize) -> Mesh {
+    let mut prof = prof.to_vec();
+    let area: f64 = (0..prof.len())
+        .map(|i| {
+            let (p, q) = (prof[i], prof[(i + 1) % prof.len()]);
+            p[0] * q[1] - q[0] * p[1]
+        })
+        .sum();
+    if area < 0.0 {
+        prof.reverse();
+    }
+    let rings = (0..=n)
+        .map(|i| {
+            let a = a0 + (a1 - a0) * i as f64 / n as f64;
+            prof.iter().map(|&[r, z]| [r, z, a]).collect()
+        })
+        .collect();
+    let mut m = loft_poly(rings);
+    for v in &mut m.pos {
+        let [r, z, a] = *v;
+        *v = [c[0] + r * a.cos(), c[1] + r * a.sin(), z];
+    }
+    orient(m)
+}
+
+/// A bin's dividers as built (see [`Layout`]): where two walls meet in an L the bend is rounded,
+/// inside by the corner's fillet and outside by that plus the wall, and a wall's free end is
+/// rounded right across; their boxes stop where the rounding starts.
+fn layout(gx: u32, gy: u32, units: u32, ext: [f64; 4], off: &[[i32; 2]], inside: &Inside, fillet: f64) -> Layout {
+    let fillet = if fillet >= FILLET_MIN { fillet } else { 0.0 };
+    let fp = Footprint::new(gx.max(1) as i32, gy.max(1) as i32, ext.map(|e| e.max(0.0)), off);
+    let walls = walls(gx, gy, ext, off, inside);
+    let rfs = floor_fillets(&fp, &walls, fillet);
+    let mut corners = fillet_corners(gx, gy, units, ext, off, inside, fillet);
+    let mut rects: Vec<[f64; 4]> = walls.iter().map(Wall::rect).collect();
+    let mut joints = Vec::new();
+    let mut rounded = vec![[false; 2]; walls.len()];
+    let (t, eps) = (DIVIDER_T / 2.0, 1e-6);
+    // Which end of `w` (0 from, 1 to) is on the line at `at`.
+    let end_on = |w: &Wall, at: f64| {
+        if (w.d.to - at).abs() < eps {
+            Some(1)
+        } else if (w.d.from - at).abs() < eps {
+            Some(0)
+        } else {
+            None
+        }
+    };
+    // Moves end `e` of the box along axis `k` to `to`, if that leaves it some length.
+    let cut = |r: &mut [f64; 4], k: usize, e: usize, to: f64| {
+        let mut n = *r;
+        n[k + 2 * e] = to;
+        let ok = n[k + 2] - n[k] > 0.1;
+        if ok {
+            *r = n;
+        }
+        ok
+    };
+    for (i, a) in walls.iter().enumerate().filter(|(_, w)| w.d.axis == Axis::X) {
+        for (j, b) in walls.iter().enumerate().filter(|(_, w)| w.d.axis == Axis::Y) {
+            let (Some(ea), Some(eb)) = (end_on(a, b.d.at), end_on(b, a.d.at)) else { continue };
+            if a.face[ea].is_some() || b.face[eb].is_some() {
+                continue;
+            }
+            let q = [if ea == 1 { -1.0 } else { 1.0 }, if eb == 1 { -1.0 } else { 1.0 }];
+            let p = [b.d.at + q[0] * t, a.d.at + q[1] * t];
+            let at = corners.iter().position(|&(cp, cq, _)| (cp[0] - p[0]).hypot(cp[1] - p[1]) < 1e-6 && cq == q);
+            let ri = at.map_or(0.0, |k| corners[k].2);
+            let c = [p[0] + q[0] * ri, p[1] + q[1] * ri];
+            let (ra, rb) = (rects[i], rects[j]);
+            if !cut(&mut rects[i], 0, ea, c[0]) || !cut(&mut rects[j], 1, eb, c[1]) {
+                (rects[i], rects[j]) = (ra, rb);
+                continue;
+            }
+            if let Some(k) = at {
+                corners.remove(k);
+            }
+            rounded[i][ea] = true;
+            rounded[j][eb] = true;
+            joints.push(Joint::Bend { c, q, ri, rf: rfs[i].min(rfs[j]) });
+        }
+    }
+    for ((i, w), done) in walls.iter().enumerate().zip(&rounded) {
+        let k = w.k();
+        for (e, (&done, face)) in done.iter().zip(w.face).enumerate() {
+            if done || face.is_some() {
+                continue;
+            }
+            let at = if e == 0 { w.d.from } else { w.d.to };
+            let met = walls.iter().any(|o| {
+                o.d.axis != w.d.axis
+                    && (o.d.at - at).abs() <= t + eps
+                    && w.d.at >= o.d.from - t - eps
+                    && w.d.at <= o.d.to + t + eps
+            });
+            if met {
+                continue;
+            }
+            let s = if e == 0 { -1.0 } else { 1.0 };
+            let mut c = [0.0; 2];
+            c[k] = at - s * t;
+            c[1 - k] = w.d.at;
+            let mut dir = [0.0; 2];
+            dir[k] = s;
+            if cut(&mut rects[i], k, e, c[k]) {
+                joints.push(Joint::Tip { c, dir, rf: rfs[i] });
+            }
+        }
+    }
+    Layout { walls, rects, rfs, corners, joints }
 }
 
 /// How far a compartment runs from `p` along axis `k` in direction `s` (±1) before the face of an
@@ -499,8 +800,29 @@ fn scoop_at(u0: f64, u1: f64, face: f64, units: u32) -> Mesh {
 
 /// Every tab and scoop of a bin as a solid in the bin's frame (`off` moves the footprint's
 /// mm onto it). An end on a corner reaches into the wall it meets (the outer walls' trim cuts it
-/// back), one at a divider to the divider's middle, and a free end stops square.
-fn wall_items(fp: &Footprint, inside: &Inside, units: u32, off: [f64; 2]) -> Vec<Mesh> {
+/// back), one at a divider to the divider's middle, and a free end stops square. On a divider's
+/// rounded parts (its `joints`, see [`layout`]) an end stops where the rounding starts: short of a
+/// free end's round, and on the outside of a bend where the arc begins.
+fn wall_items(fp: &Footprint, inside: &Inside, units: u32, off: [f64; 2], joints: &[Joint]) -> Vec<Mesh> {
+    let t = DIVIDER_T / 2.0;
+    // On the outside of a bend: how far short of the other wall's line an end there stops.
+    let bend_out = |it: &WallItem, u: f64| {
+        let normal = match it.facing {
+            Facing::Front => [0.0, -1.0],
+            Facing::Back => [0.0, 1.0],
+            Facing::Left => [-1.0, 0.0],
+            Facing::Right => [1.0, 0.0],
+        };
+        let k = if it.facing.axis() == Axis::X { 1 } else { 0 };
+        joints.iter().find_map(|j| match *j {
+            Joint::Bend { c, q, ri, .. } => {
+                let line = c[k] - q[k] * (ri + t);
+                let other = c[1 - k] - q[1 - k] * (ri + t);
+                ((it.at - line).abs() < 1e-6 && (u - other).abs() < 1e-6 && normal[k] == -q[k]).then_some(ri + t)
+            }
+            Joint::Tip { .. } => None,
+        })
+    };
     let walls = inside.walls(fp);
     let mut out = Vec::new();
     for kind in ItemKind::ALL {
@@ -512,8 +834,9 @@ fn wall_items(fp: &Footprint, inside: &Inside, units: u32, off: [f64; 2]) -> Vec
             let reach = |u: f64| match run.and_then(|r| r.stop_at(u)) {
                 Some(StopKind::Corner) => 1.0,
                 Some(StopKind::Open) => BIN_CLEARANCE / 2.0 + WALL,
-                Some(StopKind::Divider) => DIVIDER_T / 2.0,
-                Some(StopKind::Free) | None => 0.0,
+                Some(StopKind::Divider) => bend_out(it, u).map_or(t, |back| -back),
+                Some(StopKind::Free) => -t,
+                None => 0.0,
             };
             let face = if outer { BIN_CLEARANCE / 2.0 + WALL } else { DIVIDER_T / 2.0 };
             let a = it.point(it.from - reach(it.from), face);
@@ -640,12 +963,18 @@ fn build_with(
 ) -> Mesh {
     let fillet = if fillet >= FILLET_MIN { fillet } else { 0.0 };
     let (gx, gy, units) = (gx.max(1), gy.max(1), units.max(1));
-    let shaped = general || !off.is_empty();
     let ext = ext.map(|e| e.max(0.0));
     let (hw, hd) = (gx as f64 * PITCH / 2.0, gy as f64 * PITCH / 2.0);
     // Built about the whole footprint's centre `c`, then moved so the whole cells are centred.
     let f = footprint(gx, gy, ext);
     let c = [(f[0] + f[2]) / 2.0, (f[1] + f[3]) / 2.0];
+    let floating = Floating::sides(ext, edges, units, [-hw - c[0], -hd - c[1], hw - c[0], hd - c[1]]);
+    // A side whose underside rises is built from the outline, rounded where it comes in.
+    let rising: Vec<Floating> = Floating::sides(ext, edges, units, [-hw - c[0], -hd - c[1], hw - c[0], hd - c[1]])
+        .into_iter()
+        .filter(Floating::rises)
+        .collect();
+    let shaped = general || !off.is_empty() || !rising.is_empty();
     let (w, d) = (f[2] - f[0] - BIN_CLEARANCE, f[3] - f[1] - BIN_CLEARANCE);
     let top = units as f64 * UNIT;
     let lip = top + LIP;
@@ -665,7 +994,6 @@ fn build_with(
     let cols = bands(gx, hw, ext[0], ext[2], c[0]);
     let rows = bands(gy, hd, ext[1], ext[3], c[1]);
     let fp = Footprint::new(gx as i32, gy as i32, ext, off);
-    let floating = Floating::sides(ext, edges, units, [-hw - c[0], -hd - c[1], hw - c[0], hd - c[1]]);
     let floats = |k: usize| floating.iter().any(|f| f.side == k);
     // Partial cells under a floating side get no foot.
     let (nc, nr) = (cols.len(), rows.len());
@@ -689,7 +1017,7 @@ fn build_with(
             }),
     );
     // A shaped bin's outline: its cells' outline pulled in by the clearance, about `c`.
-    let outline = shaped.then(|| {
+    let pulled = shaped.then(|| {
         let half = BIN_CLEARANCE / 2.0;
         let corner = [f[0] - c[0], f[1] - c[1]];
         let poly: Vec<[f64; 2]> = fp.outline().iter().map(|p| [p[0] + corner[0], p[1] + corner[1]]).collect();
@@ -712,11 +1040,15 @@ fn build_with(
                 [v[0] + half * (-d1[1] - d2[1]), v[1] + half * (d1[0] + d2[0])]
             })
             .collect();
-        Outline::new(&pulled, BIN_RADIUS, (fillet > 0.0).then_some((fillet - WALL).max(0.0)))
+        pulled
     });
-    let body = match &outline {
-        Some(o) => o.loft(&[(FOOT_H, 0.0), (lip, 0.0)]),
-        None => body,
+    let notch = (fillet > 0.0).then_some((fillet - WALL).max(0.0));
+    let outline = pulled.as_ref().map(|p| Outline::new(p, BIN_RADIUS, notch));
+    let envelope = pulled.as_ref().map(|p| Envelope { poly: p, r: BIN_RADIUS, fillet: notch, sides: &rising });
+    let body = match (&outline, &envelope) {
+        (_, Some(e)) if !rising.is_empty() => e.loft(&[(FOOT_H, 0.0), (lip, 0.0)], 0.0),
+        (Some(o), _) => o.loft(&[(FOOT_H, 0.0), (lip, 0.0)]),
+        _ => body,
     };
     let mut s = union(&solid(&body), &feet);
     // Cavity: walls, a 45° support chamfer under the lip, then the lip's 0.7 / 1.8 / 1.9 mm
@@ -744,15 +1076,19 @@ fn build_with(
             loft([0.0, 0.0], &rings)
         }
     };
-    // Over a floating side the cavity's floor rises with the underside, and the underside is cut
-    // last, trimming anything inside that reaches below it.
+    // Over a floating side the cavity's floor rises with the underside, and its walls keep their
+    // thickness round the corners the underside rounds.
     let reach = hw.max(hd) + 60.0;
-    let cavity = floating.iter().filter_map(|f| f.floor_cut(reach)).fold(solid(&cavity), |m, cut| subtract(&m, &cut));
+    let mut cavity = rising.iter().filter_map(|f| f.floor_cut(reach)).fold(solid(&cavity), |m, cut| subtract(&m, &cut));
+    if let Some(e) = envelope.as_ref().filter(|_| !rising.is_empty()) {
+        let keep =
+            e.loft(&[(EDGE_BASE - 0.5, KEEP_INSET), (top - 2.5, KEEP_INSET), (top, -1.5), (lip + 2.0, -1.5)], 0.0);
+        cavity = compute_boolean(&cavity, &solid(&keep), OpType::Intersect).expect("cavity round the corners");
+    }
     s = compute_boolean(&s, &cavity, OpType::Subtract).expect("subtract cavity");
-    let under = |s: Manifold| floating.iter().filter_map(|f| f.under_cut(reach)).fold(s, |m, cut| subtract(&m, &cut));
     let plain = if with_walls { inside.is_plain() } else { inside.tabs.is_empty() && inside.scoops.is_empty() };
     if units < INSIDE_MIN_UNITS || plain {
-        return mesh(&under(s)).translate([c[0], c[1], 0.0]);
+        return mesh(&s).translate([c[0], c[1], 0.0]);
     }
     let mut parts: Option<Manifold> = None;
     let mut add = |m: Manifold| {
@@ -762,29 +1098,37 @@ fn build_with(
         })
     };
     if with_walls {
-        let walls = walls(gx, gy, ext, off, inside);
-        let rfs = floor_fillets(&fp, &walls, fillet);
+        let l = layout(gx, gy, units, ext, off, inside, fillet);
         let (z0, z1) = (CAVITY_FLOOR - 0.1, inside_top(units));
-        for (wall, rf) in walls.iter().zip(rfs) {
-            let [x0, y0, x1, y1] = wall.rect();
-            let rect = [x0 + f[0] - c[0], y0 + f[1] - c[1], x1 + f[0] - c[0], y1 + f[1] - c[1]];
+        let o = [f[0] - c[0], f[1] - c[1]];
+        for ((wall, r), &rf) in l.walls.iter().zip(&l.rects).zip(&l.rfs) {
+            let rect = [r[0] + o[0], r[1] + o[1], r[2] + o[0], r[3] + o[1]];
             if rf >= FILLET_MIN {
                 add(solid(&filleted_divider(rect, wall.d.axis, rf, z0, z1)));
             } else {
                 add(solid(&cuboid(rect[0], rect[1], rect[2], rect[3], z0, z1)));
             }
         }
-        for m in divider_fillets(gx, gy, units, ext, off, inside, fillet) {
-            add(solid(&m.translate([-c[0], -c[1], 0.0])));
+        for &(p, q, r) in &l.corners {
+            add(solid(&corner_fillet([p[0] + o[0], p[1] + o[1]], q, r, z0, z1)));
+        }
+        for m in l.joints.iter().flat_map(|j| j.moved(o).solids(z0, z1, true)) {
+            add(solid(&m));
         }
     }
-    for m in wall_items(&fp, inside, units, [f[0] - c[0], f[1] - c[1]]) {
+    let joints =
+        if inside.dividers.is_empty() { Vec::new() } else { layout(gx, gy, units, ext, off, inside, fillet).joints };
+    for m in wall_items(&fp, inside, units, [f[0] - c[0], f[1] - c[1]], &joints) {
         add(solid(&m));
     }
     if let Some(parts) = parts {
-        let clip = match &outline {
-            Some(o) => o.loft(&[(floor - 0.5, CLIP_INSET), (inside_top(units) + 0.5, CLIP_INSET)]),
-            None => loft(
+        // Trimmed inside the walls and, over a floating side, inside its underside.
+        let clip = match (&outline, &envelope) {
+            (_, Some(e)) if !rising.is_empty() => {
+                e.loft(&[(floor - 0.5, CLIP_INSET), (inside_top(units) + 0.5, CLIP_INSET)], 0.0)
+            }
+            (Some(o), _) => o.loft(&[(floor - 0.5, CLIP_INSET), (inside_top(units) + 0.5, CLIP_INSET)]),
+            _ => loft(
                 [0.0, 0.0],
                 &[
                     inset(floor - 0.5, w, d, BIN_RADIUS, CLIP_INSET),
@@ -795,5 +1139,5 @@ fn build_with(
         let parts = compute_boolean(&parts, &solid(&clip), OpType::Intersect).expect("trim insides");
         s = compute_boolean(&s, &parts, OpType::Add).expect("add insides");
     }
-    mesh(&under(s)).translate([c[0], c[1], 0.0])
+    mesh(&s).translate([c[0], c[1], 0.0])
 }

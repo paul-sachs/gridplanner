@@ -1746,3 +1746,272 @@ fn tabs_and_scoops_on_floating_sides_are_trimmed_by_the_underside() {
         }
     }
 }
+
+/// How far in from the outline's corner, along its edge, the solid starts 0.5 mm in from the
+/// other edge: 1.88 mm for the 3.75 mm radius (drawn with 8 segments, 1.91), 0 for a square one.
+const ROUND_GAP: f64 = 1.91;
+
+/// The corners of a mesh's section at `z` that come out square: for each of the outline's four
+/// extreme corners, how far the solid starts in from it 0.5 mm in from the faces (left front,
+/// right front, left back, right back). The outline is measured through `mid` (x, y).
+fn corner_gaps(m: &Mesh, z: f64, mid: [f64; 2]) -> [f64; 4] {
+    let xs = section(m, z, true, mid[1]);
+    let ys = section(m, z, false, mid[0]);
+    let (x0, x1) = (xs[0][0], xs[xs.len() - 1][1]);
+    let (y0, y1) = (ys[0][0], ys[ys.len() - 1][1]);
+    let mut g = [0.0; 4];
+    for (i, y) in [y0 + 0.5, y1 - 0.5].into_iter().enumerate() {
+        let s = section(m, z, true, y);
+        g[2 * i] = s[0][0] - x0;
+        g[2 * i + 1] = x1 - s[s.len() - 1][1];
+    }
+    g
+}
+
+#[test]
+fn outer_corners_are_rounded_from_the_feet_to_the_lip() {
+    // Every outer upright corner: plain, extended (whole and partial cells), shaped, with tabs
+    // and scoops in the corners, and dividers, through the body and the stacking lip; the feet
+    // keep their own smaller radius (the foot's inset).
+    let fp = rect(2, 2);
+    let classic = Inside::default().with_classic(&fp, true, true);
+    let cases: Vec<(&str, Mesh, [u32; 3])> = vec![
+        ("plain 1x1x6", bin(1, 1, 6), [1, 1, 6]),
+        ("plain 2x2x3", bin(2, 2, 3), [2, 2, 3]),
+        ("extended r9 b26", bin_ext(1, 2, 5, [0.0, 0.0, 9.0, 26.0]), [1, 2, 5]),
+        ("extended l4 f12", bin_ext(2, 1, 3, [4.0, 12.0, 0.0, 0.0]), [2, 1, 3]),
+        ("tab and scoop", bin_with(2, 2, 4, &classic), [2, 2, 4]),
+        ("quarters", bin_with(2, 2, 4, &junctions()), [2, 2, 4]),
+        (
+            "shaped path rect",
+            crate::bin::build(2, 2, 3, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &classic, 1.5, true),
+            [2, 2, 3],
+        ),
+    ];
+    for (name, m, [gx, gy, u]) in cases {
+        let ([x0, y0, _], [x1, y1, _]) = m.bounds();
+        let mid = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
+        let top = u as f64 * UNIT + LIP;
+        for z in [FOOT_H + 0.3, CAVITY_FLOOR + 1.0, (CAVITY_FLOOR + top) / 2.0, top - 4.0, top - 2.0, top - 0.3] {
+            for (k, g) in corner_gaps(&m, z, mid).into_iter().enumerate() {
+                assert!(close(g, ROUND_GAP, 0.03), "{name} z {z:.1}: corner {k} is {g:.2} in, not rounded");
+            }
+        }
+        // The front-left whole cell's foot: its corners are rounded too, smaller as it narrows.
+        let (cx, cy) = (-(gx as f64) * 21.0, -(gy as f64) * 21.0);
+        let fx = run_at(&section(&m, 0.3, true, cy + 15.0), cx + 15.0).unwrap()[0];
+        let fy = run_at(&section(&m, 0.3, false, cx + 15.0), cy + 15.0).unwrap()[0];
+        let g = run_at(&section(&m, 0.3, true, fy + 0.5), cx + 15.0).unwrap()[0] - fx;
+        assert!(g > 0.1, "{name}: square foot corner {g}");
+    }
+    // A shaped bin's convex corners, the notch's included, at every height.
+    let l = bin_shape_with(2, 2, 3, [0.0; 4], &[[1, 1]], &Inside::default());
+    for z in [FOOT_H + 0.3, 10.0, 21.0 + 2.0] {
+        // The left arm's back (x from -41.75 to the notch at -0.25) and the front arm's right end.
+        let back = section(&l, z, true, 41.75 - 0.5);
+        assert!(
+            close(back[0][0], -41.75 + ROUND_GAP, 0.03) && close(back[0][1], -0.25 - ROUND_GAP, 0.03),
+            "L back {back:?}"
+        );
+        let right = section(&l, z, false, 41.75 - 0.5);
+        assert!(
+            close(right[0][0], -41.75 + ROUND_GAP, 0.03) && close(right[0][1], -0.25 - ROUND_GAP, 0.03),
+            "L right {right:?}"
+        );
+    }
+}
+
+#[test]
+fn floating_sides_round_their_corners_up_the_underside() {
+    // Up a floating side's underside, where it comes in past the feet, the corners it makes with
+    // the standing sides are rounded like the rest (3.75 mm, moving in with it); a corner between
+    // two floating sides rounds the same once both are back out, and below stays a hip no
+    // flatter than the profiles (see the overhang test). The cavity keeps its walls 1.2 mm thick
+    // round those corners.
+    for (name, [gx, gy, u], ext, edges) in floating_cases() {
+        let m = bin_edges_with(gx, gy, u, ext, &edges, &[], &Inside::default());
+        let floats = |k: usize| ext[k] > 0.0 && edges[k].is_floating();
+        let ([x0, y0, _], [x1, y1, _]) = m.bounds();
+        let mid = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
+        let cap = edge_cap(u);
+        for k in 0..4 {
+            if !floats(k) {
+                continue;
+            }
+            let top = edges[k].underside(ext[k], cap).last().unwrap()[1];
+            for i in 1..6 {
+                let z = EDGE_BASE + top * i as f64 / 6.0;
+                if z < EDGE_BASE + 0.5 {
+                    continue;
+                }
+                let g = corner_gaps(&m, z, mid);
+                // Corners (lf, rf, lb, rb) on side k, and the side each meets.
+                let on: [(usize, usize); 2] = match k {
+                    0 => [(0, 1), (2, 3)],
+                    1 => [(0, 0), (1, 2)],
+                    2 => [(1, 1), (3, 3)],
+                    _ => [(2, 0), (3, 2)],
+                };
+                for (corner, other) in on {
+                    if !floats(other) {
+                        assert!(
+                            close(g[corner], ROUND_GAP, 0.03),
+                            "{name} side {k} z {z:.2}: corner {corner} {:.2}",
+                            g[corner]
+                        );
+                    }
+                }
+            }
+            // The wall round the corner, across the cavity's edge: never thinner than a plain
+            // bin's corner (1.2 mm, ~1.15 at a segment), on lines 1.4-3.2 mm in from the faces.
+            let along_x = k.is_multiple_of(2);
+            let out = if k < 2 { -1.0 } else { 1.0 };
+            for i in 1..6 {
+                let z = EDGE_BASE + top * i as f64 / 6.0;
+                if z < CAVITY_FLOOR + 1.0 {
+                    continue;
+                }
+                for d in [1.4, 2.0, 2.6, 3.2] {
+                    for edge in [-1.0, 1.0] {
+                        // Only the corners with a standing side.
+                        let other = match (along_x, edge < 0.0) {
+                            (true, true) => 1,
+                            (true, false) => 3,
+                            (false, true) => 0,
+                            (false, false) => 2,
+                        };
+                        if floats(other) {
+                            continue;
+                        }
+                        let at = if along_x {
+                            if edge < 0.0 { y0 + d } else { y1 - d }
+                        } else if edge < 0.0 {
+                            x0 + d
+                        } else {
+                            x1 - d
+                        };
+                        let s = section(&m, z, along_x, at);
+                        let iv = if out > 0.0 { s[s.len() - 1] } else { s[0] };
+                        assert!(iv[1] - iv[0] > 1.1, "{name} side {k} z {z:.2} {d} in: wall {:.2}", iv[1] - iv[0]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn divider_bends_and_free_ends_are_rounded() {
+    // An L of two walls meeting at the middle of a 2x2 (x and y 42 mm from the front-left, each
+    // running to the left or front wall) and a free-standing wall: the bend's inside is the
+    // corner's fillet, its outside that plus the wall's 1.2 mm about the same centre, so the wall
+    // keeps its thickness; the free end is rounded right across.
+    let mut inside = Inside::default();
+    inside.dividers.push(line(Axis::X, 42.0, 0.0, 42.0));
+    inside.dividers.push(line(Axis::Y, 42.0, 0.0, 42.0));
+    inside.dividers.push(line(Axis::X, 21.0, 50.0, 70.0));
+    let z = 15.0;
+    for fillet in [0.0, 1.0, 1.5, 2.5] {
+        let m = bin_filleted(2, 2, 4, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, fillet);
+        assert_watertight(&format!("bend and end, fillet {fillet}"), &m);
+        // The bend's centre, about the bin's centre: in the front-left compartment.
+        let ri = if fillet >= 0.3 { fillet } else { 0.0 };
+        let c = -0.6 - ri;
+        let ro = ri + DIVIDER_T;
+        for y in [c + 0.3, c + 0.9, c + 1.5, c + 2.1, c + 2.6] {
+            if y >= c + ro - 0.05 {
+                continue;
+            }
+            let s = section(&m, z, true, y);
+            let iv = run_at(&s, c + 0.01).or_else(|| run_at(&s, c + (ri * ri - (y - c).powi(2)).max(0.0).sqrt() + 0.6));
+            let iv = iv.unwrap_or_else(|| panic!("fillet {fillet} y {y}: {s:?}"));
+            // On the arcs, drawn in 4 segments whose chords sit up to 2% of the radius inside.
+            let dist = |x: f64| (x - c).hypot(y - c);
+            let ok = |d: f64, r: f64| d <= r + 0.01 && d >= r * (std::f64::consts::PI / 16.0).cos() - 0.01;
+            assert!(
+                ok(dist(iv[1]), ro),
+                "fillet {fillet} y {y:.2}: outside {:.3} from the centre, not {ro}",
+                dist(iv[1])
+            );
+            if y - c < ri {
+                assert!(
+                    ok(dist(iv[0]), ri),
+                    "fillet {fillet} y {y:.2}: inside {:.3} from the centre, not {ri}",
+                    dist(iv[0])
+                );
+            }
+        }
+        // Nothing of the old square outside corner is left.
+        let corner = section(&m, z, true, 0.5);
+        assert!(run_at(&corner, 0.5).is_none(), "fillet {fillet}: the outside corner is square: {corner:?}");
+        // The free end, x 50 to 70 from the left (8 to 28 about the centre) on y -21: rounded about
+        // a point 0.6 mm back from its end.
+        for dy in [0.0, 0.3, 0.5] {
+            let s = section(&m, z, true, -21.0 + dy);
+            let iv = run_at(&s, 18.0).unwrap();
+            let want = 27.4 + (0.36 - dy * dy).sqrt();
+            assert!(
+                iv[1] <= want + 0.01 && iv[1] >= want - 0.03,
+                "fillet {fillet} end at {dy}: {:.3} vs {want:.3}",
+                iv[1]
+            );
+            assert!(iv[0] >= 8.6 - (0.36 - dy * dy).sqrt() - 0.01, "fillet {fillet} start at {dy}: {:.3}", iv[0]);
+        }
+    }
+}
+
+#[test]
+fn tabs_stop_where_a_divider_rounds() {
+    // A tab on the outside of the L's bend stops where the arc begins, and one running to the free
+    // wall's end stops where its round begins, so neither leaves a square corner standing.
+    let fp = rect(2, 2);
+    let mut inside = Inside::default();
+    inside.add(&fp, line(Axis::X, 42.0, 0.0, 42.0)).unwrap();
+    inside.add(&fp, line(Axis::Y, 42.0, 0.0, 42.0)).unwrap();
+    inside.add(&fp, line(Axis::X, 21.0, 50.0, 70.0)).unwrap();
+    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    inside.add_item(&fp, ItemKind::Tab, it(Facing::Back, 42.0, 10.0, 42.0)).unwrap();
+    inside.add_item(&fp, ItemKind::Tab, it(Facing::Back, 21.0, 55.0, 70.0)).unwrap();
+    let z = inside_top(4) - 0.5;
+    for fillet in [0.0, 1.5] {
+        let m = bin_filleted(2, 2, 4, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, fillet);
+        assert_watertight(&format!("tabs on rounded walls, fillet {fillet}"), &m);
+        // The bend's tab, 3 mm out from the L's back face (y 0.6 about the centre).
+        let s = section(&m, z, true, 3.6);
+        let tab = run_at(&s, -20.0).unwrap_or_else(|| panic!("{s:?}"));
+        assert!(close(tab[1], -0.6 - fillet, 0.01), "fillet {fillet}: bend tab ends at {:.3}: {s:?}", tab[1]);
+        // The free wall's tab, 3 mm out from its back face (y -21 + 0.6).
+        let s = section(&m, z, true, -21.0 + 3.6);
+        let tab = run_at(&s, 20.0).unwrap_or_else(|| panic!("{s:?}"));
+        assert!(close(tab[1], 27.4, 0.01), "fillet {fillet}: free tab ends at {:.3}", tab[1]);
+    }
+}
+
+#[test]
+fn the_preview_draws_dividers_with_their_bends_and_ends_rounded() {
+    // The boxes stop where the rounding starts, and the rounded pieces are drawn over them, so
+    // the preview matches the part.
+    let mut inside = Inside::default();
+    inside.dividers.push(line(Axis::X, 42.0, 0.0, 42.0));
+    inside.dividers.push(line(Axis::Y, 42.0, 0.0, 42.0));
+    inside.dividers.push(line(Axis::X, 21.0, 50.0, 70.0));
+    for fillet in [0.0, 1.5] {
+        let boxes = divider_boxes_fillet(2, 2, 4, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, fillet);
+        let c = -0.6 - fillet;
+        let at = |x: f64, y: f64| boxes.iter().find(|b| b[0] <= x && x <= b[3] && b[1] <= y && y <= b[4]).copied();
+        let bend_x = at(-20.0, 0.0).unwrap();
+        let bend_y = at(0.0, -20.0).unwrap();
+        let free = at(18.0, -21.0).unwrap();
+        assert!(close(bend_x[3], c, 1e-6) && close(bend_y[4], c, 1e-6), "fillet {fillet}: {bend_x:?} {bend_y:?}");
+        assert!(close(free[0], 8.6, 1e-6) && close(free[3], 27.4, 1e-6), "fillet {fillet}: {free:?}");
+        let pieces = divider_fillets_preview(2, 2, 4, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, fillet);
+        let ([lx, ly, _], [hx, hy, _]) = pieces.bounds();
+        // From the free end's round (and its flare) to the bend's outside arc.
+        assert!(
+            hx > 27.95 && hx < 28.01 + fillet && lx < c - 0.2 && ly < -21.5,
+            "fillet {fillet}: {:?}",
+            pieces.bounds()
+        );
+        assert!(hy > 0.55 && hy < 0.61 + fillet, "fillet {fillet}: {:?}", pieces.bounds());
+    }
+}
