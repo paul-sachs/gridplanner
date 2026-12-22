@@ -1537,6 +1537,45 @@ fn scene_editor_overlap_3d(s: &mut State) {
     s.bin_view(false);
 }
 
+/// Paul's bin from his hard-edges screenshot: 193.5 × 83.5 mm with a scoop down its left wall and
+/// its right extension stepped up over the padding, seen from where he took it.
+fn scene_shelf(s: &mut State) {
+    use gridplanner_core::EdgeProfile;
+    let mut p = Plan::new(Drawer { width: 279.0, depth: 211.0, height: 60.0, clearance: 0.0, ..Drawer::default() });
+    p.drawer.pad = [Pad::End, Pad::End];
+    let id = p.add(0, 1, 4, 2, 6, 4);
+    p.place(id, 3, 1);
+    p.set_edge(id, 2, EdgeProfile::Step { height: 7.0 });
+    p.edit_inside(id, |i, fp| {
+        let it = WallItem { facing: gridplanner_core::Facing::Right, at: 0.0, from: 0.0, to: fp[1] };
+        let _ = i.add_item(fp, ItemKind::Scoop, it);
+    });
+    *s = State::new(p);
+    s.edit_bin(id);
+    s.bin_view(false);
+    let m = s.cam.target;
+    s.cam = Camera { yaw: 0.03, pitch: 0.92, dist: 380.0, target: m + Vec3::new(28.0, 0.0, 6.0) };
+}
+
+/// The three spots he circled, close up.
+fn scene_shelf_scoop(s: &mut State) {
+    scene_shelf(s);
+    let m = s.cam.target;
+    s.cam = Camera { yaw: 0.35, pitch: 0.9, dist: 75.0, target: m + Vec3::new(-78.0, -10.0, -36.0) };
+}
+
+fn scene_shelf_step(s: &mut State) {
+    scene_shelf(s);
+    let m = s.cam.target;
+    s.cam = Camera { yaw: -0.35, pitch: 0.9, dist: 75.0, target: m + Vec3::new(73.0, -10.0, -38.0) };
+}
+
+fn scene_shelf_floor(s: &mut State) {
+    scene_shelf(s);
+    let m = s.cam.target;
+    s.cam = Camera { yaw: -0.5, pitch: 0.9, dist: 85.0, target: m + Vec3::new(92.0, -4.0, -34.0) };
+}
+
 /// The Label tool at the back wall of the tall 1 × 1 (Bin 7) with a shelf 8 mm in front of it:
 /// a red ghost, and the reason on the hint line.
 fn scene_editor_hover_bad(s: &mut State) {
@@ -1929,6 +1968,10 @@ pub fn start() {
             ("editor-scoops", scene_editor_scoops),
             ("editor-overlap", scene_editor_overlap),
             ("editor-overlap-3d", scene_editor_overlap_3d),
+            ("shelf", scene_shelf),
+            ("shelf-scoop", scene_shelf_scoop),
+            ("shelf-step", scene_shelf_step),
+            ("shelf-floor", scene_shelf_floor),
             ("pocket", scene_pocket),
             ("editor-pocket", scene_editor_pocket),
             ("editor-pocket-3d", scene_editor_pocket_3d),

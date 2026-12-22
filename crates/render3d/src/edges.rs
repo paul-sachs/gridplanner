@@ -16,8 +16,9 @@ pub struct Edge {
     pub silhouette_only: bool,
 }
 
-/// Faces meeting at more than this angle make a crease, drawn whenever it shows.
-const CREASE_COS: f64 = 0.866;
+/// Faces meeting at more than this angle (40°) make a crease, drawn whenever it shows; a rounded
+/// edge's facets meet at less, and are shaded as one surface.
+pub(crate) const CREASE_COS: f64 = 0.766;
 /// Faces closer to flat than this never draw their shared edge.
 const FLAT_COS: f64 = 0.99995;
 

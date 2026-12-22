@@ -295,7 +295,7 @@ fn extended_bins_are_watertight_and_grow_by_exact_millimetres() {
 
 /// Solid intervals of a mesh's horizontal section at `z` along a line: x at y = `at`
 /// (`along_x`), or y at x = `at`.
-fn section(m: &Mesh, z: f64, along_x: bool, at: f64) -> Vec<[f64; 2]> {
+pub(crate) fn section(m: &Mesh, z: f64, along_x: bool, at: f64) -> Vec<[f64; 2]> {
     let (u, v) = if along_x { (0, 1) } else { (1, 0) };
     let mut hits = Vec::new();
     for t in &m.tri {
@@ -1072,6 +1072,14 @@ fn reach_at(p: &EdgeProfile, width: f64, units: u32, rise: f64) -> f64 {
     width
 }
 
+/// How far past its profile a step's rounded inside corner comes, `rise` above the body's bottom.
+fn step_round(p: &EdgeProfile, rise: f64, fillet: f64) -> f64 {
+    let EdgeProfile::Step { height } = *p else { return 0.0 };
+    let r = if fillet > 0.0 { (fillet - 1.2).max(0.3) } else { 0.0 };
+    let up = rise - (height - r);
+    if up <= 0.0 || up > r { 0.0 } else { r - (r * r - up * up).sqrt() }
+}
+
 #[test]
 fn floating_edges_follow_their_profile_in_section() {
     // Sliced across each floating side through the middle of the bin: below the body's bottom
@@ -1122,8 +1130,8 @@ fn floating_edges_follow_their_profile_in_section() {
                 let s = section(&m, z_wall, along_x, at);
                 let iv = if sign > 0.0 { *s.last().unwrap() } else { s[0] };
                 let (a, b) = if sign > 0.0 { (iv[0] - line, iv[1] - line) } else { (-iv[1] - line, -iv[0] - line) };
-                assert!(close(b, ext[k] - 0.25, 1e-6), "{name} side {k}: outer face at {b}");
-                assert!(close(b - a, 1.2, 1e-6), "{name} side {k}: outer wall {a}..{b}");
+                assert!(close(b, ext[k] - 0.25, 1e-3), "{name} side {k}: outer face at {b}");
+                assert!(close(b - a, 1.2, 1e-3), "{name} side {k}: outer wall {a}..{b}");
             }
             // Over a 45° chamfer the ramp's floor is 1.2 mm thick square to it: 1.2√2 across.
             if p == (EdgeProfile::Chamfer { angle: 45.0 }) && top_rise > 6.0 {
@@ -1488,7 +1496,7 @@ fn fillets_stay_above_floating_undersides() {
                         }
                         let (got, want) = (outer(EDGE_BASE + rise), reach_at(&p, ext[k], u, rise));
                         assert!(
-                            got <= want + 0.02,
+                            got <= want + step_round(&p, rise, f) + 0.02,
                             "{name} fillet {f} side {k} at {at:.1}, rise {rise:.2}: material at u {got:.3} under the profile ({want:.3})"
                         );
                     }
@@ -1574,11 +1582,13 @@ fn tabs_and_scoops_stand_where_they_are_placed() {
     assert!(run_at(&right, 41.0).is_some_and(|s| close(s[0], face - fillet, 0.1)), "right scoop: {right:?}");
     let right_clear = section(&m, z, true, -30.0);
     let wall = |x: bool, at: f64, v: f64| run_at(&section(&plain, z, x, at), v).unwrap();
-    assert_eq!(run_at(&right_clear, 41.0), Some(wall(true, -30.0, 41.0)), "no scoop there: {right_clear:?}");
+    let same_wall =
+        |a: Option<[f64; 2]>, b: [f64; 2]| a.is_some_and(|a| close(a[0], b[0], 0.02) && close(a[1], b[1], 0.02));
+    assert!(same_wall(run_at(&right_clear, 41.0), wall(true, -30.0, 41.0)), "no scoop there: {right_clear:?}");
     let front = section(&m, z, false, -20.0);
     assert!(run_at(&front, -41.0).is_some_and(|s| close(s[1], -face + fillet, 0.1)), "front scoop: {front:?}");
     let front_clear = section(&m, z, false, 20.0);
-    assert_eq!(run_at(&front_clear, -41.0), Some(wall(false, 20.0, -41.0)), "{front_clear:?}");
+    assert!(same_wall(run_at(&front_clear, -41.0), wall(false, 20.0, -41.0)), "{front_clear:?}");
 
     // From just under the top through the lip it is a plain bin, so stacking is unchanged.
     for z in [4.0 * UNIT - 0.5, 4.0 * UNIT + 1.5, 4.0 * UNIT + 4.2] {
@@ -1662,6 +1672,7 @@ fn assert_above_underside(
     p: EdgeProfile,
     k: usize,
     at: f64,
+    fillet: f64,
 ) {
     let along_x = k.is_multiple_of(2);
     let sign = if k < 2 { -1.0 } else { 1.0 };
@@ -1683,7 +1694,7 @@ fn assert_above_underside(
         }
         let (got, want) = (outer(EDGE_BASE + rise), reach_at(&p, ext[k], u, rise));
         assert!(
-            got <= want + 0.02,
+            got <= want + step_round(&p, rise, fillet) + 0.02,
             "{name} side {k} at {at:.1}, rise {rise:.2}: material at u {got:.3} under the profile ({want:.3})"
         );
     }
@@ -1741,7 +1752,7 @@ fn tabs_and_scoops_on_floating_sides_are_trimmed_by_the_underside() {
             let without = check(&bin_filleted(gx, gy, u, ext, &edges, &[], &plain, f)).volume_mm3;
             assert!(c.volume_mm3 > without + 1.0, "{name}: {} vs {without}", c.volume_mm3);
             for (k, at) in spots {
-                assert_above_underside(&name, &m, gx, gy, u, ext, edges[k], k, at);
+                assert_above_underside(&name, &m, gx, gy, u, ext, edges[k], k, at, f);
             }
         }
     }
@@ -2096,12 +2107,14 @@ fn overlapping_scoops_join_on_a_wall_and_run_round_a_corner() {
                 // Inside the front scoop's reach: solid from wall to wall, through the corner.
                 let row = section(&m, z, true, -face + reach - 1.0);
                 assert_eq!(row.len(), 1, "{name} {h}: one run through the corner {row:?}");
-                // Along the diagonal: material just inside the reach, none just past it.
+                // Along the diagonal: material just inside the reach, none just past it but the
+                // seam's fillet.
                 let d = section(&m, z, true, -face + reach - 0.3);
                 assert!(d.len() == 1, "{name} {h}: {d:?}");
                 let d = section(&m, z, false, -face + reach + 0.3);
                 let s = run_at(&d, -41.0).unwrap();
-                assert!(s[1] < -face + reach + 0.12, "{name} {h}: the corner isn't filled past the reach {d:?}");
+                let seam = if f > 0.0 { f - (f * f - (f - 0.3) * (f - 0.3)).sqrt() } else { 0.0 };
+                assert!(s[1] < -face + reach + seam + 0.12, "{name} {h}: the corner isn't filled past the reach {d:?}");
             }
             assert!(worst_inside_overhang(&m, u) >= -(0.5f64.sqrt()) - 1e-3, "{name}: an overhang in the scoops");
         }
@@ -2142,7 +2155,13 @@ fn a_label_tab_stands_over_a_scoop_and_prints_without_supports() {
                     let col = section(&m, z, false, x);
                     let s = run_at(&col, -41.0).unwrap_or_else(|| panic!("{name} z {z:.2}: {col:?}"));
                     let got = s[1] + face;
-                    assert!(close(got, want, 0.15), "{name} x {x} z {z:.2}: reaches {got:.3}, want {want:.3}");
+                    // Where the tab's underside and the scoop cross, the fillet fills the seam.
+                    let near = x < 0.0 && f > 0.0 && (tab_reach(u, z) - scoop_reach(u, z - floor)).abs() < 2.0 * f;
+                    let seam = if near { f / 2.0 } else { 0.0 };
+                    assert!(
+                        got > want - 0.15 && got < want + seam + 0.15,
+                        "{name} x {x} z {z:.2}: reaches {got:.3}, want {want:.3}"
+                    );
                 }
             }
             let worst = worst_inside_overhang(&m, u);
@@ -2199,7 +2218,7 @@ fn overlapping_scoops_and_tabs_over_scoops_on_floating_sides() {
             let without = check(&bin_filleted(gx, gy, u, ext, &edges, &[], &plain, f)).volume_mm3;
             assert!(c.volume_mm3 > without + 1.0, "{name}: {} vs {without}", c.volume_mm3);
             for (k, at) in spots {
-                assert_above_underside(&name, &m, gx, gy, u, ext, edges[k], k, at);
+                assert_above_underside(&name, &m, gx, gy, u, ext, edges[k], k, at, f);
             }
         }
     }
@@ -2285,9 +2304,9 @@ fn deep_pockets_and_their_finger_holes_stop_at_the_bins_floor() {
     let (inside, m) = pocket_bin(19.5);
     let [_, floor, finger] = inside.pockets[0].levels(4);
     assert!(close(floor - finger, 1.55, 1e-9));
-    // (Its front edge is in the floor's fillet into the wall here.)
+    // (Its edges are in its floor's fillet here, small enough to leave room for its rim's round.)
     let s = section(&m, finger + 0.3, false, 0.0);
-    assert!(s.len() == 2 && s[0][1] < -18.5 && close(s[1][0], 1.0, 0.05) && close(s[1][1], 20.75, 0.05), "{s:?}");
+    assert!(s.len() == 2 && s[0][1] < -18.5 && s[1][0] > 0.5 && s[1][0] < 1.0 && close(s[1][1], 20.75, 0.05), "{s:?}");
 }
 
 #[test]

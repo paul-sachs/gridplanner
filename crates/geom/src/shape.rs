@@ -22,7 +22,7 @@ pub(crate) fn inset(z: f64, w: f64, d: f64, r: f64, inset: f64) -> Ring {
     Ring { z, hx: w / 2.0 - inset, hy: d / 2.0 - inset, r: r - inset }
 }
 
-fn ring_points(c: [f64; 2], g: Ring) -> Vec<[f64; 3]> {
+pub(crate) fn ring_points(c: [f64; 2], g: Ring) -> Vec<[f64; 3]> {
     let r = g.r.min(g.hx.min(g.hy) - 0.05).max(0.3);
     let corners = [
         (g.hx - r, g.hy - r, 0.0),
@@ -100,9 +100,14 @@ pub(crate) fn orient(mut m: Mesh) -> Mesh {
 }
 
 pub(crate) fn solid(m: &Mesh) -> Manifold {
+    closed(m).expect("primitive solids are manifold")
+}
+
+/// A mesh as a solid, if it is a closed one.
+pub(crate) fn closed(m: &Mesh) -> Option<Manifold> {
     let pos: Vec<f64> = m.pos.iter().flatten().copied().collect();
     let idx: Vec<usize> = m.tri.iter().flatten().copied().collect();
-    Manifold::new(&pos, &idx).expect("primitive solids are manifold")
+    Manifold::new(&pos, &idx).ok()
 }
 
 pub(crate) fn mesh(m: &Manifold) -> Mesh {
