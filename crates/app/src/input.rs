@@ -411,19 +411,16 @@ fn pocket_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
         return false;
     }
     let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return false };
-    // The picked pocket's finger holes first, then any pocket's, then the pockets themselves.
-    let order: Vec<usize> =
-        s.pocket.into_iter().chain(0..b.inside.pockets.len()).filter(|&i| i < b.inside.pockets.len()).collect();
-    let finger = order.iter().find_map(|&i| b.inside.pockets[i].finger_near(p).map(|f| (i, f)));
+    let at = crate::pocket_at(s, &b, d.x, d.y, d.w, d.h);
     s.item = None;
-    if let Some((index, finger)) = finger {
+    if let Some((index, Some(finger))) = at {
         let at = b.inside.pockets[index].fingers[finger].at;
         (s.pocket, s.finger) = (Some(index), finger);
         s.gesture = Gesture::FingerDrag { id: b.id, index, finger, at, moved: false };
         s.bump();
         return true;
     }
-    let Some(index) = order.into_iter().find(|&i| b.inside.pockets[i].hit(p)) else { return false };
+    let Some((index, _)) = at else { return false };
     let q = &b.inside.pockets[index];
     if s.pocket != Some(index) {
         s.finger = 0;
@@ -471,23 +468,34 @@ fn item_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
     true
 }
 
-/// Takes in what is under the pointer at rest in the bin editor: the tab or scoop a click picks,
-/// or with the Label or Scoop tool the wall it uses.
+/// Takes in what is under the pointer at rest: in the drawer the bin, in the bin editor the tab,
+/// scoop or pocket a click picks, or with the Label or Scoop tool the wall it uses.
 fn look(s: &mut State, x: f32, y: f32, w: f32, h: f32) {
-    let b = s.editing.and_then(|id| s.plan().bin(id)).filter(|_| s.gesture == Gesture::Idle);
+    let idle = s.gesture == Gesture::Idle;
+    let b = s.editing.and_then(|id| s.plan().bin(id)).filter(|_| idle);
+    let over_pocket = b.and_then(|b| crate::pocket_at(s, b, x, y, w, h)).map(|(i, _)| i);
+    let over_bin = if idle && s.editing.is_none() { pick(s, x, y, w, h, None).map(|(id, _)| id) } else { None };
     let (over, ghost) = match b.and_then(|b| crate::aim(s, b, x, y, w, h)) {
         Some(Aim::Item { kind, index, .. }) => (Some((kind, index)), None),
         Some(Aim::Place(place)) => (None, Some(place)),
         None => (None, None),
     };
-    if (over, ghost) != (s.over, s.ghost) {
-        (s.over, s.ghost) = (over, ghost);
+    if (over, over_pocket, over_bin, ghost) != (s.over, s.over_pocket, s.over_bin, s.ghost) {
+        (s.over, s.over_pocket, s.over_bin, s.ghost) = (over, over_pocket, over_bin, ghost);
+        s.bump();
+    }
+}
+
+/// The pointer left the view: nothing in it is under it.
+fn on_hover(s: &mut State, over: bool, _: &mut Tx) {
+    if !over && s.gesture == Gesture::Idle {
+        s.look_away();
         s.bump();
     }
 }
 
 /// With ⌥ held, marks the side or top of the bin under the pointer that an ⌥-drag would resize.
-/// In the bin editor, follows the pointer over the bin to show what a click does (see [`look`]).
+/// Follows the pointer to show what a click picks or adds (see [`look`]).
 fn on_pointer_move(s: &mut State, e: PointerEvent, tx: &mut Tx) {
     look(s, e.x, e.y, e.w, e.h);
     let hover = if tx.mods().alt && s.gesture == Gesture::Idle {
@@ -514,7 +522,9 @@ fn cursor(s: &State) -> Cursor {
     match handle {
         Some(Handle::Side(k)) if k % 2 == 0 => Cursor::ResizeEw,
         Some(_) => Cursor::ResizeNs,
-        None if s.over.is_some() && s.gesture == Gesture::Idle => Cursor::Pointer,
+        None if s.gesture == Gesture::Idle && (s.over.is_some() || s.over_pocket.is_some() || s.over_bin.is_some()) => {
+            Cursor::Pointer
+        }
         None => Cursor::Default,
     }
 }
@@ -538,6 +548,7 @@ pub fn viewport(s: &State, rect: Option<[f32; 4]>) -> El {
         })
         .accepts_extensions(&["svg"])
         .on_pointer_move_local(on_pointer_move)
+        .on_hover_change(on_hover)
         .cursor(cursor(s))
         .on_wheel(move |s: &mut State, e: WheelEvent, _: &mut Tx| {
             match wheel_kind(s, &e) {

@@ -11,8 +11,8 @@ pub use edges::{Edge, feature_edges};
 pub use font::text_width;
 pub use glam::{Mat4, Vec2, Vec3, Vec4};
 pub use scene::{
-    Camera, FOV_Y, FlatMesh, Line, MAX_PITCH, MIN_PITCH, Mark, Preset, Scene, SceneData, Soft, Vertex, ray_box,
-    ray_plane_y,
+    Camera, FOV_Y, FlatMesh, Glow, Line, Lit, MAX_PITCH, MIN_PITCH, Mark, Preset, Scene, SceneData, Soft, Vertex,
+    ray_box, ray_plane_y,
 };
-pub use style::{MUSTARD, SceneStyle, Stroke, rgb};
+pub use style::{Highlight, MUSTARD, SceneStyle, Stroke, rgb};
 pub use viewport::{Ground, View, Viewport3d};

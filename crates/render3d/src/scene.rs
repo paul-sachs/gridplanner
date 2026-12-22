@@ -7,13 +7,37 @@ use crate::edges::{CREASE_COS, Edge};
 use crate::style::Stroke;
 
 /// One vertex: position (Y up, mm), normal, and colour. Alpha 0 draws unlit (lines, overlays),
-/// 1 lit; 2 to 5 likewise, fading with the viewport's ghost amount (see `Scene::ghostable`).
+/// 1 lit; 2 to 5 likewise, fading with the viewport's ghost amount (see `Scene::ghostable`);
+/// `HIDDEN` isn't drawn, but can be highlighted.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex {
     pub pos: [f32; 3],
     pub nrm: [f32; 3],
     pub col: [f32; 4],
+}
+
+/// The colour of a vertex only there to be highlighted (see `Scene::highlight_mesh`).
+const HIDDEN: [f32; 4] = [0.0, 0.0, 0.0, -1.0];
+
+/// How a highlighted surface is lit up (see `SceneStyle::selected` and its like).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glow {
+    Selected,
+    Hovered,
+    Invalid,
+}
+
+/// Triangles to highlight: a range of `SceneData::tris`, and the box they are in. The tint covers
+/// what shows of them, and the line follows its outline on screen; with `through`, a faint line
+/// goes on round what something hides of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lit {
+    pub tris: std::ops::Range<u32>,
+    pub glow: Glow,
+    pub through: bool,
+    pub lo: [f32; 3],
+    pub hi: [f32; 3],
 }
 
 /// One line of the line-work pass, drawn as a screen-space quad `w` points wide with square
@@ -59,12 +83,14 @@ pub struct Soft {
     pub col: [f32; 4],
 }
 
-/// What one frame draws: lit and unlit triangles, soft quads and lines.
+/// What one frame draws: lit and unlit triangles, soft quads, lines, and which triangles are
+/// highlighted.
 #[derive(Clone, Debug, Default)]
 pub struct SceneData {
     pub tris: Vec<Vertex>,
     pub soft: Vec<Soft>,
     pub lines: Vec<Line>,
+    pub lit: Vec<Lit>,
 }
 
 /// Camera presets.
@@ -264,9 +290,29 @@ pub struct Scene {
     pub verts: Vec<Vertex>,
     pub soft: Vec<Soft>,
     pub lines: Vec<Line>,
+    pub lit: Vec<Lit>,
 }
 
 impl Scene {
+    /// Highlights the triangles added since `from` (see [`Lit`]).
+    pub fn highlight(&mut self, from: Mark, glow: Glow, through: bool) {
+        let at = |v: &Vertex| Vec3::from(v.pos);
+        let new = &self.verts[from.0..];
+        if new.is_empty() {
+            return;
+        }
+        let lo = new.iter().map(at).fold(Vec3::INFINITY, Vec3::min).into();
+        let hi = new.iter().map(at).fold(Vec3::NEG_INFINITY, Vec3::max).into();
+        self.lit.push(Lit { tris: from.0 as u32..self.verts.len() as u32, glow, through, lo, hi });
+    }
+
+    /// Highlights part of a surface drawn already: `m`, placed as `Scene::mesh_scaled` places it.
+    pub fn highlight_mesh(&mut self, m: &FlatMesh, at: Vec3, scale: Vec3, glow: Glow) {
+        let from = self.mark();
+        self.mesh_scaled(m, at, scale, HIDDEN);
+        self.highlight(from, glow, false);
+    }
+
     pub fn mark(&self) -> Mark {
         Mark(self.verts.len(), self.soft.len(), self.lines.len())
     }
@@ -480,14 +526,17 @@ impl Scene {
                 l.nb[2] = -l.nb[2];
             }
         }
-        SceneData { tris: self.verts, soft: self.soft, lines: self.lines }
+        for l in &mut self.lit {
+            (l.lo[2], l.hi[2]) = (-l.hi[2], -l.lo[2]);
+        }
+        SceneData { tris: self.verts, soft: self.soft, lines: self.lines, lit: self.lit }
     }
 
     /// Marks everything added since `from` as fading with the viewport's ghost amount; with
     /// `drop`, it disappears once the fade is halfway, so it can't hide what's in focus.
     pub fn ghostable(&mut self, from: Mark, drop: bool) {
         for v in &mut self.verts[from.0..] {
-            if v.col[3] < 1.5 {
+            if (0.0..1.5).contains(&v.col[3]) {
                 v.col[3] += if drop { 4.0 } else { 2.0 };
             }
         }

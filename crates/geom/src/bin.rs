@@ -40,7 +40,7 @@ const WALL_REACH: f64 = BIN_CLEARANCE / 2.0 + 0.7;
 const KEEP_INSET: f64 = 1.15;
 
 /// A wall's inner face, in from the grid edge it stands on.
-const FACE: f64 = BIN_CLEARANCE / 2.0 + WALL;
+pub(crate) const FACE: f64 = BIN_CLEARANCE / 2.0 + WALL;
 /// Fillets reach this far back into the walls they join, so they fuse with them.
 const FILLET_BACK: f64 = 0.4;
 /// Fillets smaller than this are left out.

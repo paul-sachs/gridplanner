@@ -265,6 +265,48 @@ fn hovering_a_scoop_shows_it_can_be_picked_and_no_ghost() {
 }
 
 #[test]
+fn hovering_lights_up_the_bin_or_pocket_a_click_picks() {
+    let mut rt = Runtime::new(State::new(sample_plan()), view, VIEW, Env::new(true, 1.0));
+    rt.frame(0.0);
+    let mut over = 0;
+    for (i, j) in (0..12).flat_map(|i| (0..8).map(move |j| (i, j))) {
+        let p = [320.0 + i as f32 * 55.0, 110.0 + j as f32 * 75.0];
+        rt.state.selected = None;
+        rt.pointer_move(p[0], p[1]);
+        rt.frame(0.016);
+        let id = rt.state.over_bin;
+        rt.pointer_down(p[0], p[1]);
+        rt.pointer_up(p[0], p[1]);
+        rt.pointer_move(5.0, VIEW.1 - 5.0);
+        rt.frame(1.0);
+        assert_eq!(rt.state.selected, id, "{p:?}");
+        over += id.is_some() as usize;
+    }
+    assert!(over > 10, "{over}");
+
+    let mut s = State::new(Plan::new(Drawer { width: 320.0, depth: 200.0, height: 60.0, ..Drawer::default() }));
+    s.add_pocket_svg("combination-wrench.svg", WRENCH_SVG);
+    s.pocket = None;
+    let mut rt = Runtime::new(s, view, VIEW, Env::new(true, 1.0));
+    rt.frame(0.0);
+    let b = rt.state.plan().bins[0].clone();
+    let mut on = 0;
+    for i in 0..60 {
+        let p = [320.0 + i as f32 * 11.0, 400.0];
+        rt.pointer_move(p[0], p[1]);
+        rt.frame(0.016);
+        let want = pocket_at(&rt.state, &b, p[0], p[1], VIEW.0, VIEW.1).map(|h| h.0);
+        assert_eq!(rt.state.over_pocket, want, "{p:?}");
+        on += want.is_some() as usize;
+    }
+    assert!(on > 10, "{on}");
+    // Over a panel nothing in the view is under the pointer.
+    rt.pointer_move(640.0, 20.0);
+    rt.frame(0.016);
+    assert_eq!((rt.state.over_pocket, rt.state.over_bin), (None, None));
+}
+
+#[test]
 fn a_drag_from_a_scoop_draws_a_wall_with_the_wall_tool_and_slides_it_with_its_own() {
     let (mut rt, plan, id, seen) = editor(3, false, true, 12.0);
     // The scoop on the right wall: from the middle of it, left across the compartment.

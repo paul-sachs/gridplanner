@@ -22,6 +22,9 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
   - Zoom: a mouse wheel, pinch, ⌘-scroll or Ctrl-scroll; + and −.
   - F frames the selected bin, or the whole drawer; 0 or Home resets the view.
   - The view's centre stays within 30 mm of the drawer, and the pan is saved with the camera.
+  - What a click would pick lights up mustard under the pointer: a bin, or in the bin editor a tab,
+    scoop or tool pocket. What is picked is white, and what can't be where it is is red: a tint over
+    its surface and a line round what shows of it, going on faintly round what hides a picked bin.
   - Rune doesn't name the scrolling device, so a scroll counts as a trackpad when it is
     point-precise and starts with a gesture phase (or coasts as momentum). A free-spinning wheel
     sends precise deltas with no phase and zooms like a wheel. Browsers send no phases, so the
