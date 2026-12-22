@@ -2071,6 +2071,16 @@ pub fn start() {
     if !rune::is_headless() {
         slicer::start_detecting();
     }
+    // The Dock's icon on macOS (Apple's icon grid, with its margin and shadow) and the windows'
+    // and taskbar's elsewhere, for runs outside a bundle; a bundle also carries GridPlanner.icns.
+    #[cfg(target_os = "macos")]
+    let icon: &[u8] = include_bytes!("../icons/dock.png");
+    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+    let icon: &[u8] = include_bytes!("../icons/window.png");
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Err(e) = rune::set_app_icon(icon) {
+        eprintln!("gridplanner: couldn't set the app icon: {e}");
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(dir) = persist::library_dir().filter(|_| !rune::is_headless()) {
         app = app

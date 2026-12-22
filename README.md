@@ -212,6 +212,15 @@ cargo run --release -p gridplanner-geom --example kit -- [plan.json] [out-dir]  
 cargo build --profile release-lean -p gridplanner --no-default-features --features lean,tooling
 ```
 
+As a macOS app: `scripts/mac-app.sh` builds it (`--release` unless you pass other cargo flags) and
+installs `~/Applications/GridPlanner.app` with its icon through Rune's `scripts/mac-app` (ad-hoc
+signed, not notarized).
+
+The icon is drawn in [`assets/icon/gen.py`](assets/icon/gen.py) as SVG: a drawer plan on the
+blueprint sheet, with simplified art for 32 px and below. `assets/icon/build.sh` (macOS: Chrome,
+ImageMagick, `iconutil`) regenerates `GridPlanner.icns`, the running app's Dock and window images in
+`crates/app/icons/`, and the web build's favicons, touch icon and manifest images in `crates/app/web/`.
+
 Headless (debug builds include Rune's tooling): `target/debug/gridplanner --snap out.png --scene issues`,
 `--tree tree.json`, or `--script crates/app/scripts/demo.json --size 1600x1000 --video demo.mp4` (add
 `--features keys-overlay` and `--pointer` to show the pointer). The demo script tours the app at that

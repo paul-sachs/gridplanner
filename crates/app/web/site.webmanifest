@@ -1,0 +1,16 @@
+{
+  "name": "GridPlanner",
+  "short_name": "GridPlanner",
+  "description": "Plan a whole Gridfinity drawer in 3D and export a printable kit.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1b2027",
+  "theme_color": "#1b2027",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
