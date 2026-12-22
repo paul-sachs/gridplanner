@@ -10,7 +10,7 @@ use gridplanner_core::{
     Plan, PlateLayout, WallItem,
 };
 use gridplanner_render3d::{
-    Camera, FlatMesh, Ground, Scene, SceneData, SceneStyle, Stroke, Vec2, Vec3, View, Viewport3d, feature_edges,
+    Camera, FlatMesh, Glow, Ground, Scene, SceneData, SceneStyle, Stroke, Vec2, Vec3, View, Viewport3d, feature_edges,
 };
 use rune::Spring;
 use rune::compose::{Compositor, Frame};
@@ -98,31 +98,55 @@ fn pockets_key(pockets: &[gridplanner_core::Pocket]) -> u64 {
     h.finish()
 }
 
-/// In the bin editor, the pockets' outlines on the fill's top: the picked one in the selection's
-/// colours, one that runs into the walls in red, and one being dragged where it would go.
-fn pocket_lines(sc: &mut Scene, s: &State, plan: &Plan, b: &Bin, st: &SceneStyle) {
+/// In the bin editor, the pockets' outlines on the fill's top: red where one runs into the walls,
+/// and one being dragged where it would go. The picked one and the one under the pointer are lit
+/// up instead, `mesh` being the bin's, drawn at `place` (where, and how stretched).
+fn pocket_marks(
+    sc: &mut Scene,
+    s: &State,
+    plan: &Plan,
+    b: &Bin,
+    st: &SceneStyle,
+    mesh: Option<&BinMesh>,
+    place: (Vec3, Vec3),
+) {
     let o = bin_origin(plan, b);
     let fp = plan.footprint(b);
     let y = inside_plane(plan, b) + 0.3;
     let w = |p: &[f64; 2]| Vec3::new((o[0] + p[0]) as f32, y, (o[1] + p[1]) as f32);
+    let under = |s: Stroke| st.highlight_edge.with_width(s.width + 2.0 * st.highlight_edge.width);
     for (i, q) in b.inside.pockets.iter().enumerate() {
         let mut q = q.clone();
+        let mut dragged = false;
         match s.gesture {
-            Gesture::PocketMove { id, index, pos, .. } if id == b.id && index == i => q.pos = pos,
-            Gesture::FingerDrag { id, index, finger, at, .. } if id == b.id && index == i => {
+            Gesture::PocketMove { id, index, pos, moved, .. } if id == b.id && index == i => {
+                (q.pos, dragged) = (pos, moved);
+            }
+            Gesture::FingerDrag { id, index, finger, at, moved } if id == b.id && index == i => {
                 if let Some(f) = q.fingers.get_mut(finger) {
                     f.at = at;
                 }
+                dragged = moved;
             }
             _ => {}
         }
         let picked = s.pocket == Some(i);
-        let strokes: Vec<Stroke> = if b.inside.pocket_problem(&fp, Some(i), &q).is_some() {
-            vec![Stroke::solid(st.bad, 2.0)]
-        } else if picked {
-            vec![st.halo, st.core]
-        } else {
-            vec![Stroke::solid(st.resize_hint, 1.2)]
+        let bad = b.inside.pocket_problem(&fp, Some(i), &q).is_some();
+        let glow = match (picked, bad) {
+            (true, true) => Some(Glow::Invalid),
+            (true, false) => Some(Glow::Selected),
+            (false, _) => (s.over_pocket == Some(i)).then_some(Glow::Hovered),
+        };
+        let look = if bad { st.invalid.line } else { st.selected.line };
+        let part = mesh.and_then(|m| m.pockets.get(i)).filter(|_| !dragged);
+        let strokes = match (glow, part) {
+            (Some(glow), Some(part)) => {
+                sc.highlight_mesh(part, place.0, place.1, glow);
+                vec![]
+            }
+            _ if picked => vec![under(look), look],
+            _ if bad => vec![st.invalid.line.with_width(2.0)],
+            _ => vec![Stroke::solid(st.resize_hint, 1.2)],
         };
         for r in q.top_cut().iter().flatten() {
             for stroke in &strokes {
@@ -135,8 +159,10 @@ fn pocket_lines(sc: &mut Scene, s: &State, plan: &Plan, b: &Bin, st: &SceneStyle
         if picked && let Some(f) = q.fingers.get(s.finger) {
             let c = q.finger_centre(f);
             let r = gridplanner_core::circle(c, 3.0);
-            for k in 0..r.len() {
-                sc.line(w(&r[k]), w(&r[(k + 1) % r.len()]), st.core);
+            for stroke in [under(look), look] {
+                for k in 0..r.len() {
+                    sc.line(w(&r[k]), w(&r[(k + 1) % r.len()]), stroke);
+                }
             }
         }
     }
@@ -146,79 +172,16 @@ fn mm(v: f64) -> i64 {
     (v * 100.0).round() as i64
 }
 
-/// A tab's or scoop's box in the drawer (world) for drawing it live: its footprint, from where it
-/// starts to where it ends in height.
-fn item_box(plan: &Plan, b: &Bin, kind: ItemKind, it: &WallItem) -> (Vec3, Vec3) {
-    let o = bin_origin(plan, b);
-    let base = (gridplanner_core::BIN_REST_Z + b.z as f64 * gridplanner_core::UNIT) as f32;
-    let top = gridplanner_geom::inside_top(b.h) as f32;
-    let floor = gridplanner_geom::CAVITY_FLOOR as f32;
-    let (z0, z1) = match kind {
-        ItemKind::Tab => (top - 4.0, top),
-        ItemKind::Scoop => (floor, floor + (gridplanner_core::SCOOP_R as f32).min(0.75 * (top - floor))),
-    };
-    // From the wall's face: about 1.5 mm in from an outer wall's line, 0.6 from a divider's.
-    let r = it.rect(kind.reach() - 1.5);
-    let lo = Vec3::new((o[0] + r[0]) as f32, base + z0, (o[1] + r[1]) as f32);
-    let hi = Vec3::new((o[0] + r[2]) as f32, base + z1, (o[1] + r[3]) as f32);
-    (lo, hi)
-}
-
-/// Lights up a tab's or scoop's surface in `col`, with `strokes` round it.
-fn item_lit(sc: &mut Scene, plan: &Plan, b: &Bin, kind: ItemKind, it: &WallItem, col: [f32; 4], strokes: &[Stroke]) {
-    use gridplanner_core::StopKind;
-    let o = bin_origin(plan, b);
-    let base = gridplanner_core::BIN_REST_Z + b.z as f64 * gridplanner_core::UNIT;
-    let run = b.inside.run_of(&plan.footprint(b), it);
-    // Between the faces of the walls it runs into.
-    let (outer, inner) = (1.45, gridplanner_core::DIVIDER_T / 2.0);
-    let face = if run.as_ref().is_none_or(|r| r.outer) { outer } else { inner };
-    let short = |u: f64| match run.as_ref().and_then(|r| r.stop_at(u)) {
-        Some(StopKind::Corner) => outer,
-        Some(StopKind::Divider | StopKind::Free) => inner,
-        _ => 0.0,
-    };
-    let ends = [it.from + short(it.from), it.to - short(it.to)];
-    // Its section, `off` mm over its surface: (out from its wall's line, up from the bin's feet).
-    let section = |off: f64| -> Vec<[f64; 2]> {
-        match kind {
-            ItemKind::Tab => {
-                let (top, out) = (gridplanner_geom::inside_top(b.h), face + kind.reach());
-                let edge = top - 1.2;
-                vec![[face, top + off], [out + off, top + off], [out + off, edge], [face + off, edge - kind.reach()]]
-            }
-            ItemKind::Scoop => {
-                let r = gridplanner_geom::scoop_r(b.h);
-                let turn = |i: i32| (std::f64::consts::FRAC_PI_2 * i as f64 / 12.0).sin_cos();
-                let at =
-                    |(s, c): (f64, f64)| [face + r - (r - off) * c, gridplanner_geom::CAVITY_FLOOR + r - (r - off) * s];
-                (0..=12).map(|i| at(turn(i))).collect()
-            }
-        }
-    };
-    let world = |u: f64, [v, z]: [f64; 2]| {
-        let p = it.point(u, v);
-        Vec3::new((o[0] + p[0]) as f32, (base + z) as f32, (o[1] + p[1]) as f32)
-    };
-    for w in section(0.15).windows(2) {
-        let p = [world(ends[0], w[0]), world(ends[1], w[0]), world(ends[1], w[1]), world(ends[0], w[1])];
-        let n = (p[1] - p[0]).cross(p[3] - p[0]).normalize_or(Vec3::Y);
-        // Its light side is the one away from the wall.
-        let out = world(ends[0], [w[0][0] + 1.0, w[0][1] + 1.0]) - p[0];
-        sc.quad(p, if n.dot(out) < 0.0 { -n } else { n }, lit(col));
-    }
-    let line = section(0.3);
-    for stroke in strokes {
-        // Clear of the walls it runs into, which would cut into the strokes.
-        for u in [ends[0] + 0.6, ends[1] - 0.6] {
-            for w in line.windows(2) {
-                sc.line(world(u, w[0]), world(u, w[1]), *stroke);
-            }
-        }
-        for p in [line[0], line[line.len() - 1]] {
-            sc.line(world(ends[0], p), world(ends[1], p), *stroke);
-        }
-    }
+/// Draws a tab or scoop there is no mesh with yet, in its own shape: solid in `col`, lit up as
+/// `glow`. Returns its middle.
+#[allow(clippy::too_many_arguments)]
+fn draw_item(sc: &mut Scene, plan: &Plan, b: &Bin, kind: ItemKind, it: &WallItem, col: [f32; 4], glow: Glow) -> Vec3 {
+    let m = gridplanner_geom::item_shape(&plan.footprint(b), plan.ext_mm(b), &b.inside, b.h, kind, it);
+    let from = sc.mark();
+    sc.mesh(&FlatMesh::new(&m), mesh_origin(plan, b), lit(col));
+    sc.highlight(from, glow, false);
+    let l = sc.lit.last().expect("a shape is not empty");
+    (Vec3::from(l.lo) + Vec3::from(l.hi)) / 2.0
 }
 
 /// With the Label or Scoop tool: each stretch of wall it can use as a line along the wall's
@@ -252,14 +215,11 @@ fn item_hints(
     }
     let Some(place) = s.ghost else { return };
     let ok = place.result.is_ok();
-    let (lo, hi) = item_box(plan, b, kind, &place.item);
-    let fill = if ok { st.wall } else { st.bad };
-    sc.cuboid(lo, hi, flat([fill[0], fill[1], fill[2], 1.0]));
-    sc.box_edges(lo, hi, st.wall_under.with_width(1.2));
-    sc.box_edges(lo - 0.3, hi + 0.3, if ok { st.core } else { Stroke::solid(st.bad, 2.6) });
+    let (fill, glow) = if ok { (st.wall, Glow::Hovered) } else { (st.bad, Glow::Invalid) };
+    let mid = draw_item(sc, plan, b, kind, &place.item, fill, glow);
     // The scene's lettering has digits only: the reason goes on the hint line.
     let text = if ok { format!("{} mm", fmt_dim(place.item.width())) } else { "×".to_string() };
-    if let Some(c) = project((lo + hi) / 2.0) {
+    if let Some(c) = project(mid) {
         chip(sc, c, &text, st, !ok);
     }
 }
@@ -279,9 +239,21 @@ fn chip(sc: &mut Scene, c: Vec2, text: &str, st: &SceneStyle, bad: bool) {
 struct BinMesh {
     mesh: FlatMesh,
     edges: Vec<gridplanner_render3d::Edge>,
+    /// What of it is each of its tabs' and scoops', and each of its pockets', to light up.
+    items: Vec<(ItemKind, WallItem, FlatMesh)>,
+    pockets: Vec<FlatMesh>,
     /// The size of the box it was built for, and where its origin is in that.
     size: Vec3,
     origin: Vec3,
+}
+
+impl BinMesh {
+    /// The surface of the bin's tab or scoop `index`, which is `it`: while its next mesh is being
+    /// built, the one it has in this one.
+    fn item(&self, kind: ItemKind, index: usize, it: &WallItem) -> Option<&FlatMesh> {
+        let own = || self.items.iter().filter(|i| i.0 == kind);
+        own().find(|i| i.1 == *it).or_else(|| own().nth(index)).map(|i| &i.2)
+    }
 }
 
 /// The bins' meshes, by what shapes them. Rounding every edge takes longer than a frame, so they
@@ -694,30 +666,6 @@ fn handle_slab(sc: &mut Scene, lo: Vec3, hi: Vec3, h: Handle, col: [f32; 4]) {
     sc.cuboid(a, b, flat(col));
 }
 
-/// The convex hull of points, counter-clockwise (Andrew's monotone chain).
-fn hull(mut pts: Vec<Vec2>) -> Vec<Vec2> {
-    pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-    pts.dedup_by(|a, b| (*a - *b).length() < 1e-3);
-    if pts.len() < 3 {
-        return pts;
-    }
-    let cross = |o: Vec2, a: Vec2, b: Vec2| (a - o).perp_dot(b - o);
-    let mut out: Vec<Vec2> = Vec::new();
-    for pass in 0..2 {
-        let start = out.len();
-        let iter: Box<dyn Iterator<Item = &Vec2>> =
-            if pass == 0 { Box::new(pts.iter()) } else { Box::new(pts.iter().rev()) };
-        for &p in iter {
-            while out.len() >= start + 2 && cross(out[out.len() - 2], out[out.len() - 1], p) <= 0.0 {
-                out.pop();
-            }
-            out.push(p);
-        }
-        out.pop();
-    }
-    out
-}
-
 /// The view's camera as the drawing sees it: drawer space has z toward the back, the world z
 /// toward the viewer.
 fn to_world(p: Vec3) -> Vec3 {
@@ -851,17 +799,36 @@ impl View3d {
             let edges = std::array::from_fn(|k| if ext[k] > 0.0 { b.edges[k] } else { EdgeProfile::Straight });
             let (size, origin) = (hi - lo, mesh_origin(plan, b) - lo);
             let (w, d, h, off) = (b.w as u32, b.d as u32, b.h, b.off.clone());
+            let fp = plan.footprint(b);
             let build = move || {
                 let m = gridplanner_geom::bin_filleted(w, d, h, ext, &edges, &off, &shell, fillet);
-                BinMesh { mesh: FlatMesh::soft(&m), edges: bin_lines(&m, h), size, origin }
+                let of = |k: ItemKind, it: &WallItem| gridplanner_geom::item_surface(&m, &fp, ext, &shell, h, k, it);
+                let items = ItemKind::ALL.into_iter().flat_map(|k| shell.items(k).iter().map(move |it| (k, *it)));
+                let items = items.map(|(k, it)| (k, it, FlatMesh::new(&of(k, &it)))).collect();
+                let pocket = |i| FlatMesh::new(&gridplanner_geom::pocket_surface(&m, &fp, ext, &shell, h, i));
+                let pockets = (0..shell.pockets.len()).map(pocket).collect();
+                BinMesh { mesh: FlatMesh::soft(&m), edges: bin_lines(&m, h), items, pockets, size, origin }
             };
             let sizing = cfg!(target_arch = "wasm32") && resizing.is_some_and(|(id, _)| id == b.id);
             let (mesh, ready) = self.bins.get(b.id, key, sizing, build);
             // The mesh fits the box it was built for; stretch it onto the box drawn this frame.
+            let mut place = (alo, Vec3::ONE);
             if let Some(m) = mesh {
                 let fit = (ahi - alo) / m.size.max(Vec3::splat(1e-3));
-                sc.mesh_scaled(&m.mesh, alo + m.origin * fit, fit, lit(base));
-                sc.edges(&m.edges, alo + m.origin * fit, fit, st.bin_edge);
+                place = (alo + m.origin * fit, fit);
+                let from = sc.mark();
+                sc.mesh_scaled(&m.mesh, place.0, fit, lit(base));
+                if editing.is_none() {
+                    if selected {
+                        if bad {
+                            sc.highlight(from, Glow::Invalid, false);
+                        }
+                        sc.highlight(from, Glow::Selected, true);
+                    } else if s.over_bin == Some(b.id) {
+                        sc.highlight(from, Glow::Hovered, false);
+                    }
+                }
+                sc.edges(&m.edges, place.0, fit, st.bin_edge);
             }
             self.moving |= !ready && !sizing;
             let at = alo + origin * scale;
@@ -907,37 +874,43 @@ impl View3d {
                 // The tab or scoop being dragged or placed, and the one picked.
                 if let Some((kind, it)) = live_item {
                     let fp = plan.footprint(b);
-                    let except = match s.gesture {
-                        Gesture::ItemDrag { kind, index, .. } => Some((kind, index)),
-                        _ => None,
+                    // (One just let go was checked then.)
+                    let ok = match s.gesture {
+                        Gesture::ItemDrag { kind, index, .. } => {
+                            b.inside.check_item(&fp, kind, &b.inside.snap_item(&fp, it), Some((kind, index))).is_ok()
+                        }
+                        Gesture::ItemPlace { .. } => {
+                            b.inside.check_item(&fp, kind, &b.inside.snap_item(&fp, it), None).is_ok()
+                        }
+                        _ => true,
                     };
-                    let ok = b.inside.check_item(&fp, kind, &b.inside.snap_item(&fp, it), except).is_ok();
-                    let (lo, hi) = item_box(plan, b, kind, &it);
-                    sc.cuboid(lo, hi, flat(if ok { st.wall } else { st.bad }));
-                    sc.box_edges(lo, hi, st.wall_under.with_width(1.2));
+                    // One there already stays as it is, picked; a new one is solid like its ghost.
+                    let new = s.item.is_none();
+                    let (col, glow) = match (ok, new) {
+                        (false, _) => (st.bad, Glow::Invalid),
+                        (true, true) => (st.wall, Glow::Hovered),
+                        (true, false) => (base, Glow::Selected),
+                    };
+                    let mid = draw_item(&mut sc, plan, b, kind, &it, col, glow);
                     // Its width, in a chip beside it.
-                    if let Some(c) = project((lo + hi) / 2.0) {
-                        let text = format!("{} mm", fmt_dim(it.width()));
-                        let tw = gridplanner_render3d::text_width(&text) * 9.0;
-                        let at = c + Vec2::new(tw / 2.0 + 22.0, 0.0);
-                        let half = Vec2::new(tw / 2.0 + 7.0, 9.0);
-                        sc.screen_rect(at - half - 1.0, at + half + 1.0, st.readout_border);
-                        sc.screen_rect(at - half, at + half, st.readout);
-                        sc.screen_text(at, 9.0, &text, Stroke::solid(st.readout_text, 1.3));
+                    if let Some(c) = project(mid) {
+                        chip(&mut sc, c, &format!("{} mm", fmt_dim(it.width())), &st, false);
                     }
                 } else if let Some((kind, i)) = s.item
                     && let Some(it) = b.inside.items(kind).get(i)
+                    && let Some(part) = mesh.and_then(|m| m.item(kind, i, it))
                 {
-                    item_lit(&mut sc, plan, b, kind, it, mix(base, st.wall, 0.55), &[st.halo, st.core]);
+                    sc.highlight_mesh(part, place.0, place.1, Glow::Selected);
                 }
                 // The one under the pointer, which a click would pick.
                 if let Some((kind, i)) = s.over.filter(|o| Some(*o) != s.item && live_item.is_none())
                     && let Some(it) = b.inside.items(kind).get(i)
+                    && let Some(part) = mesh.and_then(|m| m.item(kind, i, it))
                 {
-                    item_lit(&mut sc, plan, b, kind, it, mix(base, st.wall, 0.3), &[st.core]);
+                    sc.highlight_mesh(part, place.0, place.1, Glow::Hovered);
                 }
                 if room {
-                    pocket_lines(&mut sc, s, plan, b, &st);
+                    pocket_marks(&mut sc, s, plan, b, &st, mesh, place);
                 }
                 if let Some(kind) = s.tool.item()
                     && room
@@ -954,24 +927,7 @@ impl View3d {
             if selected && !held {
                 let dims = st.dims_selected;
                 if editing.is_none() {
-                    // A pale halo under a mustard core around the bin, and handles on its sides.
-                    let mut pts = Vec::new();
-                    for (clo, chi) in cell_boxes(plan, b) {
-                        let (clo, chi) = (alo + (clo - lo) * scale, alo + (chi - lo) * scale);
-                        for x in [clo.x, chi.x] {
-                            for y in [clo.y, chi.y] {
-                                for z in [clo.z, chi.z] {
-                                    pts.extend(project(Vec3::new(x, y, z)));
-                                }
-                            }
-                        }
-                    }
-                    let ring = hull(pts);
-                    for stroke in [st.halo, st.core] {
-                        for (i, &p) in ring.iter().enumerate() {
-                            sc.screen_line(p, ring[(i + 1) % ring.len()], stroke);
-                        }
-                    }
+                    // Handles on its sides.
                     let mid = (alo + ahi) / 2.0;
                     for p in [
                         Vec3::new(alo.x, ahi.y, mid.z),
@@ -1080,6 +1036,87 @@ impl Compositor<State> for View3d {
 mod tests {
     use super::*;
     use gridplanner_core::Pad;
+    use gridplanner_render3d::{Lit, Preset};
+
+    const VIEW: [f32; 2] = [1280.0, 800.0];
+
+    /// What is drawn once everything is built and at rest.
+    fn settled(s: &State) -> SceneData {
+        let mut v = View3d::default();
+        for _ in 0..1000 {
+            v.moving = false;
+            let d = v.live(s, 1.0, &s.cam, VIEW);
+            if !v.moving {
+                return d;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("never at rest");
+    }
+
+    /// Whether any of what `l` lights up is at the point `p` of the view.
+    fn covers(d: &SceneData, l: &Lit, cam: &Camera, p: Vec2) -> bool {
+        d.tris[l.tris.start as usize..l.tris.end as usize].as_chunks::<3>().0.iter().any(|t| {
+            let c = [0, 1, 2].map(|k| cam.project(t[k].pos.into(), VIEW[0], VIEW[1]).unwrap());
+            let side = [0, 1, 2].map(|k| (c[(k + 1) % 3] - c[k]).perp_dot(p - c[k]));
+            side.iter().all(|s| *s >= 0.0) || side.iter().all(|s| *s <= 0.0)
+        })
+    }
+
+    #[test]
+    fn a_selected_bins_outline_follows_its_shape_not_its_box() {
+        let mut s = State::new(crate::shaped_plan());
+        let shaped: Vec<Bin> = s.plan().bins.iter().filter(|b| !b.off.is_empty()).cloned().collect();
+        assert!(shaped.len() > 1);
+        for b in &shaped {
+            s.selected = Some(b.id);
+            let (lo, hi) = bin_box(s.plan(), b);
+            let mid = (lo + hi) / 2.0;
+            s.cam = Camera { dist: 500.0, target: Vec3::new(mid.x, mid.y, -mid.z), ..s.cam };
+            s.cam.pitch = 1.55;
+            let d = settled(&s);
+            let [l] = &d.lit[..] else { panic!("{:?}", d.lit) };
+            assert!(l.glow == Glow::Selected && l.through);
+            let (o, fp) = (bin_origin(s.plan(), b), s.plan().footprint(b));
+            let (mut on, mut off) = (0, 0);
+            for (j, i) in (0..fp.rows()).flat_map(|j| (0..fp.cols()).map(move |i| (j, i))) {
+                for q in [[0.5, 0.5], [0.3, 0.5], [0.7, 0.5], [0.5, 0.3], [0.5, 0.7]] {
+                    let [x, y] = [(&fp.xs, i, q[0]), (&fp.ys, j, q[1])].map(|(v, k, t)| v[k] + (v[k + 1] - v[k]) * t);
+                    let p = Vec3::new((o[0] + x) as f32, hi.y, (o[1] + y) as f32);
+                    let p = s.cam.project(to_world(p), VIEW[0], VIEW[1]).unwrap();
+                    let is = fp.cell(i as i64, j as i64);
+                    assert_eq!(covers(&d, l, &s.cam, p), is, "bin {} cell {i}, {j} at {q:?}", b.id);
+                    *(if is { &mut on } else { &mut off }) += 1;
+                }
+            }
+            assert!(on > 0 && off > 0);
+        }
+    }
+
+    #[test]
+    fn a_bin_is_lit_whole_where_it_is_picked_or_under_the_pointer() {
+        let mut s = State::new(crate::sample_plan());
+        s.camera(Preset::Iso);
+        for b in s.plan().bins.clone() {
+            s.selected = Some(b.id);
+            s.over_bin = Some(b.id);
+            let d = settled(&s);
+            let [l] = &d.lit[..] else { panic!("{:?}", d.lit) };
+            assert_eq!(l.glow, Glow::Selected, "picked wins over hovered");
+            // As far as it reaches, its cells extended into the drawer's padding too.
+            let (lo, hi) = bin_box(s.plan(), &b);
+            let (lo, hi) = (Vec3::new(lo.x, lo.y, -hi.z), Vec3::new(hi.x, hi.y, -lo.z));
+            let off = (Vec3::from(l.lo) - lo).abs().max((Vec3::from(l.hi) - hi).abs());
+            assert!(off.max_element() < 0.05, "bin {}: {:?} to {:?}, not {lo} to {hi}", b.id, l.lo, l.hi);
+        }
+        let [a, b] = [0, 1].map(|k| s.plan().bins[k].id);
+        (s.selected, s.over_bin) = (Some(a), Some(b));
+        let glows: Vec<_> = settled(&s).lit.iter().map(|l| (l.glow, l.through)).collect();
+        assert_eq!(glows, [(Glow::Selected, true), (Glow::Hovered, false)]);
+        s.selected = None;
+        s.look_away();
+        assert!(settled(&s).lit.is_empty());
+    }
 
     #[test]
     fn the_ground_grid_continues_the_baseplate_cells() {

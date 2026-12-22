@@ -372,6 +372,10 @@ pub struct State {
     pub finger: usize,
     /// The tab or scoop under the pointer that a click would pick.
     pub over: Option<(ItemKind, usize)>,
+    /// The tool pocket under the pointer, in the bin editor.
+    pub over_pocket: Option<usize>,
+    /// The bin under the pointer, in the drawer.
+    pub over_bin: Option<u32>,
     /// With the Label or Scoop tool, what a click where the pointer is would add.
     pub ghost: Option<Placement>,
     pub cam_before: Option<Camera>,
@@ -440,6 +444,8 @@ impl State {
             pocket: None,
             finger: 0,
             over: None,
+            over_pocket: None,
+            over_bin: None,
             ghost: None,
             cam_before: None,
             fly: 0,
@@ -575,8 +581,13 @@ impl State {
         }
     }
 
+    /// Forgets what is under the pointer, till it moves again.
+    pub fn look_away(&mut self) {
+        (self.over, self.over_pocket, self.over_bin, self.ghost) = (None, None, None, None);
+    }
+
     fn after_history(&mut self) {
-        (self.over, self.ghost) = (None, None);
+        self.look_away();
         if self.selected.is_some_and(|id| self.ed.plan.bin(id).is_none()) {
             self.selected = None;
         }
@@ -852,7 +863,7 @@ impl State {
     pub fn stop_editing(&mut self) {
         self.editing = None;
         self.item = None;
-        (self.over, self.ghost) = (None, None);
+        self.look_away();
         self.pocket = None;
         match self.cam_before.take() {
             Some(c) => self.fly_to(c),
@@ -871,7 +882,7 @@ impl State {
     pub fn set_tool(&mut self, t: Tool) {
         self.tool = t;
         self.item = None;
-        (self.over, self.ghost) = (None, None);
+        self.look_away();
         self.status = None;
         self.bump();
     }
@@ -904,7 +915,7 @@ impl State {
         self.ed.edit(|p| {
             p.edit_inside(id, |inside, _| inside.remove_item(kind, i));
         });
-        (self.over, self.ghost) = (None, None);
+        self.look_away();
         self.status = Some(format!("Deleted the {}", kind.name()));
         self.bump();
     }
@@ -1227,6 +1238,19 @@ pub fn shown_items(s: &State, b: &Bin) -> (gridplanner_core::Inside, Option<(Ite
     (inside, live)
 }
 
+/// The tool pocket of bin `b` at viewport point (x, y), and which of its finger holes is there: the
+/// picked one's finger holes first, then any's, then the pockets themselves.
+pub fn pocket_at(s: &State, b: &Bin, x: f32, y: f32, w: f32, h: f32) -> Option<(usize, Option<usize>)> {
+    let pockets = &b.inside.pockets;
+    if pockets.is_empty() || s.tool == Tool::Paint {
+        return None;
+    }
+    let p = bin_point(s, b, x, y, w, h)?;
+    let order: Vec<usize> = s.pocket.into_iter().chain(0..pockets.len()).filter(|&i| i < pockets.len()).collect();
+    let finger = order.iter().find_map(|&i| pockets[i].finger_near(p).map(|f| (i, Some(f))));
+    finger.or_else(|| order.into_iter().find(|&i| pockets[i].hit(p)).map(|i| (i, None)))
+}
+
 /// The grid line positions (mm) shown across one axis of a bin while drawing dividers.
 pub fn grid_lines(grid: DividerGrid, span: f64) -> Vec<f64> {
     let step = if grid == DividerGrid::Mm { PITCH / 8.0 } else { grid.step() };
@@ -1466,6 +1490,60 @@ fn scene_selected(s: &mut State) {
     s.selected = Some(3);
 }
 
+/// A bin picked, and the camera on it.
+fn pick_bin(s: &mut State, id: u32) {
+    s.selected = Some(id);
+    let Some(b) = s.plan().bin(id).cloned() else { return };
+    let (lo, hi) = bin_box(s.plan(), &b);
+    let mid = (lo + hi) / 2.0;
+    s.cam = Camera { yaw: 0.55, pitch: 0.75, dist: 330.0, target: Vec3::new(mid.x, mid.y, -mid.z) };
+}
+
+/// One of each kind of bin picked in the sample drawer: a plain one, the white one, one under
+/// others, one extended into the padding.
+fn scene_selected_plain(s: &mut State) {
+    pick_bin(s, 5);
+}
+
+fn scene_selected_white(s: &mut State) {
+    pick_bin(s, 6);
+}
+
+fn scene_selected_stacked(s: &mut State) {
+    pick_bin(s, 1);
+}
+
+fn scene_selected_extended(s: &mut State) {
+    let id = s.plan().bins.last().map_or(0, |b| b.id);
+    pick_bin(s, id);
+}
+
+fn scene_selected_shaped(s: &mut State) {
+    scene_shaped(s);
+    let id = s.plan().bins.iter().find(|b| b.w == 3 && b.d == 2 && b.off.len() == 1).map_or(0, |b| b.id);
+    pick_bin(s, id);
+}
+
+/// The pointer over the bin beside the one picked.
+fn scene_bin_hover(s: &mut State) {
+    scene_selected_shaped(s);
+    let at = s.selected.and_then(|id| s.plan().bin(id)).map(|b| (b.x, b.y));
+    s.over_bin = at.and_then(|(x, y)| s.plan().bins.iter().find(|b| b.x + b.w == x && b.y == y).map(|b| b.id));
+}
+
+/// A bin picked that is where it can't be.
+fn scene_selected_bad(s: &mut State) {
+    scene_issues(s);
+    let id = s.plan().issues().first().map_or(0, |i| i.id());
+    pick_bin(s, id);
+}
+
+fn scene_selected_tab(s: &mut State) {
+    s.edit_bin(6);
+    s.bin_view(false);
+    s.item = Some((ItemKind::Tab, 2));
+}
+
 fn scene_top(s: &mut State) {
     s.camera(Preset::Top);
 }
@@ -1586,6 +1664,12 @@ fn scene_editor_pocket(s: &mut State) {
     *s = State::new(Plan::new(Drawer { width: 320.0, depth: 200.0, height: 60.0, ..Drawer::default() }));
     s.add_pocket_svg("combination-wrench.svg", WRENCH_SVG);
     s.status = None;
+}
+
+fn scene_pocket_hover(s: &mut State) {
+    scene_editor_pocket_3d(s);
+    s.pocket = None;
+    s.over_pocket = Some(0);
 }
 
 fn scene_editor_pocket_3d(s: &mut State) {
@@ -2044,6 +2128,15 @@ pub fn start() {
         scenes: &[
             ("default", |_| {}),
             ("selected", scene_selected),
+            ("selected-plain", scene_selected_plain),
+            ("selected-white", scene_selected_white),
+            ("selected-stacked", scene_selected_stacked),
+            ("selected-extended", scene_selected_extended),
+            ("selected-shaped", scene_selected_shaped),
+            ("selected-tab", scene_selected_tab),
+            ("selected-bad", scene_selected_bad),
+            ("bin-hover", scene_bin_hover),
+            ("pocket-hover", scene_pocket_hover),
             ("issues", scene_issues),
             ("top", scene_top),
             ("side", scene_side),

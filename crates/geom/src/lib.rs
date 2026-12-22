@@ -13,6 +13,7 @@ mod seen;
 mod shape;
 mod sharp;
 mod stack;
+mod surface;
 mod threemf;
 mod zip;
 
@@ -32,6 +33,7 @@ pub use plates::{
 };
 pub use seen::{Seen, item_seen};
 pub use sharp::{SharpEdge, sharp_edges};
+pub use surface::{item_shape, item_surface, pocket_surface};
 pub use threemf::{plate_origin, three_mf, three_mf_files};
 pub use zip::zip;
 

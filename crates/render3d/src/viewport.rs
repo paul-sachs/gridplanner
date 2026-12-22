@@ -1,14 +1,16 @@
 //! Renders the scene into an offscreen 4× MSAA colour + depth target before Rune's pass, then
 //! blits it into the effect slot from inside `Renderer::draw_with`. In one pass: the sheet and its
-//! drafting grid, the triangles, soft quads (contact shadows), then the line work.
+//! drafting grid, the triangles, soft quads (contact shadows), highlights, then the line work.
+//! When something is highlighted, a pass before that finds the pixels where it shows, so its
+//! outline is that of what shows, whatever its shape.
 
 use std::collections::HashMap;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use rune::compose::{DeviceKey, Frame};
 use rune::wgpu as g;
 
-use crate::{Line, SceneData, SceneStyle, Soft, Vertex};
+use crate::{Glow, Highlight, Line, SceneData, SceneStyle, Soft, Vertex};
 
 const MSAA: u32 = 4;
 const DEPTH: g::TextureFormat = g::TextureFormat::Depth32Float;
@@ -30,6 +32,14 @@ struct U {
     ground0: vec4<f32>,
     ground1: vec4<f32>,
     ground2: vec4<f32>,
+    selected0: vec4<f32>,
+    selected1: vec4<f32>,
+    hovered0: vec4<f32>,
+    hovered1: vec4<f32>,
+    invalid0: vec4<f32>,
+    invalid1: vec4<f32>,
+    edge0: vec4<f32>,
+    edge1: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> u: U;
 fn ghost_amount() -> f32 { return u.eye.w; }
@@ -39,6 +49,9 @@ fn ghosted(c: vec3<f32>) -> vec3<f32> { return mix(c, u.ghost_bg.rgb, ghost_amou
 const SCENE: &str = r#"
 struct VOut { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location(1) c: vec4<f32> }
 @vertex fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) col: vec4<f32>) -> VOut {
+    if col.a < 0.0 {
+        return VOut(vec4<f32>(2.0, 2.0, 2.0, 1.0), nrm, col);
+    }
     return VOut(u.vp * vec4<f32>(pos, 1.0), nrm, col);
 }
 @fragment fn fs(i: VOut) -> @location(0) vec4<f32> {
@@ -226,6 +239,91 @@ fn biased(p: vec3<f32>) -> vec3<f32> {
 }
 "#;
 
+/// Where highlighted things show: red the selected, green the one under the pointer, blue one that
+/// can't be where it is, and alpha all of what is selected and shows through what hides it.
+const MASK: &str = r#"
+struct MOut { @builtin(position) p: vec4<f32>, @location(0) @interpolate(flat) glow: u32 }
+struct DOut { @builtin(position) p: vec4<f32>, @location(0) a: f32 }
+@vertex fn vs_depth(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) col: vec4<f32>) -> DOut {
+    if col.a < 0.0 {
+        return DOut(vec4<f32>(2.0, 2.0, 2.0, 1.0), 0.0);
+    }
+    return DOut(u.vp * vec4<f32>(pos, 1.0), col.a);
+}
+@fragment fn fs_depth(i: DOut) -> @location(0) vec4<f32> {
+    // What has faded away hides nothing (as in the scene).
+    if i.a > 1.5 && (i.a > 3.5 || i.a < 2.5) && ghost_amount() > 0.5 {
+        discard;
+    }
+    return vec4<f32>(0.0);
+}
+@vertex fn vs_mark(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) col: vec4<f32>, @builtin(instance_index) glow: u32) -> MOut {
+    // A hair nearer than the surface it is on.
+    return MOut(u.vp * vec4<f32>(mix(pos, u.eye.xyz, 1.5e-4), 1.0), glow);
+}
+@fragment fn fs_shown(i: MOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(f32(i.glow == 0u), f32(i.glow == 1u), f32(i.glow == 2u), 0.0);
+}
+@fragment fn fs_whole(i: MOut) -> @location(0) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+"#;
+
+const GLOW: &str = r#"
+@group(1) @binding(0) var mask: texture_2d<f32>;
+@group(1) @binding(1) var smp: sampler;
+struct GOut { @builtin(position) p: vec4<f32> }
+@vertex fn vs_glow(@builtin(vertex_index) i: u32) -> GOut {
+    let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return GOut(vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0));
+}
+fn at(p: vec2<f32>) -> vec4<f32> { return textureSampleLevel(mask, smp, p / u.view.xy, 0.0); }
+// How much of a pixel is within `r` pixels of each kind of mark.
+fn near(p: vec2<f32>, r: f32) -> vec4<f32> {
+    var m = at(p);
+    for (var k = 0; k < 24; k++) {
+        let t = f32(k) * 0.26179939;
+        let d = vec2<f32>(cos(t), sin(t));
+        m = max(m, at(p + d * r));
+        if (k & 1) == 0 {
+            m = max(m, at(p + d * r * 0.55));
+        }
+    }
+    return m;
+}
+fn over(under: vec4<f32>, c: vec3<f32>, a: f32) -> vec4<f32> { return under * (1.0 - a) + vec4<f32>(c * a, a); }
+fn one(under: vec4<f32>, own: f32, line: f32, edge: f32, tint: vec4<f32>, col: vec4<f32>) -> vec4<f32> {
+    var c = over(under, u.edge0.rgb, u.edge0.a * edge * (1.0 - own));
+    c = over(c, col.rgb, line * (1.0 - own));
+    return over(c, tint.rgb, tint.a * own);
+}
+@fragment fn fs_glow(i: GOut) -> @location(0) vec4<f32> {
+    let p = i.p.xy;
+    let s = u.view.z;
+    // (A selection's line with its edge is the widest.)
+    let any = near(p, (u.selected1.w + u.edge1.x) * s);
+    if max(max(any.r, any.g), max(any.b, any.a)) <= 0.0 {
+        discard;
+    }
+    let own = (at(p) * 4.0 + at(p + vec2<f32>(0.7, 0.0)) + at(p - vec2<f32>(0.7, 0.0)) + at(p + vec2<f32>(0.0, 0.7)) + at(p - vec2<f32>(0.0, 0.7))) / 8.0;
+    var c = vec4<f32>(0.0);
+    if any.g > 0.0 {
+        c = one(c, own.g, near(p, u.hovered1.w * s).g, 0.0, u.hovered0, u.hovered1);
+    }
+    if any.b > 0.0 {
+        c = one(c, own.b, near(p, u.invalid1.w * s).b, 0.0, u.invalid0, u.invalid1);
+    }
+    if any.r + any.a > 0.0 {
+        let line = near(p, u.selected1.w * s);
+        // Round what is hidden, faintly.
+        c = over(c, u.selected1.rgb, u.edge1.y * line.a * (1.0 - own.a) * (1.0 - line.r));
+        // (A whole bin, which shows through what hides it, is tinted less than a part of one. On
+        // what can't be where it is the red stays.)
+        let tint = vec4<f32>(u.selected0.rgb, mix(u.selected0.a, u.edge1.z, own.a) * (1.0 - own.b));
+        c = one(c, own.r, line.r, any.r, tint, u.selected1);
+    }
+    return c;
+}
+"#;
+
 const BLIT: &str = r#"
 @group(0) @binding(0) var img: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
@@ -238,7 +336,7 @@ struct Out { @builtin(position) p: vec4<f32>, @location(0) uv: vec2<f32> }
 @fragment fn fs_lin(i: Out) -> @location(0) vec4<f32> { return vec4<f32>(pow(textureSample(img, smp, i.uv).rgb, vec3<f32>(2.2)), 1.0); }
 "#;
 
-const UNIFORM_FLOATS: usize = 32 + 4 * 12;
+const UNIFORM_FLOATS: usize = 32 + 4 * 20;
 
 struct Targets {
     size: [u32; 2],
@@ -246,6 +344,8 @@ struct Targets {
     depth: g::TextureView,
     resolved: g::TextureView,
     group: g::BindGroup,
+    /// Where highlighted things show, with a depth buffer of its own; made once one is.
+    mask: Option<(g::TextureView, g::TextureView, g::BindGroup)>,
 }
 
 struct Buf {
@@ -268,6 +368,10 @@ struct Gpu {
     scene: g::RenderPipeline,
     soft: g::RenderPipeline,
     lines: g::RenderPipeline,
+    depth: g::RenderPipeline,
+    shown: g::RenderPipeline,
+    whole: g::RenderPipeline,
+    glow: g::RenderPipeline,
     blit_module: g::ShaderModule,
     blit_layout: g::BindGroupLayout,
     blit: HashMap<(g::TextureFormat, bool), g::RenderPipeline>,
@@ -329,17 +433,18 @@ impl Gpu {
             bind_group_layouts: &[Some(&bgl)],
             immediate_size: 0,
         });
-        let pipeline = |label: &str,
-                        m: &g::ShaderModule,
-                        vs: &str,
-                        fs: &str,
-                        buffers: &[Option<g::VertexBufferLayout<'_>>],
-                        blend: Option<g::BlendState>,
-                        depth_write: bool,
-                        compare: g::CompareFunction| {
+        let pipeline_in = |layout: &g::PipelineLayout,
+                           label: &str,
+                           m: &g::ShaderModule,
+                           vs: &str,
+                           fs: &str,
+                           buffers: &[Option<g::VertexBufferLayout<'_>>],
+                           blend: Option<g::BlendState>,
+                           depth_write: bool,
+                           compare: g::CompareFunction| {
             device.create_render_pipeline(&g::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(&layout),
+                layout: Some(layout),
                 vertex: g::VertexState {
                     module: m,
                     entry_point: Some(vs),
@@ -364,6 +469,16 @@ impl Gpu {
                 multiview_mask: None,
                 cache: None,
             })
+        };
+        let pipeline = |label: &str,
+                        m: &g::ShaderModule,
+                        vs: &str,
+                        fs: &str,
+                        buffers: &[Option<g::VertexBufferLayout<'_>>],
+                        blend: Option<g::BlendState>,
+                        depth_write: bool,
+                        compare: g::CompareFunction| {
+            pipeline_in(&layout, label, m, vs, fs, buffers, blend, depth_write, compare)
         };
         let tri_attrs = [
             attr(g::VertexFormat::Float32x3, 0, 0),
@@ -435,6 +550,58 @@ impl Gpu {
             false,
             g::CompareFunction::LessEqual,
         );
+        let mask_m = module("highlight mask", MASK);
+        let masking = |label: &str,
+                       vs: &str,
+                       fs: &str,
+                       writes: g::ColorWrites,
+                       depth_write: bool,
+                       compare: g::CompareFunction| {
+            let most = g::BlendComponent {
+                src_factor: g::BlendFactor::One,
+                dst_factor: g::BlendFactor::One,
+                operation: g::BlendOperation::Max,
+            };
+            device.create_render_pipeline(&g::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: g::VertexState {
+                    module: &mask_m,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(g::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: g::VertexStepMode::Vertex,
+                        attributes: &tri_attrs,
+                    })],
+                },
+                fragment: Some(g::FragmentState {
+                    module: &mask_m,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(g::ColorTargetState {
+                        format: COLOR,
+                        blend: Some(g::BlendState { color: most, alpha: most }),
+                        write_mask: writes,
+                    })],
+                }),
+                primitive: g::PrimitiveState { topology: g::PrimitiveTopology::TriangleList, ..Default::default() },
+                depth_stencil: Some(g::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(depth_write),
+                    depth_compare: Some(compare),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        use g::{ColorWrites as W, CompareFunction as C};
+        let depth = masking("highlight depth", "vs_depth", "fs_depth", W::empty(), true, C::Less);
+        let shown = masking("highlight shown", "vs_mark", "fs_shown", W::ALL, false, C::LessEqual);
+        let whole = masking("highlight whole", "vs_mark", "fs_whole", W::ALL, false, C::Always);
         let uniforms = device.create_buffer(&g::BufferDescriptor {
             label: None,
             size: (UNIFORM_FLOATS * 4) as u64,
@@ -466,6 +633,23 @@ impl Gpu {
                 entry(1, g::BindingType::Sampler(g::SamplerBindingType::Filtering)),
             ],
         });
+        let glow_m = module("highlights", GLOW);
+        let glow_layout = device.create_pipeline_layout(&g::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&bgl), Some(&blit_layout)],
+            immediate_size: 0,
+        });
+        let glow = pipeline_in(
+            &glow_layout,
+            "highlights",
+            &glow_m,
+            "vs_glow",
+            "fs_glow",
+            &[],
+            Some(g::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            false,
+            C::Always,
+        );
         let sampler = device.create_sampler(&g::SamplerDescriptor {
             mag_filter: g::FilterMode::Linear,
             min_filter: g::FilterMode::Linear,
@@ -477,6 +661,10 @@ impl Gpu {
             scene,
             soft,
             lines,
+            depth,
+            shown,
+            whole,
+            glow,
             blit_module,
             blit_layout,
             blit: HashMap::new(),
@@ -488,6 +676,36 @@ impl Gpu {
             fixed_key: None,
             live: Bufs::default(),
         }
+    }
+
+    /// Makes the highlights' mask, the size of the targets.
+    fn ensure_mask(&mut self, device: &g::Device) {
+        let Some(t) = self.targets.as_mut().filter(|t| t.mask.is_none()) else { return };
+        let tex = |format, usage| {
+            device
+                .create_texture(&g::TextureDescriptor {
+                    label: Some("highlight mask"),
+                    size: g::Extent3d { width: t.size[0], height: t.size[1], depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: g::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let mask = tex(COLOR, g::TextureUsages::RENDER_ATTACHMENT | g::TextureUsages::TEXTURE_BINDING);
+        let depth = tex(DEPTH, g::TextureUsages::RENDER_ATTACHMENT);
+        let group = device.create_bind_group(&g::BindGroupDescriptor {
+            label: None,
+            layout: &self.blit_layout,
+            entries: &[
+                g::BindGroupEntry { binding: 0, resource: g::BindingResource::TextureView(&mask) },
+                g::BindGroupEntry { binding: 1, resource: g::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        t.mask = Some((mask, depth, group));
     }
 
     fn ensure_targets(&mut self, device: &g::Device, size: [u32; 2]) {
@@ -517,7 +735,7 @@ impl Gpu {
             });
             let msaa = tex(COLOR, MSAA, g::TextureUsages::RENDER_ATTACHMENT);
             let depth = tex(DEPTH, MSAA, g::TextureUsages::RENDER_ATTACHMENT);
-            self.targets = Some(Targets { size, msaa, depth, resolved, group });
+            self.targets = Some(Targets { size, msaa, depth, resolved, group, mask: None });
         }
     }
 
@@ -571,6 +789,26 @@ fn upload_all<S>(f: &mut Frame<'_, S>, bufs: &mut Bufs, data: &SceneData) {
     upload(f, &mut bufs.tris, &data.tris);
     upload(f, &mut bufs.soft, &data.soft);
     upload(f, &mut bufs.lines, &data.lines);
+}
+
+/// The pixels [x, y, w, h] of a view `size` that hold `boxes` (world corners) and `by` more round
+/// them; none if they are out of view.
+fn pixels(vp: Mat4, size: [u32; 2], by: f32, boxes: impl Iterator<Item = ([f32; 3], [f32; 3])>) -> Option<[u32; 4]> {
+    let full = Vec2::new(size[0] as f32, size[1] as f32);
+    let (mut lo, mut hi) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+    for (a, b) in boxes {
+        for k in 0..8 {
+            let p = vp * Vec4::from_array([[a, b][k & 1][0], [a, b][k >> 1 & 1][1], [a, b][k >> 2][2], 1.0]);
+            if p.w < 1e-3 {
+                // Behind the eye: it may be anywhere.
+                return Some([0, 0, size[0], size[1]]);
+            }
+            let p = (Vec2::new(p.x, -p.y) / p.w * 0.5 + 0.5) * full;
+            (lo, hi) = (lo.min(p), hi.max(p));
+        }
+    }
+    let (lo, hi) = ((lo - by).floor().max(Vec2::ZERO), (hi + by).ceil().min(full));
+    (hi.x > lo.x && hi.y > lo.y).then_some([lo.x as u32, lo.y as u32, (hi.x - lo.x) as u32, (hi.y - lo.y) as u32])
 }
 
 /// The view the scene is drawn for this frame.
@@ -682,7 +920,9 @@ impl Viewport3d {
         u[..16].copy_from_slice(&v.view_proj.to_cols_array());
         u[16..32].copy_from_slice(&v.view_proj.inverse().to_cols_array());
         let gr = self.ground;
-        let rows: [[f32; 4]; 12] = [
+        let tint = |h: &Highlight| h.tint;
+        let line = |h: &Highlight| [h.line.col[0], h.line.col[1], h.line.col[2], h.line.width];
+        let rows: [[f32; 4]; 20] = [
             [v.eye.x, v.eye.y, v.eye.z, self.ghost.clamp(0.0, 1.0)],
             [light.x, light.y, light.z, st.shade],
             [st.ghost_bg[0], st.ghost_bg[1], st.ghost_bg[2], st.ghost_keep],
@@ -695,6 +935,14 @@ impl Viewport3d {
             [gr.origin[0], gr.origin[1], gr.major.max(1e-3), gr.minor.max(1e-3)],
             [gr.y, gr.center[0], gr.center[1], gr.radius.max(1.0)],
             [gr.minor_origin[0], gr.minor_origin[1], 0.0, 0.0],
+            tint(&st.selected),
+            line(&st.selected),
+            tint(&st.hovered),
+            line(&st.hovered),
+            tint(&st.invalid),
+            line(&st.invalid),
+            st.highlight_edge.col,
+            [st.highlight_edge.width, st.highlight_hidden, st.selected_bin_tint, 0.0],
         ];
         for (k, r) in rows.iter().enumerate() {
             u[32 + k * 4..36 + k * 4].copy_from_slice(r);
@@ -709,6 +957,59 @@ impl Viewport3d {
         upload_all(f, &mut gpu.live, live);
         let device = f.device;
         gpu.ensure_targets(device, size);
+        let widest = st.selected.line.width.max(st.hovered.line.width).max(st.invalid.line.width);
+        let by = (widest + st.highlight_edge.width) * self.scale + 2.0;
+        let lit = pixels(v.view_proj, size, by, live.lit.iter().map(|l| (l.lo, l.hi))).filter(|_| !live.lit.is_empty());
+        if lit.is_some() {
+            gpu.ensure_mask(device);
+        }
+        let draw = |pass: &mut g::RenderPass<'_>, b: Option<&Buf>, instanced: bool| {
+            let Some(b) = b.filter(|b| b.len > 0) else { return };
+            pass.set_vertex_buffer(0, b.buf.slice(..));
+            if instanced {
+                pass.draw(0..6, 0..b.len as u32);
+            } else {
+                pass.draw(0..b.len as u32, 0..1);
+            }
+        };
+        let lit = lit.zip(gpu.targets.as_ref().and_then(|t| t.mask.as_ref()));
+        if let Some(([x, y, w, h], (mask, depth, _))) = lit {
+            let mut pass = f.encoder.begin_render_pass(&g::RenderPassDescriptor {
+                label: Some("highlight mask"),
+                color_attachments: &[Some(g::RenderPassColorAttachment {
+                    view: mask,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: g::Operations { load: g::LoadOp::Clear(g::Color::TRANSPARENT), store: g::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(g::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(g::Operations { load: g::LoadOp::Clear(1.0), store: g::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_scissor_rect(x, y, w, h);
+            pass.set_bind_group(0, &gpu.scene_group, &[]);
+            pass.set_pipeline(&gpu.depth);
+            draw(&mut pass, gpu.fixed.tris.as_ref(), false);
+            draw(&mut pass, gpu.live.tris.as_ref(), false);
+            for l in &live.lit {
+                let kind = match l.glow {
+                    Glow::Selected => 0,
+                    Glow::Hovered => 1,
+                    Glow::Invalid => 2,
+                };
+                pass.set_pipeline(&gpu.shown);
+                pass.draw(l.tris.clone(), kind..kind + 1);
+                if l.through {
+                    pass.set_pipeline(&gpu.whole);
+                    pass.draw(l.tris.clone(), kind..kind + 1);
+                }
+            }
+        }
         {
             let t = gpu.targets.as_ref().unwrap();
             let mut pass = f.encoder.begin_render_pass(&g::RenderPassDescriptor {
@@ -734,21 +1035,19 @@ impl Viewport3d {
             pass.set_bind_group(0, &gpu.scene_group, &[]);
             pass.set_pipeline(&gpu.sheet);
             pass.draw(0..3, 0..1);
-            let draw = |pass: &mut g::RenderPass<'_>, b: Option<&Buf>, instanced: bool| {
-                let Some(b) = b.filter(|b| b.len > 0) else { return };
-                pass.set_vertex_buffer(0, b.buf.slice(..));
-                if instanced {
-                    pass.draw(0..6, 0..b.len as u32);
-                } else {
-                    pass.draw(0..b.len as u32, 0..1);
-                }
-            };
             pass.set_pipeline(&gpu.scene);
             draw(&mut pass, gpu.fixed.tris.as_ref(), false);
             draw(&mut pass, gpu.live.tris.as_ref(), false);
             pass.set_pipeline(&gpu.soft);
             draw(&mut pass, gpu.fixed.soft.as_ref(), false);
             draw(&mut pass, gpu.live.soft.as_ref(), false);
+            if let Some(([x, y, w, h], (.., group))) = lit {
+                pass.set_scissor_rect(x, y, w, h);
+                pass.set_pipeline(&gpu.glow);
+                pass.set_bind_group(1, group, &[]);
+                pass.draw(0..3, 0..1);
+                pass.set_scissor_rect(0, 0, size[0], size[1]);
+            }
             pass.set_pipeline(&gpu.lines);
             draw(&mut pass, gpu.fixed.lines.as_ref(), true);
             draw(&mut pass, gpu.live.lines.as_ref(), true);

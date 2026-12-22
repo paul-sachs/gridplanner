@@ -28,6 +28,14 @@ impl Stroke {
     }
 }
 
+/// How something picked, under the pointer or out of place is lit up: a tint over the surface that
+/// shows, and a line round it (its dash is ignored).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Highlight {
+    pub tint: [f32; 4],
+    pub line: Stroke,
+}
+
 /// How the 3D view looks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneStyle {
@@ -72,9 +80,18 @@ pub struct SceneStyle {
     /// Dimension lines and their lettering.
     pub dims: Stroke,
     pub dims_selected: Stroke,
-    /// Selection: a pale halo under an accent core, and the handles.
-    pub halo: Stroke,
-    pub core: Stroke,
+    /// What is selected, under the pointer, or somewhere it can't be; the thin dark edge outside
+    /// a selection's line that sets it off from pale bins; and how strongly the line shows round the
+    /// part of a selected bin that something hides.
+    pub selected: Highlight,
+    pub hovered: Highlight,
+    pub invalid: Highlight,
+    pub highlight_edge: Stroke,
+    pub highlight_hidden: f32,
+    /// The strength of a selected bin's tint: weaker than `selected`'s, which is for parts of one,
+    /// so that the bin's own colour still shows.
+    pub selected_bin_tint: f32,
+    /// The handles on a selected bin's sides.
     pub handle: [f32; 4],
     pub handle_border: [f32; 4],
     /// A side under the pointer with ⌥ held (what an ⌥-drag resizes).
@@ -139,8 +156,12 @@ impl SceneStyle {
         lid: Stroke::dashed(rgb(0xFF8F80, 0.8), 1.0, 3.0, 4.0),
         dims: Stroke::solid(rgb(0xF0F8FF, 0.92), 0.9),
         dims_selected: Stroke::solid(rgb(0xF0F8FF, 0.95), 0.9),
-        halo: Stroke::solid(rgb(0xF0F6FF, 0.95), 6.0),
-        core: Stroke::solid(MUSTARD, 2.6),
+        selected: Highlight { tint: rgb(0xE6F1FF, 0.45), line: Stroke::solid(rgb(0xFFFFFF, 1.0), 3.2) },
+        hovered: Highlight { tint: rgb(0xA0741A, 0.34), line: Stroke::solid(MUSTARD, 2.0) },
+        invalid: Highlight { tint: rgb(0xD62828, 0.45), line: Stroke::solid(rgb(0xD62828, 1.0), 2.4) },
+        highlight_edge: Stroke::solid(rgb(0x07162E, 0.9), 1.2),
+        highlight_hidden: 0.35,
+        selected_bin_tint: 0.15,
         handle: MUSTARD,
         handle_border: rgb(0xF0F6FF, 1.0),
         resize_hint: rgb(0xF0F6FF, 0.95),
