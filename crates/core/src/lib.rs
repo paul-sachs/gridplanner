@@ -8,6 +8,7 @@ mod editor;
 mod file;
 mod inside;
 mod layout;
+mod library;
 mod plan;
 mod print;
 mod session;
@@ -27,6 +28,10 @@ pub use inside::{
     INSIDE_MIN_UNITS, Inside,
 };
 pub use layout::{EXT_MIN, Edge, GridLayout, Piece, PlateLayout};
+pub use library::{
+    DEFAULT_NAME, Deleted, INDEX_KEY, LIBRARY_VERSION, Library, LibraryError, MAX_NAME, MemStore, Opened, ProjectMeta,
+    Store, Thumb, ThumbCell, UNREADABLE_INDEX_KEY, clean_name, project_key,
+};
 pub use plan::{Bin, Issue, Plan, Span, fmt_mm};
 pub use print::{ExportFormat, Material, Print};
 pub use session::{SESSION_VERSION, Session, View, session_from_json, session_to_json};

@@ -66,12 +66,20 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
   version, so links from older builds open through the same migration as old files). A busy
   drawer makes a link of about 1–2 thousand characters; past 8,000 the app warns that chat apps
   may cut it and suggests sending the plan file. Opening a link (in the web build, or with
-  **Open Share Link…** and a pasted link on the desktop) replaces the plan as one undoable step, so Undo
-  brings back the plan you had. The web build then drops the fragment from the address bar, and
-  your edits autosave as usual.
-- Undo / redo (⌘Z / ⇧⌘Z), save and open plans (versioned JSON; format 2 adds bin insides, 3 extensions
-  into partial cells, 4 shaped bins, 5 print settings, 6 edge profiles, 7 the corner fillet; older
-  plans still open).
+  **Import Share Link…** and a pasted link on the desktop) imports its plan as a new project, so the
+  drawer you had open is left as it was. The web build then drops the fragment from the address bar.
+- Projects: every drawer is a named project in a library, and the open one saves itself as you go.
+  The project's name in the title bar (or ⌘O) opens the projects list: recent projects first, each
+  with a top-down thumbnail, its bin count and drawer size, and Rename, Duplicate and Delete (Undo in
+  the toast brings a deleted one back). **New Project** (⌘N) starts an empty project with the same
+  drawer and printer; **Save** (⌘S) writes the open project now; **Duplicate Project** (⇧⌘S) copies
+  it; **Import Plan File…** (⇧⌘O) and **Import Share Link…** turn a plan file or link into a new
+  project; **Export Plan File…** (⌥⇧⌘S) writes the open project as a plan file. The drawer line under
+  the name opens drawer setup (⌘,). The first time a build with projects runs, the drawer you had
+  autosaved becomes the first project, "Drawer".
+- Undo / redo (⌘Z / ⇧⌘Z; per project, not across switches), plan files (versioned JSON; format 2 adds
+  bin insides, 3 extensions into partial cells, 4 shaped bins, 5 print settings, 6 edge profiles, 7
+  the corner fillet, 8 tabs and scoops anywhere; older plans still open).
 - Export kit (⇧⌘E): pick **STL zip**, **3MF project** or **Both** in the Kit panel.
   - The STL zip has one STL per baseplate piece and per bin size, a pin-fit test, and `parts-list.txt`.
   - The 3MF is a Bambu Studio / OrcaSlicer project with every part, in its quantity, packed onto named
@@ -191,12 +199,14 @@ threw its output away because it compressed worse. `--wasm-opt` tries it anyway 
 
 On the web:
 
-- The autosave lives in the browser's localStorage (`gridplanner.session`); an unreadable one is
-  kept aside as `gridplanner.session.unreadable`.
-- Save… downloads `drawer.gridplan.json`; Export kit… downloads the zip or the 3MF; Open… is the
-  browser's file picker.
-- A share link opens its plan on load, and when a new link is pasted into the address bar of an
-  open tab.
+- The project library lives in the browser's IndexedDB (database `gridplanner`; localStorage under
+  `gridplanner.lib.*` where IndexedDB isn't available). The open project is also kept in
+  localStorage (`gridplanner.session`, where builds before projects autosaved) so the page shows it
+  at once while the library loads; an unreadable one is kept aside as `gridplanner.session.unreadable`.
+- Export Plan File… downloads `<project name>.gridplan.json`; Export kit… downloads the zip or the
+  3MF; Import Plan File… is the browser's file picker.
+- A share link is imported as a new project on load, and when a new link is pasted into the address
+  bar of an open tab.
 
 `.github/workflows/pages.yml` publishes the build to GitHub Pages. It only runs by hand ("Run
 workflow" on the Actions tab) and needs Settings → Pages → Source set to "GitHub Actions".
@@ -228,13 +238,16 @@ rune dev --mode restart   # always rebuild and relaunch
   The first hot build takes a couple of minutes; it uses its own `rune-hot` profile and the `hot` feature.
 - **Restart mode** (no dx, Windows, or `--mode restart`): every save rebuilds with `cargo run` and relaunches.
 
-Either way the relaunched app comes back to the same plan and camera: the app autosaves the open plan (drawer,
-bins, camera) about half a second after each change to `GridPlanner/session.json` in the platform app-data
-dir (`~/Library/Application Support` on macOS, `$XDG_DATA_HOME` or `~/.local/share` on Linux, `%APPDATA%` on
-Windows), and `rune dev` also hands the live state to the relaunched process. Set `GRIDPLANNER_SESSION=<path>`
-to use another file. A file the app can't read (corrupt, or written by a newer version) is moved aside to
-`session.json.unreadable` and the app opens the demo drawer. Delete the file to get the demo back. Headless
-runs (`--snap`, `--scene`, `--script`) neither read nor write it.
+Either way the relaunched app comes back to the same plan and camera: the app autosaves the open project (drawer,
+bins, camera) about half a second after each change into the project library in the platform app-data dir
+(`GridPlanner/` in `~/Library/Application Support` on macOS, `$XDG_DATA_HOME` or `~/.local/share` on Linux,
+`%APPDATA%` on Windows): `library.json` is the index (names, times, thumbnails; its own format version) and
+`projects/<id>.json` holds each project's plan and camera. `rune dev` also hands the live state to the
+relaunched process. Set `GRIDPLANNER_LIBRARY=<dir>` to use another library. On its first run with projects
+the app moves the old autosave (`GridPlanner/session.json`, or `GRIDPLANNER_SESSION=<path>`) into the library
+as the first project and leaves the file where it was. An index the app can't read (corrupt, or written by a
+newer version) is kept as `library.json.unreadable` and the list is rebuilt from `projects/`, so no project is
+lost. Headless runs (`--snap`, `--scene`, `--script`) neither read nor write the library.
 
 Caveats:
 

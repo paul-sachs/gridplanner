@@ -5,6 +5,7 @@ mod estimate;
 pub(crate) mod input;
 pub(crate) mod panels;
 pub mod persist;
+pub mod projects;
 pub mod theme;
 mod view3d;
 #[cfg(target_arch = "wasm32")]
@@ -44,6 +45,8 @@ pub enum Overlay {
     Export,
     Shortcuts,
     Checks,
+    /// The project library, from the document title or ⌘O.
+    Projects,
 }
 
 /// How close and how far the camera may get, mm.
@@ -368,6 +371,14 @@ pub struct State {
     /// In drawer setup: the printer list is open; the pin-hole fields show.
     pub printer_open: bool,
     pub advanced: bool,
+    /// The project library; `None` in headless runs and tests that don't set one up.
+    pub projects: Option<projects::Projects>,
+    /// The project whose name is being typed in the projects popover.
+    pub renaming: Option<(String, TextEdit)>,
+    /// The toast message that offers Undo (a deleted project), while it shows.
+    pub undo_toast: Option<String>,
+    /// The toast showing and the clock time it appeared, to take it down after a while.
+    pub toast_at: Option<(String, f64)>,
 }
 
 impl Default for State {
@@ -407,6 +418,10 @@ impl State {
             palette_sel: 0,
             printer_open: false,
             advanced: false,
+            projects: None,
+            renaming: None,
+            undo_toast: None,
+            toast_at: None,
         };
         s.next_color = s.ed.plan.bins.len() as u8;
         s
@@ -448,15 +463,6 @@ impl State {
         }
     }
 
-    /// Switches to another plan, keeping the autosave and the estimate's worker and cache.
-    pub fn replace_plan(&mut self, plan: Plan) {
-        let autosave = self.autosave.take();
-        let estimate = std::mem::take(&mut self.estimate);
-        *self = State::new(plan);
-        self.autosave = autosave;
-        self.estimate = estimate;
-    }
-
     /// Opens a plan from a share link as one undoable step, so undo brings back the plan that was
     /// open before.
     pub fn open_shared(&mut self, plan: Plan) {
@@ -484,13 +490,13 @@ impl State {
         tx.copy(url);
     }
 
-    /// Opens the share link typed or pasted into the "Open link" field.
+    /// Opens the share link typed or pasted into the "Open link" field as a new project.
     pub fn open_link_field(&mut self) {
         let Some(text) = self.link.as_ref().map(|t| t.text.clone()) else { return };
         match from_link(&text) {
             Ok(plan) => {
                 self.link = None;
-                self.open_shared(plan);
+                self.import_project("Shared drawer", plan);
             }
             Err(e) => self.status = Some(format!("Couldn't open the link: {e}")),
         }
@@ -918,11 +924,39 @@ pub fn grid_lines(grid: DividerGrid, span: f64) -> Vec<f64> {
     (1..n).map(|i| i as f64 * step).collect()
 }
 
+/// How long a toast stays up, seconds; one with Undo stays longer.
+pub const TOAST_SECS: f64 = 6.0;
+pub const TOAST_UNDO_SECS: f64 = 10.0;
+
+/// Takes the toast down once it has been up for its time, and asks to be woken then.
+fn toast_timer(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    let Some(msg) = &s.status else {
+        s.toast_at = None;
+        return false;
+    };
+    let ttl = if s.undo_toast.as_deref() == Some(msg.as_str()) { TOAST_UNDO_SECS } else { TOAST_SECS };
+    let since = match &s.toast_at {
+        Some((seen, at)) if seen == msg => *at,
+        _ => {
+            s.toast_at = Some((msg.clone(), clock));
+            clock
+        }
+    };
+    if clock - since >= ttl {
+        s.status = None;
+        s.toast_at = None;
+        s.bump();
+        return true;
+    }
+    tx.wake_after(std::time::Duration::from_secs_f64(ttl - (clock - since)));
+    false
+}
+
 /// What the status line says after copying a share link `n` characters long.
 fn copied_status(n: usize) -> String {
     if n > LONG_LINK {
         format!(
-            "Copied a long share link ({n} characters): some apps cut links that long, so Save… a plan file to share it"
+            "Copied a long share link ({n} characters): some apps cut links that long, so Export Plan File… to share it"
         )
     } else {
         format!("Copied a share link ({n} characters)")
@@ -1348,6 +1382,11 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if tx.text_focused() {
+        if e.key == Key::Escape && s.renaming.is_some() {
+            s.renaming = None;
+            s.bump();
+            return true;
+        }
         if e.key == Key::Escape && (s.overlay != Overlay::None || s.link.is_some()) {
             s.overlay = Overlay::None;
             s.link = None;
@@ -1441,9 +1480,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let sheet = theme::current().scene.sheet[1];
     let viewport_rect = cx.layout_with("viewport", |r| r);
     let window = cx.window_size();
+    let title_block = cx.layout_with("title-block", |r| r);
     let mut root =
         el().key("root").w_full().h_full().fill(theme::from_srgb(sheet)).child(input::viewport(s, viewport_rect));
-    for e in panels::floating(s, viewport_rect, window) {
+    for e in panels::floating(s, viewport_rect, window, title_block) {
         root = root.child(e);
     }
     root.child(panels::titlebar(s, cx.titlebar_inset()))
@@ -1520,15 +1560,50 @@ pub fn start() {
             }),
             ("export", |s| s.overlay = Overlay::Export),
             ("shortcuts", |s| s.overlay = Overlay::Shortcuts),
+            ("projects", |s| {
+                s.attach_projects(projects::demo_library(projects::now_ms()));
+                s.overlay = Overlay::Projects;
+            }),
+            ("projects-rename", |s| {
+                s.attach_projects(projects::demo_library(projects::now_ms()));
+                let id = s.projects.as_ref().and_then(|p| p.lib.recent().get(1).map(|m| m.id.clone()));
+                s.start_rename(id.as_deref());
+            }),
+            ("projects-deleted", |s| {
+                s.attach_projects(projects::demo_library(projects::now_ms()));
+                s.overlay = Overlay::Projects;
+                let id = s.projects.as_ref().and_then(|p| p.lib.recent().get(2).map(|m| m.id.clone()));
+                if let Some(id) = id {
+                    s.delete_project(&id);
+                }
+            }),
+            ("projects-new", |s| {
+                s.attach_projects(projects::demo_library(projects::now_ms()));
+                s.new_project();
+            }),
+            ("toast", |s| s.status = Some("Duplicated Bin 3 as Bin 10".into())),
+            ("toast-selected", |s| {
+                scene_selected(s);
+                s.status = Some("Added a label tab to Bin 3; Edit inside to move it".into());
+            }),
+            ("toast-editor", |s| {
+                scene_editor(s);
+                s.status = Some("No room for a scoop: every outer wall of this bin already has one".into());
+            }),
+            ("toast-export", |s| {
+                s.overlay = Overlay::Export;
+                s.status = Some("Exported the kit to gridplanner-kit.zip".into());
+            }),
             ("checks", |s| {
                 scene_issues(s);
                 s.overlay = Overlay::Checks;
             }),
         ],
         setup: Some(|s: &mut State, waker| s.estimate.set_waker(waker)),
-        poll: Some(|s: &mut State, _, _: &mut Tx| {
+        poll: Some(|s: &mut State, clock, tx: &mut Tx| {
             let plan = s.ed.plan.clone();
-            s.estimate.poll(&plan)
+            let toast = toast_timer(s, clock, tx);
+            s.estimate.poll(&plan) | toast
         }),
         ..AppSpec::new("GridPlanner", (1280.0, 800.0), State::default, view)
     };
@@ -1551,9 +1626,9 @@ pub fn start() {
         app = commands::native_menus(app);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(path) = persist::path().filter(|_| !rune::is_headless()) {
+    if let Some(dir) = persist::library_dir().filter(|_| !rune::is_headless()) {
         app = app
-            .init(move || persist::initial(path))
+            .init(move || persist::initial(dir))
             .on_frame_drawn(|rt| {
                 if let Some(a) = &rt.state.autosave {
                     a.notice(&rt.state)
@@ -1593,6 +1668,6 @@ mod tests {
     #[test]
     fn long_share_links_get_a_warning() {
         assert_eq!(copied_status(700), "Copied a share link (700 characters)");
-        assert!(copied_status(LONG_LINK + 1).contains("Save… a plan file"));
+        assert!(copied_status(LONG_LINK + 1).contains("Export Plan File…"));
     }
 }
