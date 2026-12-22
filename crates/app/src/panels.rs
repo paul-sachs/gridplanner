@@ -42,6 +42,38 @@ fn swatch(i: u8) -> Color {
     crate::theme::from_srgb(COLORS[i as usize % COLORS.len()])
 }
 
+/// The app's mark, `size` points square: the icon's small art (assets/icon/gridplanner-small.svg),
+/// a drawer of five bins on the blueprint sheet, drawn with elements so it stays sharp at any size.
+pub fn mark(size: f32) -> El {
+    use crate::theme::hex;
+    let k = size / 1024.0;
+    let at = |x: f32, y: f32, w: f32, h: f32| el().pin(Some(x * k), Some(y * k), None, None).size(w * k, h * k);
+    // Outlines in the SVG straddle their paths; a border sits inside its box, so each box grows
+    // by half the stroke.
+    let mut tile = el()
+        .size(size, size)
+        .radius(230.0 * k)
+        .fill(hex(0x145394, 1.0))
+        .child(at(108.0, 108.0, 808.0, 808.0).radius(62.0 * k).border(24.0 * k, hex(0xF0F8FF, 1.0)));
+    let bins = [
+        (0, 0, 2, 1, 0xFF5E57),
+        (2, 0, 1, 2, 0x22D6B0),
+        (0, 1, 1, 2, 0xA98BFF),
+        (1, 1, 1, 1, 0xFF8A3D),
+        (1, 2, 2, 1, 0x5BD46A),
+    ];
+    for (c, r, w, h, color) in bins {
+        let (x, y) = (146.0 + 244.0 * c as f32 + 10.0, 146.0 + 244.0 * r as f32 + 10.0);
+        tile = tile.child(
+            at(x, y, 244.0 * w as f32 - 20.0, 244.0 * h as f32 - 20.0)
+                .radius(46.0 * k)
+                .fill(hex(color, 1.0))
+                .border(16.0 * k, hex(0x07162E, 1.0)),
+        );
+    }
+    tile.a11y_hidden()
+}
+
 /// A floating frosted-graphite card.
 fn card(u: UiTheme, key: &str) -> El {
     col()
@@ -1125,7 +1157,10 @@ fn title_block(s: &State, u: UiTheme) -> El {
                 .w_full()
                 .px(10.0)
                 .py(6.0)
+                .gap(8.0)
+                .center_y()
                 .border_sides([0.0, 0.0, 2.0, 0.0], u.accent)
+                .child(mark(16.0))
                 .child(text("GRIDPLANNER").font(TextStyle::new(14.0, 700.0).tracking(1.6)).color(u.text)),
         )
         .child(r(
