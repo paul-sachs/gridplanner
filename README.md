@@ -128,10 +128,16 @@ same grid and padding, and the kit is bins only.
 Bins are gridfinity-rebuilt-style boxes: 41.5 mm per cell, 7 mm units, standard feet and a
 4.4 mm stacking lip. Dividers are 1.2 mm walls; a label tab reaches 14 mm out from its wall with
 a 45° underside (prints without supports); a scoop is a fillet of up to 12 mm radius. With the
-Label or Scoop tool the walls it can use light up: click one to add a tab or scoop across that
-compartment's wall, drag one to slide it along the wall or its end to resize it, ⌫ or the
-right-click menu deletes it. Ends run into a corner or stay at least 5 mm from it, and tabs and
-scoops can't overlap each other or stand in front of a divider. "Add Label Tab" / "Add Scoop" in
+Label or Scoop tool the walls it can use light up, and a ghost shows what a click adds: mustard
+with its width, or red with the reason on the hint line. A click finds the nearest wall within
+about 28 screen points (over the rim, past a wall's end), takes the compartment's wall less what
+other tabs already cover there, and snaps its ends to corners and dividers. Drag one to slide it
+along the wall or its end to resize it (ends also line up with other tabs' and scoops' ends);
+the arrow keys nudge the picked one 1 mm (⇧ 5 mm) and ⌥-arrows resize it; ⌫ or the right-click
+menu deletes it. Ends run into a corner or stay at least 5 mm from it. Scoops may overlap each
+other (on one wall they join; round a corner they meet in a continuous scoop) and a tab may
+stand over a scoop, but tabs can't overlap each other or stand in front of a divider.
+`cargo run -p gridplanner --example hover_reach` measures how forgiving placing is. "Add Label Tab" / "Add Scoop" in
 ⌘K, the Bin menu and the right-click menu add one where it fits first. Plans from before format 6
 keep their tab on the back wall and scoop on the front wall. The kit names bins by their insides,
 e.g. `bin-2x2x6-3div-tab-scoop.stl` or `bin-2x1x3-2tab.stl`.

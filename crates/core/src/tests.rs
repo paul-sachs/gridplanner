@@ -1401,15 +1401,18 @@ fn shaped_bins_take_tabs_and_scoops_on_any_straight_outer_wall() {
     p.edit_inside(id, |i, fp| {
         i.add_item(fp, ItemKind::Tab, i.item_at(fp, ItemKind::Tab, [60.0, 38.0]).unwrap()).unwrap();
         i.add_item(fp, ItemKind::Tab, i.item_at(fp, ItemKind::Tab, [20.0, 80.0]).unwrap()).unwrap();
-        // The right arm's right wall would meet the inner tab in the corner.
+        // The right arm's right wall meets the inner tab in the corner: a scoop there runs under
+        // it, and so does one on the front wall.
         let side = i.item_at(fp, ItemKind::Scoop, [80.0, 20.0]).unwrap();
         assert_eq!(side, item(Facing::Left, 84.0, 0.0, 42.0));
-        assert_eq!(i.add_item(fp, ItemKind::Scoop, side), Err(ItemError::Overlap));
+        assert_eq!(i.add_item(fp, ItemKind::Scoop, side), Ok(0));
         i.add_item(fp, ItemKind::Scoop, i.item_at(fp, ItemKind::Scoop, [60.0, 4.0]).unwrap()).unwrap();
+        // A tab there would still overlap the inner tab.
+        assert_eq!(i.add_item(fp, ItemKind::Tab, side), Err(ItemError::Overlap));
     });
     let b = p.bin(id).unwrap();
     assert_eq!(b.inside.tabs, [item(Facing::Front, 42.0, 42.0, 84.0), item(Facing::Front, 84.0, 0.0, 42.0)]);
-    assert_eq!(b.inside.scoops, [item(Facing::Back, 0.0, 0.0, 84.0)]);
+    assert_eq!(b.inside.scoops, [item(Facing::Left, 84.0, 0.0, 42.0), item(Facing::Back, 0.0, 0.0, 84.0)]);
 
     // A plan saved before tabs could go anywhere puts its tab on the L's farthest-back wall and
     // its scoop on the front.
@@ -1497,4 +1500,138 @@ fn version_7_plans_with_floating_edges_and_fillets_move_their_tab_and_scoop_onto
     assert_eq!(from_json(&json).unwrap(), q);
     let link = from_link(&raw_link(1, &old.to_string())).expect("version 7 plans in links load");
     assert_eq!(link.bins[0].inside, b.inside);
+}
+
+#[test]
+fn scoops_overlap_each_other_and_run_under_tabs_but_tabs_dont_overlap() {
+    let fp = Footprint::rect([84.0, 84.0]);
+    let (t, s) = (ItemKind::Tab, ItemKind::Scoop);
+    let mut inside = Inside::default();
+    // Two scoops overlapping along the front wall, one up the left wall meeting them in the
+    // corner, and a tab on the front wall over them.
+    assert_eq!(inside.add_item(&fp, s, item(Facing::Back, 0.0, 0.0, 50.0)), Ok(0));
+    assert_eq!(inside.add_item(&fp, s, item(Facing::Back, 0.0, 30.0, 84.0)), Ok(1));
+    assert_eq!(inside.add_item(&fp, s, item(Facing::Right, 0.0, 0.0, 84.0)), Ok(2));
+    assert_eq!(inside.add_item(&fp, t, item(Facing::Back, 0.0, 10.0, 60.0)), Ok(0));
+    // A tab on the back wall running into the corner over the left scoop.
+    assert_eq!(inside.add_item(&fp, t, item(Facing::Front, 84.0, 0.0, 84.0)), Ok(1));
+    // Tabs still may not overlap: along a wall, or meeting in a corner.
+    let check = |it: WallItem| inside.check_item(&fp, t, &it, None);
+    assert_eq!(check(item(Facing::Back, 0.0, 50.0, 84.0)), Err(ItemError::Overlap));
+    assert_eq!(check(item(Facing::Right, 0.0, 0.0, 84.0)), Err(ItemError::Overlap));
+    assert_eq!(check(item(Facing::Right, 0.0, 20.0, 60.0)), Ok(()), "clear of both tabs' corners");
+    // Moving a scoop onto another is fine too; moving a tab onto another isn't.
+    assert_eq!(inside.set_item(&fp, s, 1, item(Facing::Back, 0.0, 0.0, 84.0)), Ok(()));
+    assert_eq!(inside.set_item(&fp, t, 0, item(Facing::Back, 0.0, 0.0, 84.0)), Ok(()), "over the scoops");
+    assert!(inside.set_item(&fp, t, 1, item(Facing::Front, 84.0, 0.0, 84.0)).is_ok());
+    assert!(inside.items_ok(&fp).iter().all(|ok| *ok));
+    assert_eq!(ItemError::Overlap.message(), "That overlaps another label tab.");
+}
+
+#[test]
+fn overlapping_scoops_survive_resizes_and_dividers() {
+    let mut p = plan();
+    let id = p.add(0, 0, 2, 2, 6, 0);
+    p.edit_inside(id, |i, fp| {
+        i.add_item(fp, ItemKind::Scoop, item(Facing::Back, 0.0, 0.0, 84.0)).unwrap();
+        i.add_item(fp, ItemKind::Scoop, item(Facing::Back, 0.0, 20.0, 60.0)).unwrap();
+        i.add_item(fp, ItemKind::Scoop, item(Facing::Right, 0.0, 0.0, 84.0)).unwrap();
+        i.add_item(fp, ItemKind::Tab, item(Facing::Back, 0.0, 0.0, 84.0)).unwrap();
+    });
+    // Wider: the items that met the right wall follow it, and none is dropped for overlapping.
+    p.resize(id, 3, 2, 6);
+    let b = p.bin(id).unwrap();
+    assert_eq!(
+        b.inside.scoops,
+        [item(Facing::Back, 0.0, 0.0, 126.0), item(Facing::Back, 0.0, 20.0, 60.0), item(Facing::Right, 0.0, 0.0, 84.0)]
+    );
+    assert_eq!(b.inside.tabs, [item(Facing::Back, 0.0, 0.0, 126.0)]);
+    // A divider across the front wall leaves them all standing (it reaches the wall).
+    p.edit_inside(id, |i, fp| i.add(fp, Divider { axis: Axis::Y, at: 42.0, from: 0.0, to: 84.0 }).unwrap());
+    assert_eq!(p.bin(id).unwrap().inside.scoops.len(), 3);
+    let json = to_json(&p);
+    assert_eq!(from_json(&json).unwrap(), p, "round trip, no new fields");
+    assert!(
+        json.contains(&format!("\"version\": {PLAN_VERSION}")) || json.contains(&format!("\"version\":{PLAN_VERSION}"))
+    );
+}
+
+#[test]
+fn placing_snaps_to_the_nearest_wall_within_reach_and_prefers_one_that_fits() {
+    // A 2 × 2 with a wall front to back at 42 mm and a scoop along the front wall.
+    let fp = Footprint::rect([84.0, 84.0]);
+    let (t, s) = (ItemKind::Tab, ItemKind::Scoop);
+    let mut inside = Inside::default();
+    inside.add(&fp, Divider { axis: Axis::Y, at: 42.0, from: 0.0, to: 84.0 }).unwrap();
+    inside.add_item(&fp, s, item(Facing::Back, 0.0, 0.0, 84.0)).unwrap();
+    let place = |kind, p: [f64; 2], slop: f64| inside.place_near(&fp, kind, p, slop);
+    // In front of a wall it acts as before: the compartment's wall.
+    let pl = place(t, [20.0, 80.0], 0.0).unwrap();
+    assert_eq!((pl.item, pl.result), (item(Facing::Front, 84.0, 0.0, 42.0), Ok(())));
+    // Over the scoop on the front wall, a tab goes over it.
+    let pl = place(t, [60.0, 3.0], 0.0).unwrap();
+    assert_eq!((pl.item, pl.result), (item(Facing::Back, 0.0, 42.0, 84.0), Ok(())));
+    // Outside the bin, past the rim: nothing without slop, the wall with it.
+    assert_eq!(place(t, [60.0, -6.0], 0.0), None);
+    assert_eq!(place(t, [60.0, -6.0], 5.0).map(|p| p.item), Some(item(Facing::Back, 0.0, 42.0, 84.0)));
+    assert_eq!(place(t, [60.0, 89.0], 5.0).map(|p| p.item), Some(item(Facing::Front, 84.0, 42.0, 84.0)));
+    // Mid-compartment, out of every wall's reach: the nearest wall within the slop.
+    assert_eq!(place(t, [21.0, 42.0], 4.0), None);
+    let pl = place(t, [6.0, 50.0], 10.0).unwrap();
+    assert_eq!(pl.item, item(Facing::Right, 0.0, 0.0, 84.0));
+    // Off a wall's end, beside the bin: still that wall.
+    assert_eq!(place(s, [-4.0, -4.0], 8.0).map(|p| p.item.facing), Some(Facing::Back));
+    // A tab where one already is takes the rest of the compartment's wall.
+    let mut half = inside.clone();
+    half.add_item(&fp, t, item(Facing::Front, 84.0, 0.0, 20.0)).unwrap();
+    let pl = half.place_near(&fp, t, [30.0, 80.0], 0.0).unwrap();
+    assert_eq!((pl.item, pl.result), (item(Facing::Front, 84.0, 20.0, 42.0), Ok(())));
+    // A spot that can't take one says why, unless a wall within the slop can.
+    let mut shelf = Inside::default();
+    shelf.add(&fp, Divider { axis: Axis::X, at: 76.0, from: 0.0, to: 84.0 }).unwrap();
+    let pl = shelf.place_near(&fp, t, [40.0, 82.0], 0.0).unwrap();
+    assert_eq!(pl.result, Err(ItemError::Divider), "the shelf stands in front of the back wall");
+    let pl = shelf.place_near(&fp, t, [40.0, 82.0], 8.0).unwrap();
+    assert_eq!(pl.result, Err(ItemError::Divider), "what the pointer is on comes first");
+    let pl = shelf.place_near(&fp, t, [40.0, 87.0], 12.0).unwrap();
+    assert_eq!((pl.item.at, pl.result), (76.0, Ok(())), "past the rim: the shelf's face fits");
+    // Each tool grabs its own kind: the scoop under a tab is left for the Scoop tool.
+    let mut both = Inside::default();
+    both.add_item(&fp, s, item(Facing::Back, 0.0, 0.0, 84.0)).unwrap();
+    both.add_item(&fp, t, item(Facing::Back, 0.0, 0.0, 40.0)).unwrap();
+    assert_eq!(both.item_near_of(&[t], [60.0, 5.0]), None);
+    assert_eq!(both.item_near_of(&[s], [20.0, 5.0]), Some((s, 0)));
+    assert_eq!(both.item_near_of(&[t], [20.0, 5.0]), Some((t, 0)));
+}
+
+#[test]
+fn keyboard_nudges_slide_and_resize_and_step_off_corners() {
+    let fp = Footprint::rect([84.0, 84.0]);
+    let (t, s) = (ItemKind::Tab, ItemKind::Scoop);
+    let mut inside = Inside::default();
+    inside.add(&fp, Divider { axis: Axis::Y, at: 42.0, from: 0.0, to: 84.0 }).unwrap();
+    inside.add_item(&fp, t, item(Facing::Front, 84.0, 0.0, 30.0)).unwrap();
+    inside.add_item(&fp, s, item(Facing::Back, 0.0, 10.0, 30.0)).unwrap();
+    // Off the corner a 1 mm step jumps the 5 mm margin; then 1 mm steps.
+    assert_eq!(inside.nudged(&fp, t, 0, 1.0, false), Some(item(Facing::Front, 84.0, 5.0, 35.0)));
+    inside.tabs[0] = item(Facing::Front, 84.0, 5.0, 35.0);
+    assert_eq!(inside.nudged(&fp, t, 0, 1.0, false), Some(item(Facing::Front, 84.0, 6.0, 36.0)));
+    // Back toward the corner, inside the margin: onto it.
+    assert_eq!(inside.nudged(&fp, t, 0, -1.0, false), Some(item(Facing::Front, 84.0, 0.0, 30.0)));
+    // Toward the divider: its leading end lands on it once within the margin.
+    inside.tabs[0] = item(Facing::Front, 84.0, 6.0, 36.0);
+    assert_eq!(inside.nudged(&fp, t, 0, 1.0, false), Some(item(Facing::Front, 84.0, 7.0, 37.0)));
+    inside.tabs[0] = item(Facing::Front, 84.0, 7.0, 37.0);
+    assert_eq!(inside.nudged(&fp, t, 0, 1.0, false), Some(item(Facing::Front, 84.0, 12.0, 42.0)));
+    // Resizing moves the far end, down to the narrowest width and no further.
+    assert_eq!(inside.nudged(&fp, s, 0, 2.0, true), Some(item(Facing::Back, 0.0, 10.0, 32.0)));
+    inside.scoops[0] = item(Facing::Back, 0.0, 10.0, 20.0);
+    assert_eq!(inside.nudged(&fp, s, 0, -1.0, true), None);
+    // At the far corner a slide can't go further.
+    inside.scoops[0] = item(Facing::Back, 0.0, 64.0, 84.0);
+    assert_eq!(inside.nudged(&fp, s, 0, 1.0, false), None);
+    // Dragging an end lines it up with another item's end within 2 mm.
+    inside.tabs[0] = item(Facing::Back, 0.0, 50.0, 80.0);
+    assert_eq!(inside.stretched(&fp, t, 0, false, 65.5), Some(item(Facing::Back, 0.0, 64.0, 80.0)));
+    assert_eq!(inside.stretched(&fp, t, 0, false, 61.5), Some(item(Facing::Back, 0.0, 61.5, 80.0)));
 }

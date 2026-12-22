@@ -38,7 +38,8 @@ pub use session::{SESSION_VERSION, Session, View, session_from_json, session_to_
 pub use shape::{Footprint, ShapeError, check as check_shape, kind as shape_kind, rotate_cw};
 pub use share::{LINK_VERSION, LONG_LINK, ShareError, WEB_URL, from_link, is_link, link as share_link};
 pub use wall::{
-    Facing, ITEM_MARGIN, ITEM_MIN, ItemError, ItemKind, SCOOP_R, Stop, StopKind, TAB_DEPTH, WallItem, WallRun,
+    Facing, ITEM_MARGIN, ITEM_MIN, ITEM_SNAP, ItemError, ItemKind, Placement, SCOOP_R, Stop, StopKind, TAB_DEPTH,
+    WallItem, WallRun,
 };
 
 /// Grid pitch in mm.

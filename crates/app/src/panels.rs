@@ -907,6 +907,18 @@ fn tool_strip(s: &State, u: UiTheme, b: &Bin, window_w: f32) -> El {
     strip.pin(Some(((window_w - w) / 2.0).max(GAP)), Some(TOP), None, None)
 }
 
+/// With the Label or Scoop tool, why the tab or scoop the pointer would add can't go there (its
+/// ghost shows red), for the hint line.
+fn blocked_reason(s: &State) -> Option<String> {
+    let kind = s.tool.item()?;
+    let b = s.editing.and_then(|id| s.plan().bin(id))?;
+    if !b.has_room_inside() || s.gesture != crate::Gesture::Idle {
+        return None;
+    }
+    let e = crate::placement(s, b, kind, s.pointer?, s.slop)?.result.err()?;
+    Some(format!("Can't add a {} here: {}", kind.name(), e.message()))
+}
+
 /// The hint line: what the mouse does right now.
 fn hint(s: &State) -> &'static str {
     if s.editing.is_some() && s.tool == Tool::Paint {
@@ -994,11 +1006,15 @@ pub fn floating(s: &State, viewport: Option<[f32; 4]>, window: (f32, f32), title
     if let Some(b) = s.selected.and_then(|id| s.plan().bin(id)) {
         out.push(inspector(s, u, b));
     }
+    let (line, color) = match blocked_reason(s) {
+        Some(why) => (why, u.bad),
+        None => (hint(s).to_string(), u.hint),
+    };
     out.push(
-        text(hint(s).to_uppercase())
+        text(line.to_uppercase())
             .key("hint")
             .font(TextStyle::new(11.0, 500.0).tracking(0.7))
-            .color(u.hint)
+            .color(color)
             .max_w((window.0 - TITLE_BLOCK_W - 3.0 * GAP - 4.0).max(0.0))
             .max_lines(1)
             .pin(Some(GAP + 4.0), None, None, Some(GAP + 4.0)),
@@ -1612,6 +1628,7 @@ fn shortcuts(u: UiTheme, window: (f32, f32)) -> El {
         ("Edit inside", "Double-click a bin, or ↵"),
         ("Bin menu", "Right-click a bin"),
         ("Delete", "⌫"),
+        ("Nudge", "Arrows slide a picked tab or scoop 1 mm (⇧ 5 mm); ⌥-arrows resize it"),
         ("Undo / redo", "⌘Z / ⇧⌘Z"),
         ("Projects", "⌘N new · ⌘O open · ⌘S save · ⇧⌘S duplicate · ⇧⌘O import"),
         ("Commands", "⌘K"),
