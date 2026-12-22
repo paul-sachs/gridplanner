@@ -358,6 +358,27 @@ pub fn open_picked(r: FileHandleResult) {
     });
 }
 
+/// Reads a picked SVG into a tool pocket (see `State::add_pocket_svg`).
+pub fn pocket_picked(r: FileHandleResult) {
+    let h = match r {
+        Ok(Some(h)) => h,
+        Ok(None) => return,
+        Err(e) => return update(move |s| s.status = Some(format!("Import failed: {e:?}"))),
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        let name = h.name().to_string();
+        let read = h
+            .read()
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "not a text file".to_string()));
+        update(move |s| match read {
+            Ok(svg) => s.add_pocket_svg(&name, &svg),
+            Err(e) => s.status = Some(format!("Import failed: {e}")),
+        });
+    });
+}
+
 fn update(f: impl FnOnce(&mut State) + Send + 'static) {
     APP.with(|a| {
         if let Some(app) = &*a.borrow() {

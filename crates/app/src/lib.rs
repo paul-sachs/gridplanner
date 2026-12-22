@@ -13,8 +13,9 @@ mod view3d;
 mod web;
 
 use gridplanner_core::{
-    Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, Footprint, ItemKind, LIP, LONG_LINK, PITCH, Pad,
-    Placement, Plan, Print, Printer, UNIT, Units, WallItem, from_link, session_from_json, session_to_json, share_link,
+    Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, FINGER_DS, Footprint, ItemKind, LIP, LONG_LINK, PITCH,
+    POCKET_CLEARANCES, POCKET_DEPTH_MIN, Pad, Placement, Plan, Pocket, Print, Printer, UNIT, Units, WallItem,
+    from_link, session_from_json, session_to_json, share_link,
 };
 use gridplanner_render3d::{Camera, MAX_PITCH, MIN_PITCH, Preset, Vec3, ray_plane_y};
 use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, TextEdit, Tx, el};
@@ -218,6 +219,23 @@ pub enum Gesture {
         item: WallItem,
         moved: bool,
     },
+    /// Dragging pocket `index` of the bin being edited: its middle goes to `pos` (bin mm), the
+    /// press having been `grab` mm from it.
+    PocketMove {
+        id: u32,
+        index: usize,
+        grab: [f64; 2],
+        pos: [f64; 2],
+        moved: bool,
+    },
+    /// Sliding finger hole `finger` of pocket `index` along the pocket's edge to `at`.
+    FingerDrag {
+        id: u32,
+        index: usize,
+        finger: usize,
+        at: f64,
+        moved: bool,
+    },
 }
 
 /// How near (mm) a press must be to a divider to grab it.
@@ -340,6 +358,9 @@ pub struct State {
     pub tool: Tool,
     /// The tab or scoop picked in the bin editor, for ⌫ and the context menu.
     pub item: Option<(ItemKind, usize)>,
+    /// The pocket picked in the bin editor, and which of its finger holes.
+    pub pocket: Option<usize>,
+    pub finger: usize,
     /// Where the pointer is over the bin being edited (mm on its divider-top plane), while the
     /// Label or Scoop tool shows which wall a click would use.
     pub pointer: Option<[f64; 2]>,
@@ -409,6 +430,8 @@ impl State {
             editing: None,
             tool: Tool::Walls,
             item: None,
+            pocket: None,
+            finger: 0,
             pointer: None,
             slop: 0.0,
             cam_before: None,
@@ -747,6 +770,7 @@ impl State {
         self.editing = Some(id);
         self.tool = Tool::Walls;
         self.item = None;
+        self.pocket = None;
         self.bin_view(true);
     }
 
@@ -820,6 +844,7 @@ impl State {
     pub fn stop_editing(&mut self) {
         self.editing = None;
         self.item = None;
+        self.pocket = None;
         self.pointer = None;
         match self.cam_before.take() {
             Some(c) => self.fly_to(c),
@@ -871,6 +896,141 @@ impl State {
             p.edit_inside(id, |inside, _| inside.remove_item(kind, i));
         });
         self.status = Some(format!("Deleted the {}", kind.name()));
+        self.bump();
+    }
+
+    /// Adds a pocket for the tool outline in an SVG file: into the bin being edited (or the
+    /// selected bin), else into a new bin sized for it. The editor opens on it with the pocket
+    /// picked.
+    pub fn add_pocket_svg(&mut self, file: &str, svg: &str) {
+        let name = projects::name_from_file(file);
+        let name = name.trim_end_matches(".svg").to_string();
+        let mut pocket = match Pocket::from_svg(&name, svg, [0.0, 0.0]) {
+            Ok(p) => p,
+            Err(e) => {
+                self.status = Some(format!("Couldn't make a pocket from {file}: {}", e.message()));
+                self.bump();
+                return;
+            }
+        };
+        let target = self.editing.or(self.selected).filter(|id| self.plan().bin(*id).is_some());
+        let new = match target {
+            Some(_) => None,
+            None => {
+                let [w, d, h, turns] = self.plan().pocket_bin_size(&pocket);
+                if turns == 1 {
+                    pocket.angle = 90.0;
+                }
+                let (x, y) = self.ed.plan.free_spot(w as i32, d as i32).unwrap_or((0, 0));
+                Some((x, y, w as i32, d as i32, h, self.take_color()))
+            }
+        };
+        let (mut id, mut index) = (target.unwrap_or(0), None);
+        self.ed.edit(|p| {
+            if let Some((x, y, w, d, h, color)) = new {
+                id = p.add(x, y, w, d, h, color);
+            }
+            index = p.add_pocket(id, pocket);
+        });
+        let Some(b) = self.plan().bin(id).cloned() else { return };
+        self.selected = Some(id);
+        if self.editing != Some(id) {
+            self.edit_bin(id);
+        }
+        self.tool = Tool::Walls;
+        self.item = None;
+        self.pocket = index;
+        self.finger = 0;
+        let fits = index.and_then(|i| b.inside.pockets.get(i)).is_some_and(|q| q.fits(&self.plan().footprint(&b)));
+        self.status = Some(if !fits {
+            format!("{name} doesn't fit inside Bin {id}'s walls: make the bin bigger, or turn or move the pocket")
+        } else if new.is_some() {
+            format!("Made Bin {id} for {name}: drag the pocket to move it, its finger hole to slide it round the edge")
+        } else {
+            format!("Added {name}: drag the pocket to move it, its finger hole to slide it round the edge")
+        });
+        self.bump();
+    }
+
+    /// Changes the pocket picked in the bin editor, as one undoable step.
+    pub fn edit_pocket(&mut self, f: impl FnOnce(&mut Pocket, usize)) {
+        let (Some(id), Some(i)) = (self.editing, self.pocket) else { return };
+        let finger = self.finger;
+        self.ed.edit(|p| {
+            p.edit_inside(id, |inside, _| {
+                if let Some(q) = inside.pockets.get_mut(i) {
+                    f(q, finger);
+                }
+            });
+        });
+        self.bump();
+    }
+
+    /// The pocket picked in the bin editor.
+    pub fn picked_pocket(&self) -> Option<&Pocket> {
+        self.editing.and_then(|id| self.plan().bin(id)).and_then(|b| b.inside.pockets.get(self.pocket?))
+    }
+
+    pub fn pocket_depth(&mut self, by: f64) {
+        self.edit_pocket(|q, _| q.depth = ((q.depth + by).round()).max(POCKET_DEPTH_MIN));
+    }
+
+    pub fn pocket_clearance(&mut self, by: f64) {
+        self.edit_pocket(|q, _| {
+            q.clearance = ((q.clearance + by) * 10.0).round() / 10.0;
+            q.clearance = q.clearance.clamp(POCKET_CLEARANCES.0, POCKET_CLEARANCES.1);
+        });
+    }
+
+    /// Turns the picked pocket by `deg` degrees counter-clockwise about its middle.
+    pub fn pocket_turn(&mut self, deg: f64) {
+        self.edit_pocket(|q, _| q.angle = (q.angle + deg).rem_euclid(360.0));
+    }
+
+    pub fn finger_size(&mut self, by: f64) {
+        self.edit_pocket(|q, k| {
+            if let Some(f) = q.fingers.get_mut(k) {
+                f.d = (f.d + by).clamp(FINGER_DS.0, FINGER_DS.1);
+            }
+        });
+    }
+
+    /// Adds a finger hole to the picked pocket, across from the picked one, and picks it.
+    pub fn add_finger(&mut self) {
+        let Some(q) = self.picked_pocket() else { return };
+        let n = q.fingers.len();
+        self.edit_pocket(|q, k| {
+            let (at, d) = q.fingers.get(k).map_or((0.5, gridplanner_core::FINGER_D), |f| (f.at + 0.5, f.d));
+            q.fingers.push(gridplanner_core::FingerHole { at: at.rem_euclid(1.0), d });
+        });
+        self.finger = n;
+        self.status = Some("Added a finger hole: drag it along the pocket's edge".into());
+    }
+
+    /// Removes the picked finger hole, unless it is the pocket's last.
+    pub fn remove_finger(&mut self) {
+        let mut result = Ok(());
+        self.edit_pocket(|q, k| result = q.remove_finger(k));
+        match result {
+            Ok(()) => {
+                self.finger = self.finger.saturating_sub(1);
+                self.status = None;
+            }
+            Err(e) => self.status = Some(e.message().to_string()),
+        }
+    }
+
+    /// Deletes the picked pocket.
+    pub fn delete_pocket(&mut self) {
+        let (Some(id), Some(i)) = (self.editing, self.pocket.take()) else { return };
+        self.ed.edit(|p| {
+            p.edit_inside(id, |inside, _| {
+                if i < inside.pockets.len() {
+                    inside.pockets.remove(i);
+                }
+            });
+        });
+        self.status = Some("Deleted the pocket".into());
         self.bump();
     }
 
@@ -1315,6 +1475,31 @@ fn scene_editor_overlap(s: &mut State) {
     s.slop = 8.0;
 }
 
+/// A combination wrench's traced outline, as Tracefinity's tool.svg draws one.
+const WRENCH_SVG: &str = include_str!("../scenes/combination-wrench.svg");
+
+/// The wrench added from its SVG with nothing picked: a bin made for it, the editor open from
+/// above with the pocket picked, and a second finger hole at its ring end.
+fn scene_editor_pocket(s: &mut State) {
+    *s = State::new(Plan::new(Drawer { width: 320.0, depth: 200.0, height: 60.0, ..Drawer::default() }));
+    s.add_pocket_svg("combination-wrench.svg", WRENCH_SVG);
+    s.status = None;
+}
+
+fn scene_editor_pocket_3d(s: &mut State) {
+    scene_editor_pocket(s);
+    s.add_finger();
+    s.status = None;
+    s.bin_view(false);
+}
+
+/// The wrench's bin in the drawer, from the usual angle.
+fn scene_pocket(s: &mut State) {
+    scene_editor_pocket(s);
+    s.stop_editing();
+    s.camera(Preset::Iso);
+}
+
 fn scene_editor_overlap_3d(s: &mut State) {
     scene_editor_overlap(s);
     s.pointer = None;
@@ -1714,6 +1899,9 @@ pub fn start() {
             ("editor-scoops", scene_editor_scoops),
             ("editor-overlap", scene_editor_overlap),
             ("editor-overlap-3d", scene_editor_overlap_3d),
+            ("pocket", scene_pocket),
+            ("editor-pocket", scene_editor_pocket),
+            ("editor-pocket-3d", scene_editor_pocket_3d),
             ("editor-hover-bad", scene_editor_hover_bad),
             ("kit-mini", scene_kit_mini),
             ("kit-custom", scene_kit_custom),

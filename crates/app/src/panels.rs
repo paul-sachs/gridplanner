@@ -622,7 +622,7 @@ fn bin_status(u: UiTheme, plan: &Plan, b: &Bin) -> El {
 }
 
 /// The inspector: only while a bin is selected.
-fn inspector(s: &State, u: UiTheme, b: &Bin) -> El {
+fn inspector(s: &State, u: UiTheme, b: &Bin, max_h: f32) -> El {
     let plan = s.plan();
     let id = b.id;
     let editing = s.editing.is_some();
@@ -716,10 +716,11 @@ fn inspector(s: &State, u: UiTheme, b: &Bin) -> El {
                     .on_press(|s: &mut State| s.delete_item()),
             );
         }
+        c = c.child(sep(u).my(8.0)).child(pockets_section(s, u, plan, b));
         if !b.has_room_inside() {
-            c = c.child(note(u, "Dividers, label tabs and scoops need a bin 2u or taller.").mt(6.0));
+            c = c.child(note(u, "Dividers, label tabs, scoops and pockets need a bin 2u or taller.").mt(6.0));
         }
-        return c.child(bin_status(u, plan, b).mt(8.0));
+        return c.child(bin_status(u, plan, b).mt(8.0)).scroll(ScrollSpec::default()).max_h(max_h);
     }
     let edges = plan.edge_summary(b);
     if !edges.is_empty() {
@@ -745,6 +746,122 @@ fn inspector(s: &State, u: UiTheme, b: &Bin) -> El {
             .child(text("Edit inside").font(type_::LABEL).color(u.text).a11y_hidden())
             .child(kbd(u, "↵")),
     )
+}
+
+/// The bin editor's tool pockets: adding one from an SVG, and the picked one's depth, clearance,
+/// turn and finger holes.
+fn pockets_section(s: &State, u: UiTheme, plan: &Plan, b: &Bin) -> El {
+    let units = plan.drawer.units;
+    let len = |mm: f64| format!("{} {}", fmt_len(mm, units), units.suffix());
+    let n = b.inside.pockets.len();
+    let mut c = col().key("pockets").w_full().gap(2.0).child(
+        row()
+            .key("pockets-head")
+            .w_full()
+            .center_y()
+            .child(caps(u, "Tool pockets").grow(1.0))
+            .child(text(n.to_string()).font(MONO).color(u.text)),
+    );
+    c = c.child(
+        button(u, "pocket-add", "Add pocket from SVG…", true)
+            .mt(4.0)
+            .help("A traced tool outline (Tracefinity's tool.svg, Tooltrace, Inkscape) sunk into the bin, filled solid")
+            .on_press(|s: &mut State, tx: &mut Tx| import_pocket(s, tx)),
+    );
+    let Some(i) = s.pocket.filter(|&i| i < n) else {
+        if n > 0 {
+            c = c.child(note(u, "Click a pocket to pick it; drag it to move it.").mt(4.0));
+        }
+        return c;
+    };
+    let q = &b.inside.pockets[i];
+    let size = q.size();
+    let name = if q.name.is_empty() { format!("Pocket {}", i + 1) } else { q.name.clone() };
+    c = c
+        .child(text(name).key("pocket-name").font(type_::LABEL).color(u.text).mt(8.0).wrap())
+        .child(note(u, &format!("{} × {} tool", len(size[0]), len(size[1]))))
+        .child(stepper(u, "pocket-depth", "Depth", len(q.depth), |s| s.pocket_depth(-1.0), |s| s.pocket_depth(1.0)))
+        .child(stepper(
+            u,
+            "pocket-clearance",
+            "Clearance",
+            len(q.clearance),
+            |s| s.pocket_clearance(-0.1),
+            |s| s.pocket_clearance(0.1),
+        ))
+        .child(stepper(
+            u,
+            "pocket-turn",
+            "Turn",
+            format!("{}°", q.angle.round()),
+            |s| s.pocket_turn(-15.0),
+            |s| s.pocket_turn(15.0),
+        ))
+        .child(
+            row()
+                .key("pocket-actions")
+                .w_full()
+                .gap(6.0)
+                .mt(2.0)
+                .child(
+                    button(u, "pocket-turn-90", "Turn 90°", true)
+                        .grow(1.0)
+                        .on_press(|s: &mut State| s.pocket_turn(90.0)),
+                )
+                .child(
+                    button(u, "pocket-delete", "Delete  ⌫", true).grow(1.0).on_press(|s: &mut State| s.delete_pocket()),
+                ),
+        );
+    let k = s.finger.min(q.fingers.len().saturating_sub(1));
+    let fd = q.fingers.get(k).map_or(0.0, |f| f.d);
+    c = c
+        .child(
+            row()
+                .key("finger-head")
+                .w_full()
+                .h(28.0)
+                .mt(6.0)
+                .center_y()
+                .child(text("Finger holes").font(type_::BODY).color(u.muted).grow(1.0))
+                .child(text(format!("{} of {}", k + 1, q.fingers.len())).font(MONO).color(u.text)),
+        )
+        .child(stepper(u, "finger-size", "Size", len(fd), |s| s.finger_size(-2.0), |s| s.finger_size(2.0)))
+        .child(
+            row()
+                .key("finger-actions")
+                .w_full()
+                .gap(6.0)
+                .mt(2.0)
+                .child(
+                    button(u, "finger-add", "Add finger hole", true).grow(1.0).on_press(|s: &mut State| s.add_finger()),
+                )
+                .child(
+                    button(u, "finger-remove", "Remove", q.fingers.len() > 1)
+                        .help("Every pocket keeps at least one finger hole, to lift the tool out")
+                        .on_press(|s: &mut State| s.remove_finger()),
+                ),
+        );
+    let [top, floor, finger] = q.levels(b.h);
+    let deep = top - floor;
+    if q.depth > deep + 1e-6 {
+        c = c.child(note(u, &format!("Only {} deep in a {}u bin: it stops at the floor.", len(deep), b.h)).mt(4.0));
+    }
+    if floor - finger > 1e-6 {
+        c = c.child(note(u, &format!("Finger holes go {} deeper than the pocket.", len(floor - finger))).mt(2.0));
+    } else {
+        c = c.child(note(u, "Finger holes stop at the floor with the pocket.").mt(2.0));
+    }
+    if !q.fits(&plan.footprint(b)) {
+        c = c.child(
+            text("✕ Runs into the bin's walls; it's cut short there")
+                .key("pocket-bad")
+                .font(SMALL)
+                .color(u.bad)
+                .mt(4.0)
+                .wrap(),
+        );
+    }
+    c
 }
 
 /// The bin editor's edge profiles: for each extended side, whether it stands straight in its
@@ -925,6 +1042,8 @@ fn hint(s: &State) -> &'static str {
         "Click or drag over cells to turn them off or on · drag beside the bin to orbit · esc returns"
     } else if s.editing.is_some() && s.tool.item().is_some() {
         "Click a highlighted wall to add · drag one to slide it, its end to resize · ⌫ deletes · esc returns"
+    } else if s.editing.and_then(|id| s.plan().bin(id)).is_some_and(|b| !b.inside.pockets.is_empty()) {
+        "Drag a pocket to move it · drag its finger hole round its edge · drag elsewhere to draw a wall · esc returns"
     } else if s.editing.is_some() {
         "Drag across the bin to draw a wall · drag a wall to move it · click a wall to delete it · esc returns"
     } else {
@@ -1004,7 +1123,9 @@ pub fn floating(s: &State, viewport: Option<[f32; 4]>, window: (f32, f32), title
         None => out.push(tray(s, u, viewport)),
     }
     if let Some(b) = s.selected.and_then(|id| s.plan().bin(id)) {
-        out.push(inspector(s, u, b));
+        // In the bin editor it reaches down to the title block at most, and scrolls.
+        let bottom = title_rect.map_or(window.1 - 200.0, |r| r[1]) - GAP;
+        out.push(inspector(s, u, b, (bottom - TOP).max(200.0)));
     }
     let (line, color) = match blocked_reason(s) {
         Some(why) => (why, u.bad),
@@ -1524,7 +1645,11 @@ fn bin_menu(s: &State, u: UiTheme, id: u32) -> El {
     c = c
         .child(sep(u).my(4.0))
         .child(menu_row(u, "ctx-add-tab".into(), "Add label tab", "", true, false).on_press(run(Cmd::AddTab)))
-        .child(menu_row(u, "ctx-add-scoop".into(), "Add scoop", "", true, false).on_press(run(Cmd::AddScoop)));
+        .child(menu_row(u, "ctx-add-scoop".into(), "Add scoop", "", true, false).on_press(run(Cmd::AddScoop)))
+        .child(
+            menu_row(u, "ctx-add-pocket".into(), "Add tool pocket from SVG…", "", true, false)
+                .on_press(run(Cmd::AddPocket)),
+        );
     if editing && let Some((kind, _)) = s.item {
         c = c.child(
             menu_row(u, "ctx-delete-item".into(), &format!("Delete {}", kind.name()), "⌫", true, true)
@@ -2372,6 +2497,35 @@ pub fn import_plan(_: &mut State, tx: &mut Tx) {
             };
             match read(r) {
                 Ok(Some((name, plan))) => s.import_project(&crate::projects::name_from_file(&name), plan),
+                Ok(None) => {}
+                Err(e) => s.status = Some(format!("Import failed: {e}")),
+            }
+        },
+    );
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn import_pocket(_: &mut State, tx: &mut Tx) {
+    tx.pick_file(
+        options("Add tool pocket", "", "Tool outline (SVG)", "svg"),
+        |_: &mut State, r: FileHandleResult, _: &mut Tx| crate::web::pocket_picked(r),
+    );
+}
+
+/// Reads a tool outline (an SVG, as Tracefinity, Tooltrace or Inkscape save one) into a pocket.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn import_pocket(_: &mut State, tx: &mut Tx) {
+    tx.pick_file(
+        options("Add tool pocket", "", "Tool outline (SVG)", "svg"),
+        |s: &mut State, r: FileHandleResult, _: &mut Tx| {
+            let read = |r: FileHandleResult| -> Result<Option<(String, String)>, String> {
+                let Some(h) = r.map_err(|e| format!("{e:?}"))? else { return Ok(None) };
+                let mut text = String::new();
+                h.reader().map_err(|e| e.to_string())?.read_to_string(&mut text).map_err(|e| e.to_string())?;
+                Ok(Some((h.name().to_string(), text)))
+            };
+            match read(r) {
+                Ok(Some((name, svg))) => s.add_pocket_svg(&name, &svg),
                 Ok(None) => {}
                 Err(e) => s.status = Some(format!("Import failed: {e}")),
             }

@@ -80,8 +80,66 @@ impl BinAnim {
 /// A bin's mesh cache key: its cells, height, extensions (0.01 mm), shape and, for bins with
 /// room, its tabs and scoops (with the dividers they may end on), the edge profiles of its
 /// extended sides, and the corner fillet (its bits); dividers are drawn as boxes on top, with
-/// their fillets, so drawing them stays live.
-type MeshKey = (i32, i32, u32, [i64; 4], Vec<[i32; 2]>, Vec<[i64; 5]>, Vec<[i64; 4]>, [String; 4], u64);
+/// their fillets, so drawing them stays live. Last, a hash of its tool pockets.
+type MeshKey = (i32, i32, u32, [i64; 4], Vec<[i32; 2]>, Vec<[i64; 5]>, Vec<[i64; 4]>, [String; 4], u64, u64);
+
+/// A hash of a bin's pockets: everything that shapes their cut.
+fn pockets_key(pockets: &[gridplanner_core::Pocket]) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for q in pockets {
+        for v in q.rings.iter().flatten().flatten().chain(&q.pos).chain([&q.angle, &q.depth, &q.clearance]) {
+            v.to_bits().hash(&mut h);
+        }
+        for f in &q.fingers {
+            (f.at.to_bits(), f.d.to_bits()).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// In the bin editor, the pockets' outlines on the fill's top: the picked one in the selection's
+/// colours, one that runs into the walls in red, and one being dragged where it would go.
+fn pocket_lines(sc: &mut Scene, s: &State, plan: &Plan, b: &Bin, st: &SceneStyle) {
+    let o = bin_origin(plan, b);
+    let fp = plan.footprint(b);
+    let y = inside_plane(plan, b) + 0.3;
+    let w = |p: &[f64; 2]| Vec3::new((o[0] + p[0]) as f32, y, (o[1] + p[1]) as f32);
+    for (i, q) in b.inside.pockets.iter().enumerate() {
+        let mut q = q.clone();
+        match s.gesture {
+            Gesture::PocketMove { id, index, pos, .. } if id == b.id && index == i => q.pos = pos,
+            Gesture::FingerDrag { id, index, finger, at, .. } if id == b.id && index == i => {
+                if let Some(f) = q.fingers.get_mut(finger) {
+                    f.at = at;
+                }
+            }
+            _ => {}
+        }
+        let picked = s.pocket == Some(i);
+        let strokes: Vec<Stroke> = if !q.fits(&fp) {
+            vec![Stroke::solid(st.bad, 2.0)]
+        } else if picked {
+            vec![st.halo, st.core]
+        } else {
+            vec![Stroke::solid(st.resize_hint, 1.2)]
+        };
+        for r in q.top_cut().iter().flatten() {
+            for stroke in &strokes {
+                for k in 0..r.len() {
+                    sc.line(w(&r[k]), w(&r[(k + 1) % r.len()]), *stroke);
+                }
+            }
+        }
+        // The picked finger hole's centre, so it reads as the one the size applies to.
+        if picked && let Some(f) = q.fingers.get(s.finger) {
+            let c = q.finger_centre(f);
+            let r = gridplanner_core::circle(c, 3.0);
+            for k in 0..r.len() {
+                sc.line(w(&r[k]), w(&r[(k + 1) % r.len()]), st.core);
+            }
+        }
+    }
+}
 
 fn mm(v: f64) -> i64 {
     (v * 100.0).round() as i64
@@ -590,12 +648,13 @@ impl View3d {
             let room = b.has_room_inside();
             let ext = plan.ext_mm(b);
             let (items, live_item) = shown_items(s, b);
-            let has_items = room && !(items.tabs.is_empty() && items.scoops.is_empty());
+            let has_items = room && !(items.tabs.is_empty() && items.scoops.is_empty() && b.inside.pockets.is_empty());
             let shell = if has_items {
                 Inside {
                     dividers: items.dividers.clone(),
                     tabs: items.tabs.clone(),
                     scoops: items.scoops.clone(),
+                    pockets: b.inside.pockets.clone(),
                     ..Inside::default()
                 }
             } else {
@@ -609,7 +668,9 @@ impl View3d {
             let divider_keys = shell.dividers.iter().map(|d| [d.axis as i64, mm(d.at), mm(d.from), mm(d.to)]).collect();
             let codes = std::array::from_fn(|k| if ext[k] > 0.0 { b.edges[k].code() } else { String::new() });
             let fillet = plan.print.fillet;
-            let key = (b.w, b.d, b.h, ext.map(mm), b.off.clone(), item_keys, divider_keys, codes, fillet.to_bits());
+            let pockets = pockets_key(&shell.pockets);
+            let key =
+                (b.w, b.d, b.h, ext.map(mm), b.off.clone(), item_keys, divider_keys, codes, fillet.to_bits(), pockets);
             let mesh = self.bins.entry(key).or_insert_with(|| {
                 let edges = std::array::from_fn(|k| if ext[k] > 0.0 { b.edges[k] } else { EdgeProfile::Straight });
                 let m =
@@ -682,6 +743,9 @@ impl View3d {
                     let (lo, hi) = item_box(plan, b, kind, it);
                     sc.box_edges(lo - 0.4, hi + 0.4, st.halo);
                     sc.box_edges(lo - 0.4, hi + 0.4, st.core);
+                }
+                if room {
+                    pocket_lines(&mut sc, s, plan, b, &st);
                 }
                 if let Some(kind) = s.tool.item()
                     && room

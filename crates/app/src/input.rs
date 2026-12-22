@@ -63,7 +63,11 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
             s.gesture = Gesture::Pan { from: s.cam };
         }
         Phase::Down
-            if open_editor(s, d, tx) || paint_down(s, d, tx) || item_down(s, d, tx) || divider_down(s, d, tx) => {}
+            if open_editor(s, d, tx)
+                || paint_down(s, d, tx)
+                || pocket_down(s, d, tx)
+                || item_down(s, d, tx)
+                || divider_down(s, d, tx) => {}
         Phase::Down => {
             let primary = tx.button() == PointerButton::Primary;
             // While drawing dividers, drags off the bin only orbit.
@@ -165,6 +169,21 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 .unwrap_or(it);
                 s.gesture = Gesture::ItemDrag { id, kind, index, grab, u0, item, moved };
             }
+            Gesture::PocketMove { id, index, grab, moved, .. } => {
+                let Some(b) = s.plan().bin(id).cloned() else { return };
+                let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return };
+                // Half-millimetre steps, so positions read cleanly.
+                let pos = [0, 1].map(|k| ((p[k] - grab[k]) * 2.0).round() / 2.0);
+                let moved = moved || d.dx.abs() + d.dy.abs() > 3.0;
+                s.gesture = Gesture::PocketMove { id, index, grab, pos, moved };
+            }
+            Gesture::FingerDrag { id, index, finger, moved, .. } => {
+                let Some(b) = s.plan().bin(id).cloned() else { return };
+                let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return };
+                let Some(q) = b.inside.pockets.get(index) else { return };
+                let moved = moved || d.dx.abs() + d.dy.abs() > 3.0;
+                s.gesture = Gesture::FingerDrag { id, index, finger, at: q.finger_at_near(p), moved };
+            }
             Gesture::Resize { id, handle, plane, grab, at } => {
                 let (o, dir) = crate::ray(s, d.x, d.y, d.w, d.h);
                 let Some(p) = ray_plane(o, dir, plane) else { return };
@@ -241,6 +260,26 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                         p.edit_inside(id, |inside, fp| result = inside.set_item(fp, kind, index, item));
                     });
                     s.status = result.err().map(|e| e.message().to_string());
+                }
+                Gesture::PocketMove { id, index, pos, moved: true, .. } if !d.cancelled => {
+                    s.ed.edit(|p| {
+                        p.edit_inside(id, |inside, _| {
+                            if let Some(q) = inside.pockets.get_mut(index) {
+                                q.pos = pos;
+                            }
+                        });
+                    });
+                    s.status = pocket_fit_status(s, id, index);
+                }
+                Gesture::FingerDrag { id, index, finger, at, moved: true } if !d.cancelled => {
+                    s.ed.edit(|p| {
+                        p.edit_inside(id, |inside, _| {
+                            if let Some(f) = inside.pockets.get_mut(index).and_then(|q| q.fingers.get_mut(finger)) {
+                                f.at = at;
+                            }
+                        });
+                    });
+                    s.status = pocket_fit_status(s, id, index);
                 }
                 Gesture::Paint { .. } if d.cancelled => s.ed.cancel(),
                 Gesture::Paint { .. } => s.ed.end(),
@@ -332,6 +371,49 @@ fn divider_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
     true
 }
 
+/// Why pocket `index` of bin `id` doesn't fit, for the status line; None when it does.
+fn pocket_fit_status(s: &State, id: u32, index: usize) -> Option<String> {
+    let b = s.plan().bin(id)?;
+    let q = b.inside.pockets.get(index)?;
+    (!q.fits(&s.plan().footprint(b))).then(|| "That pocket runs into the bin's walls; it's cut short there".to_string())
+}
+
+/// A press on a pocket in the bin editor (any tool but Paint): on a finger hole it picks it and
+/// slides it round the pocket's edge; elsewhere on the pocket it picks the pocket and drags it.
+/// Returns false off the pockets.
+fn pocket_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
+    if tx.button() != PointerButton::Primary || s.tool == crate::Tool::Paint {
+        return false;
+    }
+    let Some(b) = s.editing.and_then(|id| s.plan().bin(id)).cloned() else { return false };
+    if b.inside.pockets.is_empty() {
+        return false;
+    }
+    let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return false };
+    // The picked pocket's finger holes first, then any pocket's, then the pockets themselves.
+    let order: Vec<usize> =
+        s.pocket.into_iter().chain(0..b.inside.pockets.len()).filter(|&i| i < b.inside.pockets.len()).collect();
+    let finger = order.iter().find_map(|&i| b.inside.pockets[i].finger_near(p).map(|f| (i, f)));
+    s.item = None;
+    if let Some((index, finger)) = finger {
+        let at = b.inside.pockets[index].fingers[finger].at;
+        (s.pocket, s.finger) = (Some(index), finger);
+        s.gesture = Gesture::FingerDrag { id: b.id, index, finger, at, moved: false };
+        s.bump();
+        return true;
+    }
+    let Some(index) = order.into_iter().find(|&i| b.inside.pockets[i].hit(p)) else { return false };
+    let q = &b.inside.pockets[index];
+    if s.pocket != Some(index) {
+        s.finger = 0;
+    }
+    s.pocket = Some(index);
+    s.gesture =
+        Gesture::PocketMove { id: b.id, index, grab: [p[0] - q.pos[0], p[1] - q.pos[1]], pos: q.pos, moved: false };
+    s.bump();
+    true
+}
+
 /// A press with the Label or Scoop tool: on a tab or scoop it picks it and grabs its middle (to
 /// slide it) or an end (to resize it); in front of a wall it starts placing one across that
 /// compartment's wall, added on release. Returns false off the bin's walls, so it orbits.
@@ -393,7 +475,10 @@ fn on_pointer_move(s: &mut State, e: PointerEvent, tx: &mut Tx) {
 fn cursor(s: &State) -> Cursor {
     let handle = match s.gesture {
         Gesture::Resize { handle, .. } => Some(handle),
-        Gesture::Move { .. } | Gesture::ItemDrag { grab: Grab::Slide, .. } => return Cursor::Grabbing,
+        Gesture::Move { .. }
+        | Gesture::ItemDrag { grab: Grab::Slide, .. }
+        | Gesture::PocketMove { .. }
+        | Gesture::FingerDrag { .. } => return Cursor::Grabbing,
         Gesture::ItemDrag { .. } => return Cursor::ResizeEw,
         _ => s.hover.map(|(_, h)| h),
     };

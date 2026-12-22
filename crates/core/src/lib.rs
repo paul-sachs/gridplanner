@@ -1,5 +1,5 @@
 //! Drawer plan model: bins on the 42 mm Gridfinity grid, gravity stacking, support and height
-//! validation, baseplate layout, bin insides (dividers, label tabs, scoops), and undo/redo. No UI and
+//! validation, baseplate layout, bin insides (dividers, label tabs, scoops, tool pockets), and undo/redo. No UI and
 //! no geometry.
 
 mod drawer;
@@ -10,10 +10,12 @@ mod inside;
 mod layout;
 mod library;
 mod plan;
+mod pocket;
 mod print;
 mod session;
 mod shape;
 mod share;
+mod svg;
 mod wall;
 
 pub use drawer::{Drawer, Pad, Pins, Printer, Units};
@@ -33,10 +35,15 @@ pub use library::{
     Store, Thumb, ThumbCell, UNREADABLE_INDEX_KEY, clean_name, project_key,
 };
 pub use plan::{Bin, Issue, Plan, Span, fmt_mm};
+pub use pocket::{
+    FINGER_D, FINGER_DS, FINGER_EXTRA, FingerHole, POCKET_CLEARANCE, POCKET_CLEARANCES, POCKET_DEPTH, POCKET_DEPTH_MIN,
+    POCKET_FLOOR, POCKET_WALL, Pocket, PocketError, Shapes, circle,
+};
 pub use print::{ExportFormat, Material, Print};
 pub use session::{SESSION_VERSION, Session, View, session_from_json, session_to_json};
 pub use shape::{Footprint, ShapeError, check as check_shape, kind as shape_kind, rotate_cw};
 pub use share::{LINK_VERSION, LONG_LINK, ShareError, WEB_URL, from_link, is_link, link as share_link};
+pub use svg::{SvgError, SvgPart, svg_parts, svg_rings};
 pub use wall::{
     Facing, ITEM_MARGIN, ITEM_MIN, ITEM_SNAP, ItemError, ItemKind, Placement, SCOOP_R, Stop, StopKind, TAB_DEPTH,
     WallItem, WallRun,

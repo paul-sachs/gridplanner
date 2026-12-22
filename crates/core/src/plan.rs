@@ -2,7 +2,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::edge::{self, EdgeProfile};
 use crate::shape::{self, Footprint, ShapeError};
-use crate::{BIN_REST_Z, Drawer, GridLayout, INSIDE_MIN_UNITS, Inside, LIP, Print, UNIT};
+use crate::{
+    BIN_REST_Z, Drawer, FINGER_EXTRA, GridLayout, INSIDE_DROP, INSIDE_MIN_UNITS, Inside, LIP, PITCH, POCKET_DEPTH_MIN,
+    POCKET_FLOOR, POCKET_WALL, Pocket, Print, UNIT,
+};
 
 fn no_ext(e: &[bool; 4]) -> bool {
     !e.iter().any(|v| *v)
@@ -315,6 +318,44 @@ impl Plan {
         let i = self.index(id)?;
         let fp = self.footprint(&self.bins[i]);
         Some(f(&mut self.bins[i].inside, &fp))
+    }
+
+    /// Adds a tool pocket to a bin, in the middle of its insides (kept clear of its walls), and
+    /// returns its index; None without the bin.
+    pub fn add_pocket(&mut self, id: u32, mut pocket: Pocket) -> Option<usize> {
+        let i = self.index(id)?;
+        let span = self.inside_span(&self.bins[i]);
+        pocket.pos = [span[0] / 2.0, span[1] / 2.0];
+        pocket.keep_in(span);
+        let inside = &mut self.bins[i].inside;
+        inside.pockets.push(pocket);
+        Some(inside.pockets.len() - 1)
+    }
+
+    /// The bin a pocket needs: whole cells round it and its finger holes clear of the walls,
+    /// turned to lie along the longer side of the drawer's grid if that fits better, and tall
+    /// enough for its depth and the finger holes below it. [w, d, units, quarter turns].
+    pub fn pocket_bin_size(&self, pocket: &Pocket) -> [u32; 4] {
+        let g = self.grid();
+        let cells = |p: &Pocket| {
+            let mut p = p.clone();
+            p.pos = [0.0, 0.0];
+            let e = p.extent();
+            [0, 1].map(|k| (((e[k + 2] - e[k]) + 2.0 * POCKET_WALL) / PITCH).ceil().max(1.0) as u32)
+        };
+        let flat = cells(pocket);
+        let mut turned = pocket.clone();
+        turned.angle += 90.0;
+        let up = cells(&turned);
+        let fits = |c: [u32; 2]| c[0] as i32 <= g.cols.max(1) && c[1] as i32 <= g.rows.max(1);
+        let (c, turns) = if !fits(flat) && fits(up) || (fits(up) && up[0] * up[1] < flat[0] * flat[1]) {
+            (up, 1)
+        } else {
+            (flat, 0)
+        };
+        let need = pocket.depth.max(POCKET_DEPTH_MIN) + FINGER_EXTRA + POCKET_FLOOR + INSIDE_DROP;
+        let units = ((need / UNIT).ceil() as u32).clamp(INSIDE_MIN_UNITS, self.max_units().max(INSIDE_MIN_UNITS));
+        [c[0], c[1], units, turns]
     }
 
     /// What a bin's insides are measured against before a reshape: its extensions and span.
@@ -754,8 +795,8 @@ impl Plan {
     }
 
     /// Turns a bin a quarter clockwise (seen from above) about its middle: its shape, its
-    /// extensions (kept where the turned side still meets a partial cell), its dividers, tabs and
-    /// scoops.
+    /// extensions (kept where the turned side still meets a partial cell), its dividers, tabs,
+    /// scoops and pockets.
     pub fn rotate(&mut self, id: u32) {
         let Some(i) = self.index(id) else { return };
         let g = self.grid();
@@ -816,6 +857,10 @@ impl Plan {
             it.at = p[across];
             it.from = p[along].min(q[along]);
             it.to = p[along].max(q[along]);
+        }
+        for p in &mut inside.pockets {
+            p.pos = [p.pos[1] * k[0], (span[0] - p.pos[0]) * k[1]];
+            p.angle = (p.angle - 90.0).rem_euclid(360.0);
         }
         let fp = self.footprint(&self.bins[i]);
         self.bins[i].inside.fit(&fp);

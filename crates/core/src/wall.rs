@@ -736,6 +736,9 @@ impl Inside {
     /// Turns an older plan's label and scoop switches into a tab on the back wall and a scoop on
     /// the front wall, where those switches put them.
     pub(crate) fn migrate(&mut self, fp: &Footprint) {
+        for p in &mut self.pockets {
+            p.mend();
+        }
         let (tab, scoop) = (std::mem::take(&mut self.old_label), std::mem::take(&mut self.old_scoop));
         if tab || scoop {
             *self = std::mem::take(self).with_classic(fp, tab, scoop);

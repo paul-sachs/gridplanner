@@ -2204,3 +2204,154 @@ fn overlapping_scoops_and_tabs_over_scoops_on_floating_sides() {
         }
     }
 }
+
+/// A 60 × 20 mm tool with a 10 × 6 loop through it, as Tracefinity's tool.svg draws one.
+const TOOL_SVG: &str = r#"<svg width="62mm" height="22mm" viewBox="0 0 62 22">
+  <polygon fill="black" points="1,1 61,1 61,21 1,21"/><polygon fill="white" points="40,8 50,8 50,14 40,14"/></svg>"#;
+
+/// A 2 × 1 × 4 bin with the tool's pocket in its middle (plan placement: nudged 1.5 mm back so the
+/// finger hole on its front clears the wall).
+fn pocket_bin(depth: f64) -> (Inside, Mesh) {
+    let mut plan = Plan::new(Drawer::default());
+    let id = plan.add(0, 0, 2, 1, 4, 0);
+    let mut p = Pocket::from_svg("tool", TOOL_SVG, [0.0, 0.0]).unwrap();
+    p.depth = depth;
+    plan.add_pocket(id, p);
+    let inside = plan.bin(id).unwrap().inside.clone();
+    let m = bin_filleted(2, 1, 4, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, Print::FILLET);
+    (inside, m)
+}
+
+fn same(a: &[[f64; 2]], b: &[[f64; 2]], tol: f64) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| close(p[0], q[0], tol) && close(p[1], q[1], tol))
+}
+
+#[test]
+fn pockets_are_cut_into_a_solid_fill_with_a_deeper_finger_hole_in_section() {
+    let (inside, m) = pocket_bin(12.0);
+    let c = assert_watertight("pocket bin", &m);
+    assert_eq!(c.euler, 2, "one solid, no through holes");
+    let p = &inside.pockets[0];
+    assert_eq!(p.pos, [42.0, 22.5]);
+    let [top, floor, finger] = p.levels(4);
+    assert_eq!([top, floor, finger], [27.0, 15.0, 12.0]);
+    // In the mesh's terms (centred on the cells) the tool spans x -30..30 and y -8.5..11.5, so its
+    // cut with 0.5 mm clearance spans x -30.5..30.5, y -9..12; the loop's island x 9.5..18.5, y
+    // -1..4; the finger hole is a 20 mm circle centred on the cut's front edge at (0, -9).
+    let (outer_x, outer_y) = (41.75, 20.75);
+    let tol = 0.05;
+
+    // In the pocket, through the tool's middle line and the island: fill, cut, island, cut, fill.
+    let s = section(&m, 20.0, true, 1.5);
+    assert!(same(&s, &[[-outer_x, -30.5], [9.5, 18.5], [30.5, outer_x]], tol), "{s:?}");
+    // Across the tool, clear of the finger hole: the cut spans its width and clearance.
+    let s = section(&m, 20.0, false, -20.0);
+    assert!(same(&s, &[[-outer_y, -9.0], [12.0, outer_y]], tol), "{s:?}");
+    // Across the finger hole, in the pocket: the hole reaches 10 mm past the cut's front edge.
+    let s = section(&m, 20.0, false, 0.0);
+    assert!(same(&s, &[[-outer_y, -19.0], [12.0, outer_y]], tol), "{s:?}");
+
+    // Below the pocket's floor, only the finger hole goes on down, 3 mm further.
+    let s = section(&m, (floor + finger) / 2.0, false, 0.0);
+    assert!(same(&s, &[[-outer_y, -19.0], [1.0, outer_y]], tol), "{s:?}");
+    let s = section(&m, (floor + finger) / 2.0, false, -20.0);
+    assert!(same(&s, &[[-outer_y, outer_y]], tol), "under the pocket is solid: {s:?}");
+    // Below the finger hole it's all solid.
+    let s = section(&m, finger - 0.5, false, 0.0);
+    assert!(same(&s, &[[-outer_y, outer_y]], tol), "{s:?}");
+
+    // Above the fill, the bin's own cavity: just the walls (thickening under the lip).
+    let s = section(&m, top + 0.5, true, 1.5);
+    assert!(s.len() == 2 && s[0][1] < -outer_x + 3.0 && s[1][0] > outer_x - 3.0, "{s:?}");
+}
+
+#[test]
+fn deep_pockets_and_their_finger_holes_stop_at_the_bins_floor() {
+    let (inside, m) = pocket_bin(30.0);
+    assert_watertight("deep pocket bin", &m);
+    let [_, floor, finger] = inside.pockets[0].levels(4);
+    assert!(floor == POCKET_FLOOR && finger == POCKET_FLOOR);
+    assert!(close(POCKET_FLOOR, CAVITY_FLOOR, 1e-9), "core and geom agree on the floor");
+    // Just above the floor (and its fillet into the walls), the pocket and its finger hole are
+    // open…
+    let s = section(&m, CAVITY_FLOOR + Print::FILLET + 0.1, false, 0.0);
+    assert!(same(&s, &[[-20.75, -19.0], [12.0, 20.75]], 0.05), "{s:?}");
+    // …and just below, the floor is whole.
+    let s = section(&m, CAVITY_FLOOR - 0.3, false, 0.0);
+    assert_eq!(s.len(), 1, "{s:?}");
+
+    // Mid-depth, a finger hole goes FINGER_EXTRA deeper than the pocket only where the floor
+    // allows: here 1.55 mm.
+    let (inside, m) = pocket_bin(19.5);
+    let [_, floor, finger] = inside.pockets[0].levels(4);
+    assert!(close(floor - finger, 1.55, 1e-9));
+    // (Its front edge is in the floor's fillet into the wall here.)
+    let s = section(&m, finger + 0.3, false, 0.0);
+    assert!(s.len() == 2 && s[0][1] < -18.5 && close(s[1][0], 1.0, 0.05) && close(s[1][1], 20.75, 0.05), "{s:?}");
+}
+
+#[test]
+fn pockets_never_cut_the_walls_or_a_floating_sides_underside() {
+    // Pushed against the front wall (not fitting): the wall stays whole.
+    let mut plan = Plan::new(Drawer::default());
+    let id = plan.add(0, 0, 2, 1, 4, 0);
+    plan.add_pocket(id, Pocket::from_svg("tool", TOOL_SVG, [0.0, 0.0]).unwrap());
+    let mut inside = plan.bin(id).unwrap().inside.clone();
+    inside.pockets[0].pos[1] = 8.0;
+    assert!(!inside.pockets[0].fits(&plan.footprint(plan.bin(id).unwrap())));
+    let m = bin_filleted(2, 1, 4, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, Print::FILLET);
+    assert_watertight("pocket against the wall", &m);
+    let s = section(&m, 20.0, false, 0.0);
+    assert!(close(s[0][0], -20.75, 0.05) && s[0][1] >= -20.75 + 1.2 - 0.05, "{s:?}");
+
+    // Over a chamfered extension the floor rises; a deep pocket there stops at it.
+    let ext = [0.0, 0.0, 20.0, 0.0];
+    let edges =
+        [EdgeProfile::Straight, EdgeProfile::Straight, EdgeProfile::Chamfer { angle: 45.0 }, EdgeProfile::Straight];
+    let mut inside = Inside::default();
+    let mut p = Pocket::from_svg("tool", TOOL_SVG, [0.0, 0.0]).unwrap();
+    p.depth = 40.0;
+    p.pos = [62.0 - 30.0 + 10.0, 22.5];
+    inside.pockets.push(p);
+    let m = bin_filleted(2, 1, 4, ext, &edges, &[], &inside, Print::FILLET);
+    let c = assert_watertight("pocket over a floating side", &m);
+    assert_eq!(c.euler, 2);
+}
+
+/// A traced combination wrench (curves, a jaw notch, a ring with an island) in the bin the app
+/// makes for it, two finger holes: a clean solid that seats like any bin.
+#[test]
+fn a_traced_wrench_pocket_is_a_clean_solid() {
+    let svg = include_str!("../../app/scenes/combination-wrench.svg");
+    let mut plan = Plan::new(Drawer::default());
+    let p = Pocket::from_svg("wrench", svg, [0.0, 0.0]).unwrap();
+    let [w, d, h, turns] = plan.pocket_bin_size(&p);
+    assert_eq!([w, d, h, turns], [4, 1, 4, 0]);
+    let id = plan.add(0, 0, w as i32, d as i32, h, 0);
+    let i = plan.add_pocket(id, p).unwrap();
+    plan.edit_inside(id, |inside, _| {
+        let q = &mut inside.pockets[i];
+        let at = q.fingers[0].at + 0.5;
+        q.fingers.push(FingerHole { at, d: FINGER_D });
+    });
+    let b = plan.bin(id).unwrap();
+    assert!(b.inside.pockets[0].fits(&plan.footprint(b)));
+    let m = bin_filleted(4, 1, 4, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &b.inside, Print::FILLET);
+    let c = assert_watertight("wrench bin", &m);
+    assert_eq!(c.euler, 2);
+    let [sx, sy, sz] = m.size();
+    assert!(close(sx, 4.0 * 42.0 - 0.5, 1e-6) && close(sy, 41.5, 1e-6) && close(sz, 28.0 + LIP, 1e-6));
+    // The kit names it for its tool and lists it apart from a plain 4 × 1 × 4.
+    plan.add(0, 1, 4, 1, 4, 1);
+    let (_, specs) = crate::plates::part_specs(&plan);
+    let bins: Vec<(&str, usize)> =
+        specs.iter().filter(|p| p.kind == crate::plates::PartKind::Bin).map(|p| (p.name.as_str(), p.count)).collect();
+    assert!(bins.contains(&("bin-4x1x4-pocket-wrench", 1)) && bins.contains(&("bin-4x1x4", 1)), "{bins:?}");
+    let spec = specs.iter().find(|p| p.name.contains("pocket")).unwrap();
+    assert!(spec.detail.contains("pocket for wrench (12 mm deep, 2 finger holes)"), "{}", spec.detail);
+    let b = plan.bin(id).unwrap();
+    // The island in the ring end stands to the fill's top.
+    let ring = b.inside.pockets[0].place([134.0 - 74.5, 0.0]);
+    let s = section(&m, 26.0, true, ring[1] - 21.0);
+    assert!(s.iter().any(|[a, z]| *a < ring[0] - 84.0 && *z > ring[0] - 84.0), "{s:?}");
+}

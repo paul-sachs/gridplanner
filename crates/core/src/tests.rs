@@ -1635,3 +1635,176 @@ fn keyboard_nudges_slide_and_resize_and_step_off_corners() {
     assert_eq!(inside.stretched(&fp, t, 0, false, 65.5), Some(item(Facing::Back, 0.0, 64.0, 80.0)));
     assert_eq!(inside.stretched(&fp, t, 0, false, 61.5), Some(item(Facing::Back, 0.0, 61.5, 80.0)));
 }
+
+/// Tracefinity's tool.svg: mm viewBox, an outer polygon in black and a hole ring in white.
+const TOOL_SVG: &str = r#"<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="62mm" height="22mm" viewBox="0 0 62 22">
+  <!-- a 60 × 20 tool with a 10 × 6 loop through it -->
+  <polygon fill="black" points="1,1 61,1 61,21 1,21"/>
+  <polygon fill="white" points="40,8 50,8 50,14 40,14"/>
+</svg>"#;
+
+#[test]
+fn svg_outlines_load_in_mm_with_y_back() {
+    let rings = svg_rings(TOOL_SVG).unwrap();
+    assert_eq!(rings.len(), 2);
+    assert!(rings[0].contains(&[1.0, -1.0]) && rings[0].contains(&[61.0, -21.0]), "{:?}", rings[0]);
+
+    // Inkscape-style: px units scaled by width/viewBox, a group transform, relative path commands,
+    // an arc and a curve.
+    let ink = r#"<svg width="100mm" height="50mm" viewBox="0 0 200 100"><g transform="translate(10,0)">
+        <path d="m 0,0 h 40 v 20 a 10 10 0 0 1 -10 10 c -10,0 -20,0 -30,0 z"/></g>
+        <defs><rect width="500" height="500"/></defs></svg>"#;
+    let r = &svg_rings(ink).unwrap();
+    assert_eq!(r.len(), 1, "defs aren't drawn");
+    let xs: Vec<f64> = r[0].iter().map(|p| p[0]).collect();
+    let ys: Vec<f64> = r[0].iter().map(|p| p[1]).collect();
+    let (x0, x1) = (xs.iter().cloned().fold(f64::MAX, f64::min), xs.iter().cloned().fold(f64::MIN, f64::max));
+    let y0 = ys.iter().cloned().fold(f64::MAX, f64::min);
+    assert!((x0 - 5.0).abs() < 1e-6 && (x1 - 25.0).abs() < 1e-6, "{x0} {x1}");
+    assert!((y0 + 15.0).abs() < 1e-6, "{y0}");
+
+    // Overlapping shapes are one tool; a white one is a hole through it.
+    let parts = svg_parts(r##"<svg viewBox="0 0 100 100"><rect x="0" y="0" width="60" height="10"/>
+        <circle cx="60" cy="5" r="10" style="stroke:none;fill:#000"/><circle cx="60" cy="5" r="4" fill="#FFFFFF"/></svg>"##)
+    .unwrap();
+    assert_eq!(parts.iter().map(|p| p.white).collect::<Vec<_>>(), [false, false, true]);
+    let p = Pocket::from_parts("spanner", &parts, [0.0, 0.0]).unwrap();
+    assert_eq!(p.rings.len(), 2, "one outline and its hole: {:?}", p.rings.len());
+    let a: f64 = p.rings.iter().map(|r| crate::svg::area(r)).sum();
+    // The bar and the round head less where they overlap (95.7 mm²), less the hole; the circles
+    // are 48-gons.
+    let want = 600.0 + std::f64::consts::PI * 100.0 - 95.66 - std::f64::consts::PI * 16.0;
+    assert!((a - want).abs() < 2.0, "{a} vs {want}");
+
+    assert_eq!(svg_rings("<html></html>"), Err(SvgError::NotSvg));
+    assert_eq!(
+        svg_rings(r#"<svg viewBox="0 0 10 10"><line x1="0" y1="0" x2="5" y2="5"/></svg>"#),
+        Err(SvgError::NoShapes)
+    );
+}
+
+#[test]
+fn pockets_come_with_a_finger_hole_on_their_edge_and_keep_one() {
+    let mut p = Pocket::from_svg("wrench", TOOL_SVG, [60.0, 40.0]).unwrap();
+    assert_eq!(p.size(), [60.0, 20.0]);
+    assert_eq!(p.rings.len(), 2, "outline and its loop");
+    assert!(crate::svg::area(&p.rings[0]) > 0.0 && crate::svg::area(&p.rings[1]) < 0.0, "outer ccw, hole cw");
+    assert_eq!((p.depth, p.clearance), (POCKET_DEPTH, POCKET_CLEARANCE));
+
+    // One finger hole, by default on a long side's middle (the edge nearest the tool's middle),
+    // centred on the pocket's edge: the outline grown by the clearance.
+    assert_eq!(p.fingers.len(), 1);
+    assert_eq!(p.fingers[0].d, FINGER_D);
+    let c = p.finger_centre(&p.fingers[0]);
+    assert!((c[0] - 60.0).abs() < 1e-6, "{c:?}");
+    assert!(((c[1] - 40.0).abs() - (10.0 + POCKET_CLEARANCE)).abs() < 1e-6, "{c:?}");
+
+    // Dragged elsewhere it stays on the edge: here the right end.
+    p.fingers[0].at = p.finger_at_near([200.0, 41.0]);
+    let c = p.finger_centre(&p.fingers[0]);
+    assert!((c[0] - (90.0 + POCKET_CLEARANCE)).abs() < 1e-6 && (c[1] - 41.0).abs() < 1e-6, "{c:?}");
+
+    // Turned, everything turns with it.
+    p.angle = 90.0;
+    let c = p.finger_centre(&p.fingers[0]);
+    assert!((c[0] - 59.0).abs() < 1e-6 && (c[1] - (70.0 + POCKET_CLEARANCE)).abs() < 1e-6, "{c:?}");
+    p.angle = 0.0;
+
+    // The last one can't go.
+    assert_eq!(p.remove_finger(0), Err(PocketError::LastFinger));
+    p.add_finger([0.0, 40.0]);
+    assert_eq!(p.fingers.len(), 2);
+    assert_eq!(p.remove_finger(0), Ok(()));
+    assert_eq!(p.fingers.len(), 1);
+    assert!(p.finger_centre(&p.fingers[0])[0] < 30.0);
+}
+
+#[test]
+fn pocket_cuts_grow_by_the_clearance_and_islands_shrink() {
+    let mut p = Pocket::from_svg("wrench", TOOL_SVG, [50.0, 30.0]).unwrap();
+    p.clearance = 1.0;
+    let cut = p.cut();
+    assert_eq!(cut.len(), 1);
+    assert_eq!(cut[0].len(), 2, "the loop stays an island");
+    let outer: f64 = crate::svg::area(&cut[0][0]);
+    let hole: f64 = -crate::svg::area(&cut[0][1]);
+    // 62 × 22 with rounded corners; the island 8 × 4.
+    assert!(outer > 62.0 * 22.0 - 1.0 && outer < 62.0 * 22.0, "{outer}");
+    assert!((hole - 32.0).abs() < 0.1, "{hole}");
+    assert!(p.hit([50.0, 30.0]) && p.hit([19.5, 30.0]) && !p.hit([18.5, 30.0]));
+    assert!(!p.hit([65.0, 31.0]), "the island isn't cut");
+    let f = p.finger_centre(&p.fingers[0]);
+    assert!(p.hit([f[0], f[1] - FINGER_D / 2.0 + 0.5]), "the finger hole is cut");
+}
+
+#[test]
+fn pocket_depths_stop_at_the_floor_and_finger_holes_go_deeper_where_they_can() {
+    let mut p = Pocket::from_svg("wrench", TOOL_SVG, [0.0, 0.0]).unwrap();
+    let [top, floor, finger] = p.levels(4);
+    assert_eq!(top, 27.0);
+    assert!((floor - 15.0).abs() < 1e-9 && (finger - 12.0).abs() < 1e-9);
+    p.depth = 19.5;
+    let [_, floor, finger] = p.levels(4);
+    assert!((floor - 7.5).abs() < 1e-9 && (finger - POCKET_FLOOR).abs() < 1e-9, "only 1.55 mm deeper");
+    p.depth = 40.0;
+    let [_, floor, finger] = p.levels(4);
+    assert!(floor == POCKET_FLOOR && finger == POCKET_FLOOR, "both stop at the floor");
+    assert!((Pocket::max_depth(4) - 21.05).abs() < 1e-9);
+}
+
+#[test]
+fn pockets_fit_inside_the_walls_and_move_with_their_bin() {
+    let mut plan = plan();
+    let id = plan.add(0, 0, 2, 1, 4, 0);
+    let p = Pocket::from_svg("wrench", TOOL_SVG, [0.0, 0.0]).unwrap();
+    let i = plan.add_pocket(id, p.clone()).unwrap();
+    let b = plan.bin(id).unwrap();
+    let fp = plan.footprint(b);
+    let q = &b.inside.pockets[i];
+    // In the middle, nudged back so the finger hole on its front clears the front wall.
+    assert_eq!(q.pos, [42.0, 22.5]);
+    assert!(q.fits(&fp));
+    assert!(!b.inside.is_plain());
+    // Pushed against a wall it no longer fits.
+    let mut near = q.clone();
+    near.pos[1] = 12.0;
+    assert!(!near.fits(&fp));
+    near.keep_in(fp.span);
+    assert!(near.fits(&fp), "{:?}", near.pos);
+    // Too long for one cell.
+    let mut small = super::tests::plan();
+    let one = small.add(0, 0, 1, 1, 4, 0);
+    let i = small.add_pocket(one, p.clone()).unwrap();
+    let b = small.bin(one).unwrap();
+    assert!(!b.inside.pockets[i].fits(&small.footprint(b)));
+
+    // A quarter turn turns it about the bin's middle.
+    plan.rotate(id);
+    let b = plan.bin(id).unwrap();
+    let q = &b.inside.pockets[0];
+    assert_eq!((b.w, b.d), (1, 2));
+    assert!((q.pos[0] - 22.5).abs() < 1e-9 && (q.pos[1] - 42.0).abs() < 1e-9, "{:?}", q.pos);
+    assert_eq!(q.angle, 270.0);
+    assert!(q.fits(&plan.footprint(b)));
+
+    // The bin a pocket needs: 2 × 1 for a 60 × 20 tool and its finger hole, tall enough for
+    // 12 mm and the finger hole's extra 3.
+    assert_eq!(plan.pocket_bin_size(&p), [2, 1, 4, 0]);
+}
+
+#[test]
+fn pockets_save_in_plan_format_9_and_always_load_with_a_finger_hole() {
+    let mut plan = plan();
+    let id = plan.add(0, 0, 2, 1, 4, 0);
+    plan.add_pocket(id, Pocket::from_svg("wrench", TOOL_SVG, [0.0, 0.0]).unwrap());
+    let json = to_json(&plan);
+    assert!(PLAN_VERSION >= 9 && json.contains("\"pockets\""));
+    assert_eq!(from_json(&json).unwrap().bin(id).unwrap().inside, plan.bin(id).unwrap().inside);
+    let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    v["plan"]["bins"][0]["inside"]["pockets"][0]["fingers"] = serde_json::json!([]);
+    let loaded = from_json(&v.to_string()).unwrap();
+    let q = &loaded.bin(id).unwrap().inside.pockets[0];
+    assert_eq!(q.fingers.len(), 1);
+    assert_eq!(q.fingers[0].d, FINGER_D);
+}
