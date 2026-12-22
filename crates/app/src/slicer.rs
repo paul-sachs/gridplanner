@@ -443,6 +443,33 @@ mod tests {
     }
 
     #[test]
+    fn tool_pockets_go_to_the_slicer_in_the_3mf_and_the_stls() {
+        let d = scratch("pockets");
+        let mut plan = gridplanner_core::Plan::default();
+        let svg = include_str!("../../core/tests/fixtures/tracefinity-pliers.svg");
+        let q = gridplanner_core::Pocket::from_svg("pliers", svg, [0.0, 0.0]).unwrap();
+        let [w, dd, h, _] = plan.pocket_bin_size(&q);
+        let id = plan.add(0, 0, w as i32, dd as i32, h, 0);
+        plan.add_pocket(id, q);
+        let kit = gridplanner_geom::kit(&plan);
+        let name = "bin-2x5x4-pocket-pliers.stl";
+        let stl = &kit.files.iter().find(|f| f.0 == name).expect("the pocket bin is in the kit").1;
+        let orca = Slicer::by_key("orca").unwrap();
+        let files = write_kit(&d, "pliers-kit", &kit, orca).unwrap();
+        let mf = std::fs::read(&files[0]).unwrap();
+        assert_eq!(mf, kit.three_mf());
+        // A plain bin of that size is a different part: the pocket's solid is what's sent.
+        let mut plain = gridplanner_core::Plan::default();
+        plain.add(0, 0, w as i32, dd as i32, h, 0);
+        assert_ne!(gridplanner_geom::kit(&plain).three_mf(), mf);
+        let prusa = Slicer::by_key("prusa").unwrap();
+        let stls = write_kit(&d, "pliers-kit", &kit, prusa).unwrap();
+        let sent = stls.iter().find(|f| f.file_name().is_some_and(|n| n == name)).expect("the pocket bin's STL");
+        assert_eq!(&std::fs::read(sent).unwrap(), stl);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
     fn the_last_pick_is_remembered_beside_other_settings() {
         let d = scratch("settings");
         assert_eq!(load_last(&d), None);

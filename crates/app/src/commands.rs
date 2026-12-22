@@ -39,7 +39,7 @@ pub enum Cmd {
 }
 
 impl Cmd {
-    pub const ALL: [Cmd; 27] = [
+    pub const ALL: [Cmd; 28] = [
         Cmd::NewProject,
         Cmd::Projects,
         Cmd::Save,
