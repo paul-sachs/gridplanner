@@ -164,9 +164,66 @@ fn item_box(plan: &Plan, b: &Bin, kind: ItemKind, it: &WallItem) -> (Vec3, Vec3)
     (lo, hi)
 }
 
+/// Lights up a tab's or scoop's surface in `col`, with `strokes` round it.
+fn item_lit(sc: &mut Scene, plan: &Plan, b: &Bin, kind: ItemKind, it: &WallItem, col: [f32; 4], strokes: &[Stroke]) {
+    use gridplanner_core::StopKind;
+    let o = bin_origin(plan, b);
+    let base = gridplanner_core::BIN_REST_Z + b.z as f64 * gridplanner_core::UNIT;
+    let run = b.inside.run_of(&plan.footprint(b), it);
+    // Between the faces of the walls it runs into.
+    let (outer, inner) = (1.45, gridplanner_core::DIVIDER_T / 2.0);
+    let face = if run.as_ref().is_none_or(|r| r.outer) { outer } else { inner };
+    let short = |u: f64| match run.as_ref().and_then(|r| r.stop_at(u)) {
+        Some(StopKind::Corner) => outer,
+        Some(StopKind::Divider | StopKind::Free) => inner,
+        _ => 0.0,
+    };
+    let ends = [it.from + short(it.from), it.to - short(it.to)];
+    // Its section, `off` mm over its surface: (out from its wall's line, up from the bin's feet).
+    let section = |off: f64| -> Vec<[f64; 2]> {
+        match kind {
+            ItemKind::Tab => {
+                let (top, out) = (gridplanner_geom::inside_top(b.h), face + kind.reach());
+                let edge = top - 1.2;
+                vec![[face, top + off], [out + off, top + off], [out + off, edge], [face + off, edge - kind.reach()]]
+            }
+            ItemKind::Scoop => {
+                let r = gridplanner_geom::scoop_r(b.h);
+                let turn = |i: i32| (std::f64::consts::FRAC_PI_2 * i as f64 / 12.0).sin_cos();
+                let at =
+                    |(s, c): (f64, f64)| [face + r - (r - off) * c, gridplanner_geom::CAVITY_FLOOR + r - (r - off) * s];
+                (0..=12).map(|i| at(turn(i))).collect()
+            }
+        }
+    };
+    let world = |u: f64, [v, z]: [f64; 2]| {
+        let p = it.point(u, v);
+        Vec3::new((o[0] + p[0]) as f32, (base + z) as f32, (o[1] + p[1]) as f32)
+    };
+    for w in section(0.15).windows(2) {
+        let p = [world(ends[0], w[0]), world(ends[1], w[0]), world(ends[1], w[1]), world(ends[0], w[1])];
+        let n = (p[1] - p[0]).cross(p[3] - p[0]).normalize_or(Vec3::Y);
+        // Its light side is the one away from the wall.
+        let out = world(ends[0], [w[0][0] + 1.0, w[0][1] + 1.0]) - p[0];
+        sc.quad(p, if n.dot(out) < 0.0 { -n } else { n }, lit(col));
+    }
+    let line = section(0.3);
+    for stroke in strokes {
+        // Clear of the walls it runs into, which would cut into the strokes.
+        for u in [ends[0] + 0.6, ends[1] - 0.6] {
+            for w in line.windows(2) {
+                sc.line(world(u, w[0]), world(u, w[1]), *stroke);
+            }
+        }
+        for p in [line[0], line[line.len() - 1]] {
+            sc.line(world(ends[0], p), world(ends[1], p), *stroke);
+        }
+    }
+}
+
 /// With the Label or Scoop tool: each stretch of wall it can use as a line along the wall's
-/// face, and a ghost of the tab or scoop a click would add near the pointer (found within
-/// `slop` mm of a wall, see `crate::placement`), mustard when it can go there and red when it
+/// face, and a ghost of the tab or scoop a click would add near the pointer (see `crate::aim`),
+/// mustard when it can go there and red when it
 /// can't, with a chip giving its width (the hint line says why one can't go).
 #[allow(clippy::too_many_arguments)]
 fn item_hints(
@@ -183,7 +240,7 @@ fn item_hints(
     let y = inside_plane(plan, b) + 0.3;
     let line = Stroke::solid(st.resize_hint, 2.0);
     let under = st.wall_under.with_width(4.0);
-    for r in b.inside.walls_for(&fp, kind) {
+    for r in b.inside.walls(&fp) {
         // Clear of the stacking lip's overhang on outer walls, which hides the wall's face from
         // above.
         let face = if r.outer { 3.6 } else { 1.0 };
@@ -193,8 +250,7 @@ fn item_hints(
         sc.line(w(p), w(q), under);
         sc.line(w(p), w(q), line);
     }
-    let Some(p) = s.pointer else { return };
-    let Some(place) = crate::placement(s, b, kind, p, s.slop) else { return };
+    let Some(place) = s.ghost else { return };
     let ok = place.result.is_ok();
     let (lo, hi) = item_box(plan, b, kind, &place.item);
     let fill = if ok { st.wall } else { st.bad };
@@ -872,9 +928,13 @@ impl View3d {
                 } else if let Some((kind, i)) = s.item
                     && let Some(it) = b.inside.items(kind).get(i)
                 {
-                    let (lo, hi) = item_box(plan, b, kind, it);
-                    sc.box_edges(lo - 0.4, hi + 0.4, st.halo);
-                    sc.box_edges(lo - 0.4, hi + 0.4, st.core);
+                    item_lit(&mut sc, plan, b, kind, it, mix(base, st.wall, 0.55), &[st.halo, st.core]);
+                }
+                // The one under the pointer, which a click would pick.
+                if let Some((kind, i)) = s.over.filter(|o| Some(*o) != s.item && live_item.is_none())
+                    && let Some(it) = b.inside.items(kind).get(i)
+                {
+                    item_lit(&mut sc, plan, b, kind, it, mix(base, st.wall, 0.3), &[st.core]);
                 }
                 if room {
                     pocket_lines(&mut sc, s, plan, b, &st);

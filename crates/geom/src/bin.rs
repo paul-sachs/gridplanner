@@ -4,7 +4,7 @@
 
 use gridplanner_core::{
     Axis, DIVIDER_T, Divider, EDGE_BASE, EdgeProfile, Facing, Footprint, INSIDE_DROP, INSIDE_MIN_UNITS, Inside, LIP,
-    PITCH, Print, StopKind, UNIT, WallItem,
+    PITCH, Print, StopKind, UNIT, WallItem, WallRun,
 };
 
 use boolmesh::prelude::{OpType, compute_boolean};
@@ -22,7 +22,7 @@ pub const BIN_CLEARANCE: f64 = 0.5;
 pub const BIN_RADIUS: f64 = 3.75;
 /// The standard foot: 0.8 mm 45° chamfer, 1.8 mm straight, 2.15 mm 45° chamfer.
 pub const FOOT_H: f64 = 4.75;
-const WALL: f64 = 1.2;
+pub(crate) const WALL: f64 = 1.2;
 const FLOOR: f64 = 1.2;
 /// Where the cavity's floor is, above the bin's feet.
 pub const CAVITY_FLOOR: f64 = FOOT_H + FLOOR;
@@ -30,7 +30,7 @@ pub const CAVITY_FLOOR: f64 = FOOT_H + FLOOR;
 pub const TAB_DEPTH: f64 = gridplanner_core::TAB_DEPTH;
 /// The thickness of a label tab's front edge; below that its underside slopes back to the wall
 /// at 45° so it prints without supports.
-const TAB_EDGE: f64 = 1.2;
+pub(crate) const TAB_EDGE: f64 = 1.2;
 /// The finger scoop's radius, at most; shorter bins get a smaller one.
 pub const SCOOP_R: f64 = gridplanner_core::SCOOP_R;
 /// Insides reach this far into the outer walls (from the grid edge), so they fuse with them.
@@ -71,6 +71,16 @@ pub fn bin_with(gx: u32, gy: u32, units: u32, inside: &Inside) -> Mesh {
 /// begins and a stacked bin's feet rest.
 pub fn inside_top(units: u32) -> f64 {
     units as f64 * UNIT - INSIDE_DROP
+}
+
+/// The radius of the finger scoops in a bin `units` tall.
+pub fn scoop_r(units: u32) -> f64 {
+    SCOOP_R.min(0.75 * (inside_top(units) - CAVITY_FLOOR))
+}
+
+/// How far from its line a wall's face is, for what stands on it.
+pub(crate) fn face_of(run: Option<&WallRun>) -> f64 {
+    if run.is_none_or(|r| r.outer) { FACE } else { DIVIDER_T / 2.0 }
 }
 
 /// Every divider of a bin as a box [x0, y0, z0, x1, y1, z1], centred like the bin. Dividers end
@@ -765,8 +775,9 @@ fn unturn(f: Facing, [x, y]: [f64; 2]) -> [f64; 2] {
 /// to the floor, so with a tab over one the only overhang is the tab's 45° underside.
 fn wall_items(fp: &Footprint, inside: &Inside, units: u32, off: [f64; 2], joints: &[Joint]) -> (Vec<Scoop>, Vec<Tab>) {
     let t = DIVIDER_T / 2.0;
-    // On the outside of a bend: how far short of the other wall's line an end there stops.
-    let bend_out = |it: &WallItem, u: f64| {
+    // At a bend: how far short of the other wall's line its rounding starts, and whether the item is
+    // on its outside.
+    let bend = |it: &WallItem, u: f64| {
         let normal = match it.facing {
             Facing::Front => [0.0, -1.0],
             Facing::Back => [0.0, 1.0],
@@ -778,7 +789,8 @@ fn wall_items(fp: &Footprint, inside: &Inside, units: u32, off: [f64; 2], joints
             Joint::Bend { c, q, ri, .. } => {
                 let line = c[k] - q[k] * (ri + t);
                 let other = c[1 - k] - q[1 - k] * (ri + t);
-                ((it.at - line).abs() < 1e-6 && (u - other).abs() < 1e-6 && normal[k] == -q[k]).then_some(ri + t)
+                let here = (it.at - line).abs() < 1e-6 && (u - other).abs() < 1e-6;
+                here.then_some((ri + t, normal[k] == -q[k]))
             }
             Joint::Tip { .. } => None,
         })
@@ -789,42 +801,50 @@ fn wall_items(fp: &Footprint, inside: &Inside, units: u32, off: [f64; 2], joints
         let run = walls.iter().find(|r| {
             r.facing == it.facing && (r.at - it.at).abs() < 1e-6 && it.from >= r.from - 1e-6 && it.to <= r.to + 1e-6
         });
-        let outer = run.is_none_or(|r| r.outer);
         // How far past its end it runs, and whether it ends in the open.
         let end = |u: f64| match run.and_then(|r| r.stop_at(u)) {
             Some(StopKind::Corner) => (1.0, false),
             Some(StopKind::Open) => (BIN_CLEARANCE / 2.0 + WALL, true),
-            Some(StopKind::Divider) => bend_out(it, u).map_or((t, false), |back| (-back, true)),
+            Some(StopKind::Divider) => match bend(it, u) {
+                Some((back, true)) => (-back, true),
+                // Inside it just into the walls' faces, clear of the round behind them.
+                Some((_, false)) => (0.05 - t, false),
+                None => (t, false),
+            },
             Some(StopKind::Free) => (-t, true),
             None => (0.0, true),
         };
         let ((from, free0), (to, free1)) = (end(it.from), end(it.to));
-        let face = if outer { BIN_CLEARANCE / 2.0 + WALL } else { DIVIDER_T / 2.0 };
+        let face = face_of(run);
         let a = it.point(it.from - from, face);
         let b = it.point(it.to + to, face);
         let [ua, v] = unturn(it.facing, [a[0] + off[0], a[1] + off[1]]);
         let [ub, _] = unturn(it.facing, [b[0] + off[0], b[1] + off[1]]);
         let (u, free) = if ua <= ub { ([ua, ub], [free0, free1]) } else { ([ub, ua], [free1, free0]) };
-        (u, v, free)
+        // (Behind its wall's face it would come out through a bend's round.)
+        let bent = [it.from, it.to].iter().any(|u| bend(it, *u).is_some_and(|(_, out)| !out));
+        (u, v, if bent { 0.05 } else { ITEM_BACK }, free)
     };
     let scoops = merged(&inside.scoops)
         .iter()
         .map(|it| {
-            let (u, face, free) = place(it);
-            let r = SCOOP_R.min(0.75 * (inside_top(units) - CAVITY_FLOOR));
-            Scoop { facing: it.facing, u, face, r, free }
+            let (u, face, back, free) = place(it);
+            Scoop { facing: it.facing, u, face, back, r: scoop_r(units), free }
         })
         .collect();
     let tabs = inside
         .tabs
         .iter()
         .map(|it| {
-            let (u, face, free) = place(it);
-            Tab { facing: it.facing, u, face, depth: TAB_DEPTH, edge: TAB_EDGE, free }
+            let (u, face, back, free) = place(it);
+            Tab { facing: it.facing, u, face, back, depth: TAB_DEPTH, edge: TAB_EDGE, free }
         })
         .collect();
     (scoops, tabs)
 }
+
+/// Items run this far back into the wall they stand on.
+const ITEM_BACK: f64 = 0.6;
 
 /// Items on the same wall line that overlap or touch, joined into one run each.
 fn merged(items: &[WallItem]) -> Vec<WallItem> {

@@ -192,6 +192,34 @@ fn matrix() -> Vec<Case> {
     let c = tab(tab(c, Front, 84.0, 0.0, 42.0), Front, 42.0, 0.0, 42.0);
     out.push(scoop(scoop(tab(c, Front, 84.0, 50.0, 74.0), Back, 0.0, 0.0, 42.0), Right, 0.0, 42.0, 84.0));
     out.push(tab(Case::new("tab on a free wall", [2, 2, 4]).wall(X, 42.0, 0.0, 60.0), Front, 42.0, 0.0, 60.0));
+    // Scoops on dividers: a face, both, part of one, to a free end, facing another across a narrow
+    // compartment, round corners with walls and dividers, either side of a bend, under tabs, low.
+    let split = |name: &str, u: u32| Case::new(name, [2, 2, u]).wall(Y, 42.0, 0.0, 84.0);
+    out.push(scoop(split("divider scoop", 4), Right, 42.0, 0.0, 84.0));
+    out.push(scoop(scoop(split("both faces", 5), Right, 42.0, 0.0, 84.0), Left, 42.0, 0.0, 84.0));
+    out.push(scoop(scoop(split("both faces, parts", 4), Right, 42.0, 10.0, 50.0), Left, 42.0, 30.0, 70.0));
+    out.push(scoop(scoop(split("overlapping on a divider", 4), Right, 42.0, 10.0, 50.0), Right, 42.0, 40.0, 70.0));
+    out.push(scoop(scoop(split("low divider scoops", 2), Right, 42.0, 0.0, 60.0), Left, 42.0, 20.0, 84.0));
+    let c = Case::new("scoops on a free wall", [2, 2, 4]).wall(X, 42.0, 0.0, 60.0);
+    out.push(scoop(scoop(c, Back, 42.0, 0.0, 60.0), Front, 42.0, 30.0, 60.0));
+    let c = Case::new("scoop on a standing wall", [2, 2, 4]).wall(X, 42.0, 20.0, 60.0);
+    out.push(scoop(c, Back, 42.0, 20.0, 60.0));
+    for at in [15.0, 21.0, 27.0] {
+        let c = Case::new(&format!("scoops face to face, {at} apart"), [2, 1, 4]).wall(Y, at, 0.0, 42.0);
+        out.push(scoop(scoop(c, Right, 0.0, 0.0, 42.0), Left, at, 0.0, 42.0));
+    }
+    let c = split("divider corner scoops", 4);
+    out.push(scoop(scoop(scoop(c, Right, 42.0, 0.0, 84.0), Back, 0.0, 42.0, 84.0), Left, 42.0, 30.0, 84.0));
+    let c = Case::new("scoops round a cross", [2, 2, 4]).wall(X, 42.0, 0.0, 84.0).wall(Y, 42.0, 0.0, 84.0);
+    let c = scoop(scoop(c, Right, 42.0, 42.0, 84.0), Back, 42.0, 42.0, 84.0);
+    out.push(scoop(scoop(c, Left, 42.0, 0.0, 42.0), Front, 42.0, 0.0, 42.0));
+    let bend = |name: &str| Case::new(name, [2, 2, 4]).wall(X, 42.0, 0.0, 42.0).wall(Y, 42.0, 0.0, 42.0);
+    out.push(scoop(scoop(bend("scoops in a bend"), Front, 42.0, 0.0, 42.0), Left, 42.0, 0.0, 42.0));
+    out.push(scoop(scoop(bend("scoops outside a bend"), Back, 42.0, 0.0, 42.0), Right, 42.0, 0.0, 42.0));
+    let c = scoop(scoop(split("tabs over divider scoops", 5), Right, 42.0, 0.0, 84.0), Left, 42.0, 0.0, 84.0);
+    out.push(tab(tab(c, Right, 42.0, 20.0, 60.0), Left, 42.0, 0.0, 84.0));
+    let c = scoop(split("tab over a low divider scoop", 3), Right, 42.0, 0.0, 84.0);
+    out.push(tab(c, Front, 84.0, 42.0, 84.0));
     // Every edge profile on each side, wide and narrow, then on two sides.
     let profiles =
         [ST, chamfer(45.0), chamfer(60.0), chamfer(30.0), cove(10.0), cove(30.0), step(7.0), step(3.0), step(0.0)];
@@ -231,10 +259,16 @@ fn matrix() -> Vec<Case> {
         out.push(scoop(tab(base("scoop and tab"), Front, 84.0, 60.0, 110.0), Back, 0.0, 0.0, 110.0));
         out.push(scoop(base("scoop up"), Left, 110.0, 0.0, 84.0));
         out.push(scoop(scoop(base("corner scoop"), Left, 110.0, 0.0, 50.0), Back, 0.0, 20.0, 110.0));
+        let c = base("divider scoops").wall(X, 42.0, 0.0, 110.0);
+        out.push(scoop(scoop(c, Back, 42.0, 0.0, 110.0), Front, 42.0, 40.0, 110.0));
+        let c = base("divider scoop up").wall(Y, 95.0, 0.0, 84.0);
+        out.push(scoop(c, Left, 95.0, 0.0, 84.0));
     }
     // Shaped bins.
     out.push(Case::new("L shape", [2, 2, 4]).off(&[[1, 1]]));
     out.push(Case::new("U shape", [3, 2, 4]).off(&[[1, 1]]).wall(X, 21.0, 0.0, 126.0));
+    let c = Case::new("U shape, divider scoops", [3, 2, 4]).off(&[[1, 1]]).wall(X, 21.0, 0.0, 126.0);
+    out.push(scoop(scoop(c, Back, 21.0, 0.0, 42.0), Front, 21.0, 30.0, 126.0));
     let l = Case::new("L shape over a chamfer", [2, 2, 5]).off(&[[1, 1]]);
     out.push(l.out([0.0, 0.0, 14.0, 0.0], [ST, ST, chamfer(45.0), ST]).wall(Y, 21.0, 0.0, 84.0));
     let l = Case::new("L shape over a step", [2, 2, 5]).off(&[[1, 1]]);
@@ -350,6 +384,7 @@ fn random_bins_are_closed_solids() {
         x ^= x << 17;
         (x >> 11) % n
     };
+    let mut on_dividers = 0;
     for i in 0..300 {
         let size = [1 + any(3) as u32, 1 + any(3) as u32, 2 + any(6) as u32];
         let mut c = Case::new(&format!("random {i}"), size);
@@ -392,6 +427,7 @@ fn random_bins_are_closed_solids() {
             let kind = if any(2) == 0 { ItemKind::Tab } else { ItemKind::Scoop };
             let _ = c.inside.add_item(&fp, kind, WallItem { facing, at, from, to });
         }
+        on_dividers += c.inside.scoops.iter().filter(|s| c.inside.dividers.iter().any(|d| s.is_on(d))).count();
         let k = check(&c.build([0.0, 1.0, 1.5, 2.5][any(4) as usize]));
         let (size, ext, edges, inside) = (c.size, c.ext, c.edges, &c.inside);
         assert!(
@@ -401,4 +437,5 @@ fn random_bins_are_closed_solids() {
             c.off
         );
     }
+    assert!(on_dividers > 30, "scoops on dividers: {on_dividers}");
 }

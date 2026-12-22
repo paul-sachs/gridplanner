@@ -5,6 +5,8 @@ mod estimate;
 pub(crate) mod input;
 pub(crate) mod panels;
 pub mod persist;
+#[cfg(test)]
+mod pick_tests;
 pub mod projects;
 pub mod slicer;
 pub mod theme;
@@ -118,7 +120,7 @@ pub enum Tool {
     Paint,
     /// Places label tabs on walls; drags tabs and scoops along them.
     Tab,
-    /// Places scoops on outer walls; drags tabs and scoops along them.
+    /// Places scoops on walls; drags tabs and scoops along them.
     Scoop,
 }
 
@@ -193,6 +195,9 @@ pub enum Gesture {
         id: u32,
         a: [f64; 2],
         b: [f64; 2],
+        moved: bool,
+        /// The tab or scoop the press was on: letting go without drawing picks it.
+        pick: Option<(ItemKind, usize)>,
     },
     /// Dragging divider `index` to the line `at`; `off` when the pointer left the bin (deletes).
     DividerMove {
@@ -201,6 +206,9 @@ pub enum Gesture {
         at: f64,
         moved: bool,
         off: bool,
+        /// The tab or scoop the press was on, right beside the divider: letting go without
+        /// dragging picks it rather than deleting the divider.
+        pick: Option<(ItemKind, usize)>,
     },
     /// A press with the Label or Scoop tool on a wall: releasing it adds `item` there.
     ItemPlace {
@@ -209,13 +217,14 @@ pub enum Gesture {
         item: WallItem,
     },
     /// Dragging tab or scoop `index` (its middle slides it, an end resizes it) from where the
-    /// press was `u0` mm along its wall; `item` is where it would go now.
+    /// press was `u0` mm along its wall, at the height `y`; `item` is where it would go now.
     ItemDrag {
         id: u32,
         kind: ItemKind,
         index: usize,
         grab: Grab,
         u0: f64,
+        y: f32,
         item: WallItem,
         moved: bool,
     },
@@ -361,12 +370,10 @@ pub struct State {
     /// The pocket picked in the bin editor, and which of its finger holes.
     pub pocket: Option<usize>,
     pub finger: usize,
-    /// Where the pointer is over the bin being edited (mm on its divider-top plane), while the
-    /// Label or Scoop tool shows which wall a click would use.
-    pub pointer: Option<[f64; 2]>,
-    /// How far (mm on that plane) the pointer may be from a wall for a click to still find it:
-    /// `HOVER_PX` screen points at the current zoom.
-    pub slop: f64,
+    /// The tab or scoop under the pointer that a click would pick.
+    pub over: Option<(ItemKind, usize)>,
+    /// With the Label or Scoop tool, what a click where the pointer is would add.
+    pub ghost: Option<Placement>,
     pub cam_before: Option<Camera>,
     /// Bumped when the camera should fly to `cam` on a spring (entering or leaving the bin
     /// editor, a preset) instead of following it closely.
@@ -432,8 +439,8 @@ impl State {
             item: None,
             pocket: None,
             finger: 0,
-            pointer: None,
-            slop: 0.0,
+            over: None,
+            ghost: None,
             cam_before: None,
             fly: 0,
             hover: None,
@@ -569,6 +576,7 @@ impl State {
     }
 
     fn after_history(&mut self) {
+        (self.over, self.ghost) = (None, None);
         if self.selected.is_some_and(|id| self.ed.plan.bin(id).is_none()) {
             self.selected = None;
         }
@@ -844,8 +852,8 @@ impl State {
     pub fn stop_editing(&mut self) {
         self.editing = None;
         self.item = None;
+        (self.over, self.ghost) = (None, None);
         self.pocket = None;
-        self.pointer = None;
         match self.cam_before.take() {
             Some(c) => self.fly_to(c),
             None => self.bump(),
@@ -863,6 +871,7 @@ impl State {
     pub fn set_tool(&mut self, t: Tool) {
         self.tool = t;
         self.item = None;
+        (self.over, self.ghost) = (None, None);
         self.status = None;
         self.bump();
     }
@@ -895,6 +904,7 @@ impl State {
         self.ed.edit(|p| {
             p.edit_inside(id, |inside, _| inside.remove_item(kind, i));
         });
+        (self.over, self.ghost) = (None, None);
         self.status = Some(format!("Deleted the {}", kind.name()));
         self.bump();
     }
@@ -1085,27 +1095,99 @@ pub fn slop_at(s: &State, b: &Bin, x: f32, y: f32, w: f32, h: f32) -> f64 {
     (HOVER_PX * per_px).min(30.0)
 }
 
-/// What a click with the Label or Scoop tool at viewport point (x, y) on bin `id` would do: add
-/// the tab or scoop given (with whether it can go there), or nothing when it lands on one of the
-/// same kind (which it grabs) or no wall is within reach.
-pub fn placement_at(s: &State, id: u32, kind: ItemKind, x: f32, y: f32, w: f32, h: f32) -> Option<Placement> {
-    let b = s.plan().bin(id)?;
-    let p = bin_point(s, b, x, y, w, h)?;
-    placement(s, b, kind, p, slop_at(s, b, x, y, w, h))
+/// What a click in the bin editor does at a point of the view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Aim {
+    /// Picks this tab or scoop; a drag from there takes hold of it at the height `y` (world).
+    Item { kind: ItemKind, index: usize, y: f32 },
+    /// Adds this tab or scoop, if it can go there.
+    Place(Placement),
 }
 
-/// [`placement_at`] for a point `p` on the bin's divider-top plane and a reach `slop` mm.
-pub fn placement(s: &State, b: &Bin, kind: ItemKind, p: [f64; 2], slop: f64) -> Option<Placement> {
-    if b.inside.item_near_of(&[kind], p).is_some() {
+/// How far off a tab or scoop, in screen points, the Label and Scoop tools still find it.
+const EDGE_PX: f32 = 4.0;
+
+/// What a click at viewport point (x, y) on bin `b` does with the tool in hand: picks the tab or
+/// scoop whose surface shows there, or adds one to the wall it is near. The Label and Scoop tools
+/// never add one where their own kind already is: they pick that. Where the other kind shows they
+/// add one over (or under) it if it has room, else they pick the one that shows. Painting cells
+/// picks nothing.
+pub fn aim(s: &State, b: &Bin, x: f32, y: f32, w: f32, h: f32) -> Option<Aim> {
+    if s.tool == Tool::Paint {
         return None;
     }
-    b.inside.place_near(&s.plan().footprint(b), kind, p, slop)
+    let mut seen = seen_at(s, b, x, y, w, h);
+    if s.tool.item().is_some() {
+        // Its very edge will do.
+        let by = [[-EDGE_PX, 0.0], [EDGE_PX, 0.0], [0.0, -EDGE_PX], [0.0, EDGE_PX]];
+        seen = seen.or_else(|| by.iter().find_map(|d| seen_at(s, b, x + d[0], y + d[1], w, h)));
+    }
+    let pick = seen.map(|(kind, index, at)| Aim::Item { kind, index, y: at.y });
+    let Some(kind) = s.tool.item().filter(|k| seen.is_none_or(|(o, ..)| o != *k)) else { return pick };
+    let fp = s.plan().footprint(b);
+    let along = |it: &WallItem, p: [f64; 2]| WallItem::local(it.facing, it.at, p).0;
+    let (p, slop) = (bin_point(s, b, x, y, w, h), slop_at(s, b, x, y, w, h));
+    let near = |slop: f64| p.and_then(|p| b.inside.place_near(&fp, kind, p, slop)).zip(p);
+    let (place, u) = match seen {
+        Some((other, index, at)) => {
+            let it = b.inside.items(other)[index];
+            // By a corner, where its wall and another are both in reach, the one the pointer is
+            // in front of.
+            let front = |p: &[f64; 2]| {
+                let [x0, y0, x1, y1] = it.rect(kind.reach() + slop);
+                (x0..=x1).contains(&p[0]) && (y0..=y1).contains(&p[1])
+            };
+            match near(0.0).filter(|(place, p)| place.result.is_ok() && front(p)) {
+                Some((place, p)) => (place, along(&place.item, p)),
+                None => {
+                    let o = bin_origin(s.plan(), b);
+                    let u = along(&it, [at.x as f64 - o[0], at.z as f64 - o[1]]);
+                    (b.inside.place_with(&fp, kind, &it, u)?, u)
+                }
+            }
+        }
+        None => {
+            let (place, p) = near(slop)?;
+            (place, along(&place.item, p))
+        }
+    };
+    // One of its own kind already there on that wall, or taking all the room by it.
+    let off = |it: &WallItem| (it.from - u).max(u - it.to).max(0.0);
+    let same = |it: &WallItem| it.facing == place.item.facing && (it.at - place.item.at).abs() < 1e-6;
+    let own = b.inside.items(kind).iter().enumerate().filter(|(_, it)| same(it));
+    let own = own.min_by(|a, b| off(a.1).total_cmp(&off(b.1)).then(a.1.width().total_cmp(&b.1.width())));
+    match own {
+        Some((index, it)) if off(it) == 0.0 || place.result == Err(gridplanner_core::ItemError::Taken) => {
+            // (A scoop is reached through the tab over it, not a tab through the scoop below.)
+            pick.filter(|_| kind == ItemKind::Tab).or(Some(Aim::Item { kind, index, y: inside_plane(s.plan(), b) }))
+        }
+        _ if place.result.is_err() && pick.is_some() => pick,
+        _ => Some(Aim::Place(place)),
+    }
+}
+
+/// The tab or scoop of bin `b` that shows at viewport point (x, y), and where its surface is there
+/// (world).
+pub fn seen_at(s: &State, b: &Bin, x: f32, y: f32, w: f32, h: f32) -> Option<(ItemKind, usize, Vec3)> {
+    let (o, d) = ray(s, x, y, w, h);
+    let org = bin_origin(s.plan(), b);
+    let base = BIN_REST_Z + b.z as f64 * UNIT;
+    let eye = [o.x as f64 - org[0], o.z as f64 - org[1], o.y as f64 - base];
+    let dir = [d.x as f64, d.z as f64, d.y as f64];
+    let seen = gridplanner_geom::item_seen(&s.plan().footprint(b), &b.inside, b.h, eye, dir)?;
+    let [u, v, up] = seen.at;
+    Some((seen.kind, seen.index, Vec3::new((u + org[0]) as f32, (up + base) as f32, (v + org[1]) as f32)))
 }
 
 /// Where a viewport point lands on a bin's divider-top plane, in the bin's mm.
 pub fn bin_point(s: &State, b: &Bin, x: f32, y: f32, w: f32, h: f32) -> Option<[f64; 2]> {
+    bin_point_at(s, b, inside_plane(s.plan(), b), x, y, w, h)
+}
+
+/// Where a viewport point lands on the level plane at the height `at` (world), in the bin's mm.
+pub fn bin_point_at(s: &State, b: &Bin, at: f32, x: f32, y: f32, w: f32, h: f32) -> Option<[f64; 2]> {
     let (o, d) = ray(s, x, y, w, h);
-    let p = ray_plane_y(o, d, inside_plane(s.plan(), b))?;
+    let p = ray_plane_y(o, d, at)?;
     let org = bin_origin(s.plan(), b);
     Some([p.x as f64 - org[0], p.z as f64 - org[1]])
 }
@@ -1115,11 +1197,11 @@ pub fn bin_point(s: &State, b: &Bin, x: f32, y: f32, w: f32, h: f32) -> Option<[
 pub fn shown_dividers(s: &State, b: &Bin) -> (gridplanner_core::Inside, Option<Divider>) {
     let mut inside = b.inside.clone();
     let live = match s.gesture {
-        Gesture::DividerDraw { id, a, b: to } if id == b.id => {
+        Gesture::DividerDraw { id, a, b: to, .. } if id == b.id => {
             let d = inside.stroke(&s.plan().footprint(b), a, to);
             (d.to - d.from >= 1.0).then_some(d)
         }
-        Gesture::DividerMove { id, index, at, off, moved: true } if id == b.id && index < inside.dividers.len() => {
+        Gesture::DividerMove { id, index, at, off, moved: true, .. } if id == b.id && index < inside.dividers.len() => {
             let d = inside.dividers.remove(index);
             (!off).then_some(Divider { at, ..d })
         }
@@ -1460,12 +1542,19 @@ fn scene_editor_edges_supports(s: &mut State) {
     s.bin_side_view(3);
 }
 
+/// The ghost of what the tool in hand adds `slop` mm or nearer to the point `p` of the bin being
+/// edited.
+fn ghost_at(s: &mut State, p: [f64; 2], slop: f64) {
+    let b = s.editing.and_then(|id| s.plan().bin(id)).zip(s.tool.item());
+    s.ghost = b.and_then(|(b, kind)| b.inside.place_near(&s.plan().footprint(b), kind, p, slop));
+}
+
 /// The 2 × 2 with tabs in its compartments, the Label tool on and the pointer by the front wall
 /// of its front-right compartment: the walls it can use lit, and the tab a click adds outlined.
 fn scene_editor_tabs(s: &mut State) {
     s.edit_bin(6);
     s.set_tool(Tool::Tab);
-    s.pointer = Some([60.0, 6.0]);
+    ghost_at(s, [60.0, 6.0], 0.0);
 }
 
 fn scene_editor_tabs_3d(s: &mut State) {
@@ -1485,8 +1574,7 @@ fn scene_editor_overlap(s: &mut State) {
     });
     s.edit_bin(5);
     s.set_tool(Tool::Tab);
-    s.pointer = Some([60.0, 87.0]);
-    s.slop = 8.0;
+    ghost_at(s, [60.0, 87.0], 8.0);
 }
 
 /// A combination wrench's traced outline, as Tracefinity's tool.svg draws one.
@@ -1532,7 +1620,6 @@ fn scene_pocket(s: &mut State) {
 
 fn scene_editor_overlap_3d(s: &mut State) {
     scene_editor_overlap(s);
-    s.pointer = None;
     s.set_tool(Tool::Walls);
     s.bin_view(false);
 }
@@ -1584,14 +1671,51 @@ fn scene_editor_hover_bad(s: &mut State) {
     });
     s.edit_bin(7);
     s.set_tool(Tool::Tab);
-    s.pointer = Some([20.0, 41.0]);
+    ghost_at(s, [20.0, 41.0], 0.0);
 }
 
-/// The Scoop tool: only outer walls light up.
+/// The Scoop tool: every wall lights up.
 fn scene_editor_scoops(s: &mut State) {
     s.edit_bin(6);
     s.set_tool(Tool::Scoop);
-    s.pointer = Some([20.0, 6.0]);
+    ghost_at(s, [20.0, 6.0], 0.0);
+}
+
+/// A 2 × 2 × 4 with a wall down its middle, a scoop on each side of it, one along the front wall
+/// that meets the right one in the corner, and a label tab over part of that.
+fn scene_divider_scoops(s: &mut State) {
+    use gridplanner_core::Facing;
+    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let mut p = Plan::new(Drawer { width: 260.0, depth: 200.0, height: 60.0, ..Drawer::default() });
+    let id = p.add(1, 1, 2, 2, 4, 2);
+    p.edit_inside(id, |i, fp| {
+        let _ = i.add(fp, Divider { axis: Axis::Y, at: 42.0, from: 0.0, to: fp[1] });
+        let _ = i.add_item(fp, ItemKind::Scoop, it(Facing::Left, 42.0, 0.0, fp[1]));
+        let _ = i.add_item(fp, ItemKind::Scoop, it(Facing::Right, 42.0, 0.0, fp[1]));
+        let _ = i.add_item(fp, ItemKind::Scoop, it(Facing::Back, 0.0, 42.0, fp[0]));
+        let _ = i.add_item(fp, ItemKind::Tab, it(Facing::Right, 42.0, 50.0, fp[1]));
+    });
+    *s = State::new(p);
+    s.edit_bin(id);
+}
+
+/// Steep and straight on, to show both sides of the wall.
+fn scene_divider_scoops_3d(s: &mut State) {
+    scene_divider_scoops(s);
+    s.bin_view(false);
+    s.cam = Camera { yaw: 0.0, pitch: 1.2, ..s.cam };
+}
+
+/// The Scoop tool with the pointer on the scoop on the wall's left: lit, for a click to pick.
+fn scene_divider_scoops_hover(s: &mut State) {
+    scene_divider_scoops_3d(s);
+    s.set_tool(Tool::Scoop);
+    s.over = Some((ItemKind::Scoop, 0));
+}
+
+fn scene_divider_scoops_picked(s: &mut State) {
+    scene_divider_scoops_3d(s);
+    s.item = Some((ItemKind::Scoop, 0));
 }
 
 fn scene_editor_3d(s: &mut State) {
@@ -1966,6 +2090,10 @@ pub fn start() {
             ("editor-tabs", scene_editor_tabs),
             ("editor-tabs-3d", scene_editor_tabs_3d),
             ("editor-scoops", scene_editor_scoops),
+            ("divider-scoops", scene_divider_scoops),
+            ("divider-scoops-3d", scene_divider_scoops_3d),
+            ("divider-scoops-hover", scene_divider_scoops_hover),
+            ("divider-scoops-picked", scene_divider_scoops_picked),
             ("editor-overlap", scene_editor_overlap),
             ("editor-overlap-3d", scene_editor_overlap_3d),
             ("shelf", scene_shelf),
@@ -2028,7 +2156,7 @@ pub fn start() {
             }),
             ("toast-editor", |s| {
                 scene_editor(s);
-                s.status = Some("No room for a scoop: every outer wall of this bin already has one".into());
+                s.status = Some("No room for a scoop: There isn't room in front of that wall.".into());
             }),
             ("export-slicer", |s| scene_slicers(s, false)),
             ("export-slicer-menu", |s| scene_slicers(s, true)),

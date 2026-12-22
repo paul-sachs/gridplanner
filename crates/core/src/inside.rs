@@ -136,7 +136,7 @@ pub struct Inside {
     /// Label tabs, each along a stretch of outer wall or a divider (plan format 8).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tabs: Vec<WallItem>,
-    /// Finger scoops, each along a stretch of outer wall (plan format 8).
+    /// Finger scoops, each along a stretch of outer wall or a divider (plan format 8).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scoops: Vec<WallItem>,
     /// Tool pockets: with any, the bin is filled solid up to just under its lip and they are cut
@@ -277,31 +277,28 @@ impl Inside {
         }
         let before = self.clone();
         let old = self.dividers[i];
-        // Tabs on the divider move with it.
-        for t in &mut self.tabs {
-            if t.facing.axis() == old.axis
-                && (t.at - old.at).abs() < 1e-6
-                && t.from >= old.from - 1e-6
-                && t.to <= old.to + 1e-6
-            {
-                t.at = at;
-            }
+        // Tabs and scoops on the divider move with it.
+        for it in self.tabs.iter_mut().chain(&mut self.scoops).filter(|it| it.is_on(&old)) {
+            it.at = at;
         }
         self.dividers.splice(i..=i, parts);
         self.merge();
         self.keep_items(fp, before)
     }
 
-    /// Removes divider `i` and the tabs on it.
+    /// Removes divider `i` and the tabs and scoops on it.
     pub fn remove(&mut self, i: usize) {
         if i < self.dividers.len() {
             let d = self.dividers.remove(i);
-            self.tabs.retain(|t| {
-                !(t.facing.axis() == d.axis
-                    && (t.at - d.at).abs() < 1e-6
-                    && t.from >= d.from - 1e-6
-                    && t.to <= d.to + 1e-6)
-            });
+            self.tabs.retain(|t| !t.is_on(&d));
+            self.scoops.retain(|t| !t.is_on(&d));
+        }
+    }
+
+    /// Removes every divider, and the tabs and scoops on them.
+    pub fn clear_dividers(&mut self) {
+        while !self.dividers.is_empty() {
+            self.remove(0);
         }
     }
 

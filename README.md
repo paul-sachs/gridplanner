@@ -44,8 +44,8 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
   taller than the drawer minus headroom turn red, with a message saying how to fix it.
 - The bin editor: double-click a bin (or "Edit inside", or ↵) and the view flies in to frame it while the
   rest of the drawer fades out; the inspector shows the bin's size and insides, and a tool strip holds Wall / Paint cells, the snap, Label, Scoop and Clear. Inside a bin:
-  any number of label tabs (on any straight outer wall or either face of a divider), finger scoops
-  (on any straight outer wall), and divider walls on a grid finer than a cell (½ cell, ¼ cell or 1 mm). Drag across the bin to draw a wall (it runs to the
+  any number of label tabs and finger scoops (on any straight outer wall or either face of a
+  divider), and divider walls on a grid finer than a cell (½ cell, ¼ cell or 1 mm). Drag across the bin to draw a wall (it runs to the
   outer wall when it ends within 5 mm of one), drag a wall to move it, click it or drag it off the
   bin to delete it; drag beside the bin to orbit, and switch between Top and 3D in the
   title bar. Done or Esc flies back to the drawer. Walls keep 5 mm from the outer walls and 4 mm
@@ -141,7 +141,10 @@ a 45° underside (prints without supports); a scoop is a fillet of up to 12 mm r
 Label or Scoop tool the walls it can use light up, and a ghost shows what a click adds: mustard
 with its width, or red with the reason on the hint line. A click finds the nearest wall within
 about 28 screen points (over the rim, past a wall's end), takes the compartment's wall less what
-other tabs already cover there, and snaps its ends to corners and dividers. Drag one to slide it
+other tabs already cover there, and snaps its ends to corners and dividers. A tab or scoop under
+the pointer lights up, and a click anywhere on it picks it, with the Wall tool too (a drag from
+there still draws a wall); only the Label tool over a scoop adds a label instead. So a click never
+adds a second scoop over one: put it beside and drag it over. Drag one to slide it
 along the wall or its end to resize it (ends also line up with other tabs' and scoops' ends);
 the arrow keys nudge the picked one 1 mm (⇧ 5 mm) and ⌥-arrows resize it; ⌫ or the right-click
 menu deletes it. Ends run into a corner or stay at least 5 mm from it. Scoops may overlap each

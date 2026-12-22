@@ -6,7 +6,9 @@ use rune::{Cursor, Drag, El, GesturePhase, MagnifyEvent, Phase, PointerButton, P
 
 use gridplanner_core::WallItem;
 
-use crate::{BinPreset, DIVIDER_GRAB, Gesture, Grab, Handle, MAX_UNITS, SLOT, State, bin_point, handle_at, pick};
+use crate::{
+    Aim, BinPreset, DIVIDER_GRAB, Gesture, Grab, Handle, MAX_UNITS, SLOT, State, bin_point, handle_at, pick, seen_at,
+};
 
 /// How near (mm along its wall) a press must be to a tab's or scoop's end to resize it.
 const END_GRAB: f64 = 4.0;
@@ -130,14 +132,16 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                     s.gesture = Gesture::Paint { id, on, last: cell };
                 }
             }
-            Gesture::DividerDraw { id, a, .. } => {
-                if let Some(b) = s.plan().bin(id).cloned()
+            Gesture::DividerDraw { id, a, moved, pick, .. } => {
+                let moved = moved || d.dx.abs() + d.dy.abs() > 3.0;
+                if moved
+                    && let Some(b) = s.plan().bin(id).cloned()
                     && let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h)
                 {
-                    s.gesture = Gesture::DividerDraw { id, a, b: p };
+                    s.gesture = Gesture::DividerDraw { id, a, b: p, moved, pick };
                 }
             }
-            Gesture::DividerMove { id, index, at, moved, .. } => {
+            Gesture::DividerMove { id, index, at, moved, pick, .. } => {
                 let Some(b) = s.plan().bin(id).cloned() else { return };
                 let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return };
                 let Some(div) = b.inside.dividers.get(index).copied() else { return };
@@ -151,11 +155,11 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 let off = p[0] < -4.0 || p[1] < -4.0 || p[0] > span[0] + 4.0 || p[1] > span[1] + 4.0;
                 let to = snapped[k].clamp(gridplanner_core::DIVIDER_MARGIN, across - gridplanner_core::DIVIDER_MARGIN);
                 let moved = moved || d.dx.abs() + d.dy.abs() > 3.0;
-                s.gesture = Gesture::DividerMove { id, index, at: if moved { to } else { at }, moved, off };
+                s.gesture = Gesture::DividerMove { id, index, at: if moved { to } else { at }, moved, off, pick };
             }
-            Gesture::ItemDrag { id, kind, index, grab, u0, moved, .. } => {
+            Gesture::ItemDrag { id, kind, index, grab, u0, y, moved, .. } => {
                 let Some(b) = s.plan().bin(id).cloned() else { return };
-                let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return };
+                let Some(p) = crate::bin_point_at(s, &b, y, d.x, d.y, d.w, d.h) else { return };
                 let Some(it) = b.inside.items(kind).get(index).copied() else { return };
                 let fp = s.plan().footprint(&b);
                 // Half-millimetre steps, so widths and positions read cleanly.
@@ -167,7 +171,7 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                     Grab::To => b.inside.stretched(&fp, kind, index, true, u),
                 }
                 .unwrap_or(it);
-                s.gesture = Gesture::ItemDrag { id, kind, index, grab, u0, item, moved };
+                s.gesture = Gesture::ItemDrag { id, kind, index, grab, u0, y, item, moved };
             }
             Gesture::PocketMove { id, index, grab, moved, .. } => {
                 let Some(b) = s.plan().bin(id).cloned() else { return };
@@ -212,7 +216,9 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
         },
         Phase::Up => {
             match s.gesture {
-                Gesture::DividerDraw { id, a, b } if !d.cancelled => {
+                Gesture::DividerDraw { moved: false, pick, .. } if !d.cancelled => s.item = pick,
+                Gesture::DividerMove { moved: false, pick: pick @ Some(_), .. } if !d.cancelled => s.item = pick,
+                Gesture::DividerDraw { id, a, b, .. } if !d.cancelled => {
                     let mut result = Ok(());
                     let mut drawn = false;
                     s.ed.edit(|p| {
@@ -229,8 +235,12 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                         _ => None,
                     };
                 }
-                Gesture::DividerMove { id, index, at, moved, off } if !d.cancelled => {
+                Gesture::DividerMove { id, index, at, moved, off, .. } if !d.cancelled => {
                     let mut result = Ok(());
+                    if !moved || off {
+                        // What is on it goes with it.
+                        s.item = None;
+                    }
                     s.ed.edit(|p| {
                         p.edit_inside(id, |inside, fp| {
                             if !moved || off {
@@ -284,8 +294,7 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 Gesture::Orbit { moved: false, menu: Some(id), .. } if !d.cancelled => {
                     if s.editing == Some(id) {
                         let b = s.plan().bin(id).cloned();
-                        s.item =
-                            b.and_then(|b| bin_point(s, &b, d.x, d.y, d.w, d.h).and_then(|p| b.inside.item_near(p)));
+                        s.item = b.and_then(|b| seen_at(s, &b, d.x, d.y, d.w, d.h)).map(|(kind, i, _)| (kind, i));
                     }
                     s.selected = Some(id);
                     s.overlay = crate::Overlay::Context { id, x: d.x, y: d.y };
@@ -295,6 +304,7 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 _ => {}
             }
             s.gesture = Gesture::Idle;
+            look(s, d.x, d.y, d.w, d.h);
         }
     }
 }
@@ -334,8 +344,9 @@ fn paint_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
 }
 
 /// A press while drawing dividers: on a divider it grabs it (drag to move, click or drag off the
-/// bin to delete), elsewhere on the bin it starts a new one. Returns false when the press is off
-/// the bin, so it orbits instead.
+/// bin to delete), elsewhere on the bin it starts a new one. A click where a tab or scoop shows
+/// picks that instead; a drag from there still draws, or moves the divider right beside it.
+/// Returns false when the press is off the bin, so it orbits instead.
 fn divider_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
     if tx.button() != PointerButton::Primary || s.tool != crate::Tool::Walls {
         return false;
@@ -353,11 +364,12 @@ fn divider_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
     if !fp.contains([p[0].clamp(0.0, span[0] - 1e-6), p[1].clamp(0.0, span[1] - 1e-6)]) {
         return false;
     }
+    let pick = seen_at(s, &b, d.x, d.y, d.w, d.h).map(|(kind, i, _)| (kind, i));
     s.gesture = match b.inside.near(p, DIVIDER_GRAB) {
         Some(index) => {
-            Gesture::DividerMove { id: b.id, index, at: b.inside.dividers[index].at, moved: false, off: false }
+            Gesture::DividerMove { id: b.id, index, at: b.inside.dividers[index].at, moved: false, off: false, pick }
         }
-        None => Gesture::DividerDraw { id: b.id, a: p, b: p },
+        None => Gesture::DividerDraw { id: b.id, a: p, b: p, moved: false, pick },
     };
     true
 }
@@ -423,53 +435,61 @@ fn pocket_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
     true
 }
 
-/// A press with the Label or Scoop tool: on a tab or scoop it picks it and grabs its middle (to
-/// slide it) or an end (to resize it); in front of a wall it starts placing one across that
-/// compartment's wall, added on release. Returns false off the bin's walls, so it orbits.
+/// A press with the Label or Scoop tool: where it would pick a tab or scoop (see `crate::aim`) it
+/// does, and grabs its middle (to slide it) or an end (to resize it); in front of a wall it starts
+/// placing one across that compartment's wall, added on release. Returns false off the bin's
+/// walls, so it orbits.
 fn item_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
-    let Some(kind) = s.tool.item() else { return false };
+    let Some(tool) = s.tool.item() else { return false };
     if tx.button() != PointerButton::Primary {
         return false;
     }
     let Some(b) = s.editing.and_then(|id| s.plan().bin(id)).cloned() else { return false };
-    let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return false };
-    if let Some((k, index)) = b.inside.item_near_of(&[kind], p) {
-        let it = b.inside.items(k)[index];
-        let u = (WallItem::local(it.facing, it.at, p).0 * 2.0).round() / 2.0;
-        let reach = END_GRAB.min(it.width() / 4.0);
-        let grab = if u - it.from < reach {
-            Grab::From
-        } else if it.to - u < reach {
-            Grab::To
-        } else {
-            Grab::Slide
-        };
-        s.item = Some((k, index));
-        s.gesture = Gesture::ItemDrag { id: b.id, kind: k, index, grab, u0: u, item: it, moved: false };
-        s.bump();
-        return true;
+    match crate::aim(s, &b, d.x, d.y, d.w, d.h) {
+        Some(Aim::Item { kind, index, y }) => {
+            let Some(p) = crate::bin_point_at(s, &b, y, d.x, d.y, d.w, d.h) else { return false };
+            let it = b.inside.items(kind)[index];
+            let u = (WallItem::local(it.facing, it.at, p).0 * 2.0).round() / 2.0;
+            let reach = END_GRAB.min(it.width() / 4.0);
+            let grab = if u - it.from < reach {
+                Grab::From
+            } else if it.to - u < reach {
+                Grab::To
+            } else {
+                Grab::Slide
+            };
+            s.item = Some((kind, index));
+            s.gesture = Gesture::ItemDrag { id: b.id, kind, index, grab, u0: u, y, item: it, moved: false };
+            s.bump();
+        }
+        Some(Aim::Place(place)) => {
+            s.item = None;
+            s.gesture = Gesture::ItemPlace { id: b.id, kind: tool, item: place.item };
+        }
+        None => return false,
     }
-    let slop = crate::slop_at(s, &b, d.x, d.y, d.w, d.h);
-    let Some(place) = crate::placement(s, &b, kind, p, slop) else { return false };
-    s.item = None;
-    s.gesture = Gesture::ItemPlace { id: b.id, kind, item: place.item };
     true
 }
 
-/// With ⌥ held, marks the side or top of the bin under the pointer that an ⌥-drag would resize.
-/// With the Label or Scoop tool, follows the pointer over the bin to show the wall a click uses.
-fn on_pointer_move(s: &mut State, e: PointerEvent, tx: &mut Tx) {
-    let (pointer, slop) = match s.editing.and_then(|id| s.plan().bin(id)) {
-        Some(b) if s.tool.item().is_some() && s.gesture == Gesture::Idle => {
-            (bin_point(s, b, e.x, e.y, e.w, e.h), crate::slop_at(s, b, e.x, e.y, e.w, e.h))
-        }
-        _ => (None, s.slop),
+/// Takes in what is under the pointer at rest in the bin editor: the tab or scoop a click picks,
+/// or with the Label or Scoop tool the wall it uses.
+fn look(s: &mut State, x: f32, y: f32, w: f32, h: f32) {
+    let b = s.editing.and_then(|id| s.plan().bin(id)).filter(|_| s.gesture == Gesture::Idle);
+    let (over, ghost) = match b.and_then(|b| crate::aim(s, b, x, y, w, h)) {
+        Some(Aim::Item { kind, index, .. }) => (Some((kind, index)), None),
+        Some(Aim::Place(place)) => (None, Some(place)),
+        None => (None, None),
     };
-    if pointer != s.pointer {
-        s.pointer = pointer;
-        s.slop = slop;
+    if (over, ghost) != (s.over, s.ghost) {
+        (s.over, s.ghost) = (over, ghost);
         s.bump();
     }
+}
+
+/// With ⌥ held, marks the side or top of the bin under the pointer that an ⌥-drag would resize.
+/// In the bin editor, follows the pointer over the bin to show what a click does (see [`look`]).
+fn on_pointer_move(s: &mut State, e: PointerEvent, tx: &mut Tx) {
+    look(s, e.x, e.y, e.w, e.h);
     let hover = if tx.mods().alt && s.gesture == Gesture::Idle {
         pick(s, e.x, e.y, e.w, e.h, None).and_then(|(id, p)| s.plan().bin(id).map(|b| (id, handle_at(s.plan(), b, p))))
     } else {
@@ -494,6 +514,7 @@ fn cursor(s: &State) -> Cursor {
     match handle {
         Some(Handle::Side(k)) if k % 2 == 0 => Cursor::ResizeEw,
         Some(_) => Cursor::ResizeNs,
+        None if s.over.is_some() && s.gesture == Gesture::Idle => Cursor::Pointer,
         None => Cursor::Default,
     }
 }

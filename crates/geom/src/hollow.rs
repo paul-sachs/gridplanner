@@ -22,6 +22,8 @@ pub(crate) struct Scoop {
     pub facing: Facing,
     pub u: [f64; 2],
     pub face: f64,
+    /// How far back into the wall it runs.
+    pub back: f64,
     pub r: f64,
     /// Which ends stand in the open.
     pub free: [bool; 2],
@@ -33,6 +35,7 @@ pub(crate) struct Tab {
     pub facing: Facing,
     pub u: [f64; 2],
     pub face: f64,
+    pub back: f64,
     pub depth: f64,
     pub edge: f64,
     pub free: [bool; 2],
@@ -102,7 +105,7 @@ fn item_plan(
     f: Facing,
     u: [f64; 2],
     free: [bool; 2],
-    face: f64,
+    [face, back]: [f64; 2],
     r: f64,
     by: f64,
     reach: impl Fn(f64) -> Option<f64>,
@@ -131,15 +134,12 @@ fn item_plan(
         edge.push([u[1], v]);
     }
     let (Some(a), Some(b)) = (edge.first().copied(), edge.last().copied()) else { return Region::default() };
-    let back = face + BACK;
+    let back = face + back;
     let mut poly = vec![[a[0], back]];
     poly.extend(edge.iter().map(|&[u, v]| [u, face - v]));
     poly.push([b[0], back]);
     Region::ring(&poly.into_iter().map(|p| turned(f, p)).collect::<Vec<_>>())
 }
-
-/// Items run this far back into the wall they stand on.
-const BACK: f64 = 0.6;
 
 impl Scoop {
     /// Its plan at height `z` over a floor at `floor`, its free ends rounded `round`, grown by `by`.
@@ -148,7 +148,7 @@ impl Scoop {
         if h < -1e-9 {
             return Region::default();
         }
-        item_plan(self.facing, self.u, self.free, self.face, round, by, |short| {
+        item_plan(self.facing, self.u, self.free, [self.face, self.back], round, by, |short| {
             // Its face is the inside of a circle; up beyond the middle it stays on the wall.
             let q = (self.r + short).powi(2) - (self.r - h).max(0.0).powi(2);
             let v = if q < 0.0 { self.r } else { self.r - q.sqrt() };
@@ -173,7 +173,7 @@ impl Tab {
     fn plan(&self, top: f64, z: f64, round: f64, by: f64) -> Region {
         let under = top - self.edge;
         let down = self.centre(top, round) - z;
-        item_plan(self.facing, self.u, self.free, self.face, round, by, |short| {
+        item_plan(self.facing, self.u, self.free, [self.face, self.back], round, by, |short| {
             let rho = round - short;
             let v = if down <= 0.0 {
                 self.depth - short

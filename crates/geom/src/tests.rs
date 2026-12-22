@@ -2175,6 +2175,157 @@ fn a_label_tab_stands_over_a_scoop_and_prints_without_supports() {
 }
 
 #[test]
+fn scoops_on_a_dividers_faces_in_section() {
+    // A wall down the middle (x = 0 about the centre) with a scoop on its right face, then one on
+    // each: every slice across it is the wall with a quarter-round out from each scooped face, as
+    // far as on an outer wall, and nothing on a bare one.
+    let fp = rect(2, 2);
+    let it = |facing, from, to| WallItem { facing, at: 42.0, from, to };
+    for f in [0.0, Print::FILLET, 2.5] {
+        for u in [2, 3, 4, 6] {
+            let mut wall = Inside::default();
+            wall.add(&fp, line(Axis::Y, 42.0, 0.0, 84.0)).unwrap();
+            let mut one = wall.clone();
+            one.add_item(&fp, ItemKind::Scoop, it(Facing::Right, 0.0, 84.0)).unwrap();
+            let mut two = one.clone();
+            two.add_item(&fp, ItemKind::Scoop, it(Facing::Left, 20.0, 64.0)).unwrap();
+            let build = |i: &Inside| bin_filleted(2, 2, u, [0.0; 4], &[EdgeProfile::Straight; 4], &[], i, f);
+            let (bare, one, two) = (build(&wall), build(&one), build(&two));
+            let name = format!("2x2x{u} fillet {f}");
+            let r = scoop_r(u);
+            for (m, sides) in [(&one, [false, true]), (&two, [true, true])] {
+                assert_watertight(&name, m);
+                for h in [0.5, 1.0, 2.0, 4.0, 7.0, 10.0, r + 0.5] {
+                    let z = CAVITY_FLOOR + h;
+                    if z > inside_top(u) - 1.0 {
+                        continue;
+                    }
+                    // Mid-wall, and off the end of the part scoop.
+                    for (y, left) in [(0.0, sides[0]), (30.0, false)] {
+                        let got = run_at(&section(m, z, true, y), 0.0).unwrap();
+                        let was = run_at(&section(&bare, z, true, y), 0.0).unwrap();
+                        let reach = |on: bool, was: f64| if on { (0.6 + scoop_reach(u, h)).max(was) } else { was };
+                        let want = [-reach(left, -was[0]), reach(sides[1], was[1])];
+                        assert!(
+                            close(got[0], want[0], 0.12) && close(got[1], want[1], 0.12),
+                            "{name} y {y} at {h}: {got:.3?}, want {want:.3?}"
+                        );
+                    }
+                }
+                assert!(worst_inside_overhang(m, u) >= -(0.5f64.sqrt()) - 1e-3, "{name}: an overhang");
+                for z in [u as f64 * UNIT - 0.5, u as f64 * UNIT + 1.5, u as f64 * UNIT + 4.2] {
+                    let (a, b) = (slice_area(m, z), slice_area(&bare, z));
+                    assert!((a - b).abs() < 1e-6 * b, "{name}: plain through the lip at {z}: {a} vs {b}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn divider_scoops_meet_others_in_corners_like_outer_ones() {
+    // Two dividers crossing at the middle: in the back-right compartment, a scoop along each of
+    // them; in the front-left, one along the divider's left face and one up the front wall. In
+    // each corner the two run together, solid from wall to wall, and stop at the dividers.
+    let fp = rect(2, 2);
+    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let (u, face) = (4, 42.0 - 0.25 - 1.2);
+    for f in [0.0, Print::FILLET, 2.5] {
+        let mut inside = Inside::default();
+        inside.add(&fp, line(Axis::X, 42.0, 0.0, 84.0)).unwrap();
+        inside.add(&fp, line(Axis::Y, 42.0, 0.0, 84.0)).unwrap();
+        let bare = bin_filleted(2, 2, u, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, f);
+        inside.add_item(&fp, ItemKind::Scoop, it(Facing::Right, 42.0, 42.0, 84.0)).unwrap();
+        inside.add_item(&fp, ItemKind::Scoop, it(Facing::Back, 42.0, 42.0, 84.0)).unwrap();
+        inside.add_item(&fp, ItemKind::Scoop, it(Facing::Left, 42.0, 0.0, 42.0)).unwrap();
+        inside.add_item(&fp, ItemKind::Scoop, it(Facing::Back, 0.0, 0.0, 42.0)).unwrap();
+        let m = bin_filleted(2, 2, u, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, f);
+        assert_watertight(&format!("fillet {f}"), &m);
+        for h in [1.0, 3.0] {
+            let (z, reach) = (CAVITY_FLOOR + h, scoop_reach(u, h));
+            // Past the other's reach, each alone.
+            let mid = |x: bool, at: f64, v: f64| run_at(&section(&m, z, x, at), v).unwrap();
+            assert!(close(mid(true, 20.0, 0.0)[1], 0.6 + reach, 0.12), "fillet {f} {h}: right of the wall");
+            assert!(close(mid(false, 20.0, 0.0)[1], 0.6 + reach, 0.12), "fillet {f} {h}: behind the wall");
+            assert!(close(mid(true, -20.0, 0.0)[0], -0.6 - reach, 0.12), "fillet {f} {h}: left of the wall");
+            assert!(close(mid(false, -20.0, -face)[1], -face + reach, 0.12), "fillet {f} {h}: the front wall");
+            // Within it, solid through the corner to the far wall.
+            assert!(mid(true, 0.6 + reach - 0.5, 0.0)[1] > face, "fillet {f} {h}: the dividers' corner");
+            let s = mid(true, -face + reach - 0.5, 0.0);
+            assert!(s[0] < -face, "fillet {f} {h}: the front wall's corner: {s:?}");
+            // The other two compartments are as they were.
+            for (x, at, v) in [(true, 20.0, -0.5), (true, -20.0, 0.5)] {
+                let (a, b) = (mid(x, at, 0.0), run_at(&section(&bare, z, x, at), 0.0).unwrap());
+                let k = if v < 0.0 { 0 } else { 1 };
+                assert!(close(a[k], b[k], 0.02), "fillet {f} {h}: a bare face: {a:?} {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tab_stands_over_a_dividers_scoop() {
+    // On the wall's right face a scoop all along and a tab over it from the front: each slice through the
+    // tab is whichever reaches further, past it the scoop alone.
+    let fp = rect(2, 2);
+    let it = |from, to| WallItem { facing: Facing::Right, at: 42.0, from, to };
+    for f in [0.0, Print::FILLET] {
+        for u in [3, 4, 6] {
+            let mut inside = Inside::default();
+            inside.add(&fp, line(Axis::Y, 42.0, 0.0, 84.0)).unwrap();
+            inside.add_item(&fp, ItemKind::Scoop, it(0.0, 84.0)).unwrap();
+            inside.add_item(&fp, ItemKind::Tab, it(0.0, 60.0)).unwrap();
+            let m = bin_filleted(2, 2, u, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, f);
+            let name = format!("2x2x{u} fillet {f}");
+            assert_watertight(&name, &m);
+            let floor = CAVITY_FLOOR;
+            for i in 0..12 {
+                let z = floor + 1.0 + i as f64 * (inside_top(u) - 1.8 - floor) / 11.0;
+                let (tab, scoop) = (tab_reach(u, z), scoop_reach(u, z - floor));
+                for (y, want) in [(0.0, tab.max(scoop)), (30.0, scoop)] {
+                    let got = run_at(&section(&m, z, true, y), 0.0).unwrap()[1] - 0.6;
+                    let seam = if y == 0.0 && f > 0.0 && (tab - scoop).abs() < 2.0 * f { f / 2.0 } else { 0.0 };
+                    assert!(
+                        got > want - 0.15 && got < want + seam + 0.15,
+                        "{name} y {y} z {z:.2}: reaches {got:.3}, want {want:.3}"
+                    );
+                }
+            }
+            assert!(worst_inside_overhang(&m, u) >= -(0.5f64.sqrt()) - 1e-3, "{name}: an overhang");
+        }
+    }
+}
+
+#[test]
+fn items_in_a_bend_dont_show_through_it() {
+    // An L of dividers standing in one space, with a scoop and a tab along each of its inside
+    // faces: outside the bend's round it is just as it is without them.
+    let fp = rect(2, 2);
+    for f in [0.0, 1.0, Print::FILLET, 2.5] {
+        let mut inside = Inside::default();
+        inside.add(&fp, line(Axis::X, 42.0, 20.0, 60.0)).unwrap();
+        inside.add(&fp, line(Axis::Y, 60.0, 0.0, 42.0)).unwrap();
+        let build = |i: &Inside| bin_filleted(2, 2, 4, [0.0; 4], &[EdgeProfile::Straight; 4], &[], i, f);
+        let bare = build(&inside);
+        for kind in ItemKind::ALL {
+            let mut i = inside.clone();
+            i.add_item(&fp, kind, WallItem { facing: Facing::Front, at: 42.0, from: 30.0, to: 60.0 }).unwrap();
+            let m = build(&i);
+            assert_watertight(&format!("{kind:?} in a bend, fillet {f}"), &m);
+            for z in [CAVITY_FLOOR + 2.0, CAVITY_FLOOR + 6.0, inside_top(4) - 0.7] {
+                for y in [0.55, 0.3, 0.0, -0.3, -0.6, -1.0, -2.0] {
+                    let end = |m: &Mesh| {
+                        section(m, z, true, y).iter().map(|s| s[1]).filter(|x| *x < 30.0).fold(0.0, f64::max)
+                    };
+                    let (a, b) = (end(&m), end(&bare));
+                    assert!(a < b + 0.03, "{kind:?} fillet {f} z {z:.1} y {y}: out to {a:.3}, not {b:.3}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn overlapping_scoops_and_tabs_over_scoops_on_floating_sides() {
     // Each floating side gets a scoop along its whole wall and another over half of it, and the
     // first one a tab over them, with dividers running out over the sides, at every fillet

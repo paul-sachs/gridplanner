@@ -9,6 +9,7 @@ mod kit;
 mod mesh;
 mod plates;
 mod region;
+mod seen;
 mod shape;
 mod sharp;
 mod stack;
@@ -21,7 +22,7 @@ pub use baseplate::{
 pub use bin::{
     BIN_CLEARANCE, BIN_RADIUS, CAVITY_FLOOR, EXT_FOOT_MIN, FOOT_H, SCOOP_R, TAB_DEPTH, bin, bin_edges_with, bin_ext,
     bin_ext_with, bin_filleted, bin_shape_with, bin_with, divider_boxes, divider_boxes_edges, divider_boxes_ext,
-    divider_boxes_fillet, divider_boxes_shape, divider_fillets, divider_fillets_preview, inside_top,
+    divider_boxes_fillet, divider_boxes_shape, divider_fillets, divider_fillets_preview, inside_top, scoop_r,
 };
 pub use kit::{Kit, PROJECT_NAME, bin_name, bin_name_edges, kit};
 pub use mesh::{Check, Mesh, check};
@@ -29,6 +30,7 @@ pub use plates::{
     PART_GAP, PLATE_EDGE, PartKind, PartSpec, PartStats, Placement, Plate, PrintSummary, StatsCache, filament_weight,
     fmt_minutes, footprint, part_specs, pins_needed, plate_minutes, summary,
 };
+pub use seen::{Seen, item_seen};
 pub use sharp::{SharpEdge, sharp_edges};
 pub use threemf::{plate_origin, three_mf, three_mf_files};
 pub use zip::zip;
