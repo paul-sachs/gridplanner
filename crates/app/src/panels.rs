@@ -595,6 +595,9 @@ fn inside_summary(b: &Bin) -> String {
             parts.push(plural(n as i32, kind.name()));
         }
     }
+    for q in &i.pockets {
+        parts.push(if q.name.is_empty() { "a tool pocket".to_string() } else { format!("a pocket for {}", q.name) });
+    }
     let mut out = if parts.is_empty() { "Empty inside".to_string() } else { format!("Inside: {}", parts.join(", ")) };
     if !b.has_room_inside() && !i.is_plain() {
         out.push_str(" · built plain until it's 2u or taller");
