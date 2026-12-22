@@ -280,8 +280,8 @@ pub fn pins_needed(layout: &PlateLayout) -> usize {
 pub struct Layer {
     pub area: f64,
     pub perimeter: f64,
-    /// Segments in the outline: each is a corner the print head slows for.
-    pub segments: u32,
+    /// Corners in the outline that the print head slows for (see [`corners`]).
+    pub corners: f64,
 }
 
 /// What the filament and time estimates need from a part's mesh.
@@ -347,7 +347,7 @@ impl PartStats {
                 walls: walls * Print::LAYER,
                 skin: skin * Print::LAYER,
                 sparse: (l.area - walls - skin) * Print::LAYER * p.infill.clamp(0.0, 1.0),
-                corners: l.segments as f64 * loops,
+                corners: l.corners * loops,
             });
         }
         out
@@ -359,11 +359,14 @@ impl PartStats {
     }
 }
 
-/// The cross-section of a closed mesh at height z: area and outline length. Each triangle
+/// The cross-section of a closed mesh at height z: area, outline length and corners. Each triangle
 /// crossing the plane gives a segment, directed so the solid is on its left; the segments' signed
-/// areas add up to the section's area without joining them into loops.
+/// areas add up to the section's area, and where two triangles share an edge their segments join.
 fn section(m: &Mesh, z: f64) -> Layer {
-    let (mut area, mut perimeter, mut segments) = (0.0, 0.0, 0);
+    let (mut area, mut perimeter) = (0.0, 0.0);
+    let mut lines: Vec<[f64; 2]> = Vec::new();
+    let mut ends: Vec<(usize, usize)> = Vec::new();
+    let mut from: HashMap<(usize, usize), usize> = HashMap::new();
     for t in &m.tri {
         let p = t.map(|i| m.pos[i]);
         let s = p.map(|v| v[2] - z);
@@ -376,7 +379,8 @@ fn section(m: &Mesh, z: f64) -> Layer {
             let (a, b) = (k, (k + 1) % 3);
             if above[a] != above[b] {
                 let u = s[a] / (s[a] - s[b]);
-                pts.push([p[a][0] + u * (p[b][0] - p[a][0]), p[a][1] + u * (p[b][1] - p[a][1])]);
+                let at = [p[a][0] + u * (p[b][0] - p[a][0]), p[a][1] + u * (p[b][1] - p[a][1])];
+                pts.push((at, (t[a].min(t[b]), t[a].max(t[b]))));
             }
         }
         if pts.len() != 2 {
@@ -387,18 +391,59 @@ fn section(m: &Mesh, z: f64) -> Layer {
             [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]],
         );
         let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2]];
-        let (mut a, mut b) = (pts[0], pts[1]);
-        let d = [b[0] - a[0], b[1] - a[1]];
+        let ((mut a, mut ea), (mut b, mut eb)) = (pts[0], pts[1]);
         // The outward normal must point to the right of the segment.
-        if d[1] * n[0] - d[0] * n[1] < 0.0 {
+        if (b[1] - a[1]) * n[0] - (b[0] - a[0]) * n[1] < 0.0 {
             std::mem::swap(&mut a, &mut b);
+            std::mem::swap(&mut ea, &mut eb);
         }
+        let d = [b[0] - a[0], b[1] - a[1]];
         area += (a[0] * b[1] - b[0] * a[1]) / 2.0;
-        perimeter += (d[0] * d[0] + d[1] * d[1]).sqrt();
-        segments += 1;
+        perimeter += d[0].hypot(d[1]);
+        from.insert(ea, lines.len());
+        lines.push(d);
+        ends.push(eb);
     }
-    Layer { area: area.max(0.0), perimeter, segments }
+    Layer { area: area.max(0.0), perimeter, corners: corners(&lines, &ends, &from) }
 }
+
+/// The corners in outlines made of `lines`, each ending on the mesh edge in `ends` where the one
+/// `from` there goes on. A sharp corner counts two; a rounded one more, by how far it turns and
+/// how long it takes, about the same however finely it is drawn.
+fn corners(lines: &[[f64; 2]], ends: &[(usize, usize)], from: &HashMap<(usize, usize), usize>) -> f64 {
+    let mut seen = vec![false; lines.len()];
+    let mut out = 0.0;
+    for i in 0..lines.len() {
+        // The straight runs of one outline.
+        let mut runs: Vec<[f64; 2]> = Vec::new();
+        let mut next = Some(i);
+        while let Some(k) = next.filter(|k| !std::mem::replace(&mut seen[*k], true)) {
+            match runs.last_mut().filter(|r| turn(**r, lines[k]) < STRAIGHT) {
+                Some(r) => *r = [r[0] + lines[k][0], r[1] + lines[k][1]],
+                None => runs.push(lines[k]),
+            }
+            next = from.get(&ends[k]).copied();
+        }
+        for (k, r) in runs.iter().enumerate() {
+            let q = runs[(k + 1) % runs.len()];
+            let len = (r[0].hypot(r[1]) + q[0].hypot(q[1])) / 2.0;
+            out += 2.0 * (turn(*r, q) * len / ROUND_TURN).min(1.0);
+        }
+    }
+    out
+}
+
+/// The angle between two lines, radians; none to or from one with no length.
+fn turn(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]).abs()
+}
+
+/// Lines turning less than this, radians, run straight on.
+const STRAIGHT: f64 = 0.02;
+/// A turn in radians times the length of the lines it joins, mm, from which it slows the head as
+/// a sharp corner does: that of an eighth of a bin's 3.75 mm outside corners, as the time model
+/// was fitted with.
+const ROUND_TURN: f64 = 0.12;
 
 /// Mesh statistics by part geometry, so the app can show totals without rebuilding meshes on
 /// every change.
@@ -719,8 +764,8 @@ pub fn plate_minutes(items: &[Placement], stats: &[PartStats], print: &Print, pr
 /// Per mm of skin and of sparse infill line, s.
 const SKIN_S_PER_MM: f64 = 0.0126;
 const SPARSE_S_PER_MM: f64 = 0.0143;
-/// Per corner of a wall loop, s.
-const CORNER_S: f64 = 0.0248;
+/// Per corner of a wall loop (see [`corners`]), s.
+const CORNER_S: f64 = 0.0308;
 /// Per layer change, s, and per part on a layer (negative: the fit's correction for parts sharing
 /// a layer's moves).
 const LAYER_S: f64 = 3.98;

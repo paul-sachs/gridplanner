@@ -1,8 +1,9 @@
 //! The compositor: the drawer, its baseplate preview and the bins, drawn in 3D at the viewport as
 //! a technical drawing (see `theme`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use gridplanner_core::{
     Axis, BASEPLATE_H, Bin, DIVIDER_MARGIN, Divider, DividerGrid, Drawer, Edge, EdgeProfile, Inside, ItemKind, PITCH,
@@ -78,9 +79,9 @@ impl BinAnim {
 }
 
 /// A bin's mesh cache key: its cells, height, extensions (0.01 mm), shape and, for bins with
-/// room, its tabs and scoops (with the dividers they may end on), the edge profiles of its
-/// extended sides, and the corner fillet (its bits); dividers are drawn as boxes on top, with
-/// their fillets, so drawing them stays live. Last, a hash of its tool pockets.
+/// room, its tabs, scoops and dividers, the edge profiles of its extended sides, and the corner
+/// fillet (its bits); a divider being drawn or moved isn't in it but a box on top, with its
+/// fillets, so that stays live. Last, a hash of its tool pockets.
 type MeshKey = (i32, i32, u32, [i64; 4], Vec<[i32; 2]>, Vec<[i64; 5]>, Vec<[i64; 4]>, [String; 4], u64, u64);
 
 /// A hash of a bin's pockets: everything that shapes their cut.
@@ -218,10 +219,126 @@ fn chip(sc: &mut Scene, c: Vec2, text: &str, st: &SceneStyle, bad: bool) {
 }
 
 /// A bin's mesh and the edges its line work draws.
+#[derive(Default)]
 struct BinMesh {
     mesh: FlatMesh,
     edges: Vec<gridplanner_render3d::Edge>,
+    /// The size of the box it was built for, and where its origin is in that.
+    size: Vec3,
+    origin: Vec3,
 }
+
+/// The bins' meshes, by what shapes them. Rounding every edge takes longer than a frame, so they
+/// are built on threads of their own; until a bin's new one is there its last one is drawn,
+/// stretched to fit.
+struct Meshes {
+    made: HashMap<MeshKey, BinMesh>,
+    /// The one each bin was last drawn with.
+    last: HashMap<u32, MeshKey>,
+    building: HashSet<MeshKey>,
+    done: (Sender<Built>, Receiver<Built>),
+}
+
+/// A bin, and its mesh built for a key.
+type Built = Box<(u32, MeshKey, BinMesh)>;
+
+/// What is being dragged in a bin.
+type Dragged = (Option<Divider>, Option<(ItemKind, WallItem)>);
+
+impl Default for Meshes {
+    fn default() -> Meshes {
+        Meshes { made: HashMap::new(), last: HashMap::new(), building: HashSet::new(), done: channel() }
+    }
+}
+
+impl Meshes {
+    /// Built at once: the most at a time.
+    const THREADS: usize = 6;
+    /// Kept: the most, besides those in use. Every place a wall is put makes a new one.
+    const KEPT: usize = 256;
+
+    /// Takes the meshes that are ready, and drops what `plan` has no more use for.
+    fn tidy(&mut self, plan: &Plan) {
+        for (id, k, m) in self.done.1.try_iter().map(|b| *b) {
+            self.building.remove(&k);
+            self.last.insert(id, k.clone());
+            self.made.insert(k, m);
+        }
+        self.last.retain(|id, _| plan.bin(*id).is_some());
+        if self.made.len() > Meshes::KEPT {
+            let used: HashSet<&MeshKey> = self.last.values().collect();
+            self.made.retain(|k, _| used.contains(k));
+        }
+    }
+
+    /// The mesh to draw bin `id` with, and whether it is the one for `key` or its last, while
+    /// `build` is at work. `wait` puts building off (where there are no threads, during a drag).
+    fn get(
+        &mut self,
+        id: u32,
+        key: MeshKey,
+        wait: bool,
+        build: impl FnOnce() -> BinMesh + Send + 'static,
+    ) -> (Option<&BinMesh>, bool) {
+        if !self.made.contains_key(&key) {
+            if cfg!(target_arch = "wasm32") || rune::is_headless() {
+                if !wait || !self.last.contains_key(&id) {
+                    self.made.insert(key.clone(), build());
+                }
+            } else if self.building.len() < Meshes::THREADS && self.building.insert(key.clone()) {
+                let (key, done) = (key.clone(), self.done.0.clone());
+                std::thread::spawn(move || {
+                    // (One that fails draws nothing, rather than being waited for.)
+                    let m = std::panic::catch_unwind(std::panic::AssertUnwindSafe(build)).unwrap_or_default();
+                    done.send(Box::new((id, key, m)))
+                });
+            }
+        }
+        let ready = self.made.contains_key(&key);
+        if ready {
+            self.last.insert(id, key);
+        }
+        (self.last.get(&id).and_then(|k| self.made.get(k)), ready)
+    }
+}
+
+/// The lines drawn on a bin `units` tall: its creases, which are its lip's and its feet's, and its
+/// outline. Its insides' rounded edges get none, only their shading.
+fn bin_lines(m: &gridplanner_geom::Mesh, units: u32) -> Vec<gridplanner_render3d::Edge> {
+    let top = gridplanner_geom::inside_top(units) as f32 + 0.01;
+    let mut edges = feature_edges(m);
+    edges.retain(|e| !(e.silhouette_only && e.a[1].max(e.b[1]) < top && e.na[1] + e.nb[1] > 0.02));
+    // Where rounds meet in a tight spot, a facet or two may turn as hard as a crease.
+    let at = |p: [f32; 3]| p.map(|v| (v * 1e3).round() as i64);
+    let mut ends: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+    for (i, e) in edges.iter().enumerate().filter(|(_, e)| !e.silhouette_only) {
+        for p in [e.a, e.b] {
+            ends.entry(at(p)).or_default().push(i);
+        }
+    }
+    let mut keep = vec![true; edges.len()];
+    let mut seen: Vec<bool> = edges.iter().map(|e| e.silhouette_only).collect();
+    for i in 0..edges.len() {
+        let (mut run, mut todo, mut long) = (Vec::new(), vec![i], 0.0);
+        while let Some(j) = todo.pop() {
+            if std::mem::replace(&mut seen[j], true) {
+                continue;
+            }
+            run.push(j);
+            long += Vec3::from(edges[j].a).distance(edges[j].b.into());
+            todo.extend([edges[j].a, edges[j].b].iter().flat_map(|p| &ends[&at(*p)]));
+        }
+        if long < SHORT_CREASE {
+            run.into_iter().for_each(|j| keep[j] = false);
+        }
+    }
+    let mut keep = keep.into_iter();
+    edges.retain(|_| keep.next() == Some(true));
+    edges
+}
+
+/// Creases shorter than this in all, mm, aren't drawn on a bin.
+const SHORT_CREASE: f32 = 3.0;
 
 fn drawer_key(d: &Drawer) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -235,7 +352,9 @@ fn drawer_key(d: &Drawer) -> u64 {
 #[derive(Default)]
 pub struct View3d {
     viewport: Viewport3d,
-    bins: HashMap<MeshKey, BinMesh>,
+    bins: Meshes,
+    /// The divider, tab or scoop last drawn being dragged in a bin: it stays till the bin's mesh has it.
+    dropped: HashMap<u32, Dragged>,
     /// Divider fillet meshes, by bin size, shape, dividers and radius.
     fillets: HashMap<String, FlatMesh>,
     /// Where each bin is drawn, springing toward where the plan puts it.
@@ -568,6 +687,8 @@ impl View3d {
             sc.screen_text_along(p + outer * (size * 0.5 + 4.0), dir, size, label, stroke.with_width(1.1));
         };
         self.shown.retain(|id, _| plan.bin(*id).is_some());
+        self.dropped.retain(|id, _| plan.bin(*id).is_some());
+        self.bins.tidy(plan);
         let editing = s.editing.and_then(|id| plan.bin(id));
         let resizing = match s.gesture {
             Gesture::Resize { id, handle, .. } => Some((id, handle)),
@@ -648,12 +769,12 @@ impl View3d {
             let room = b.has_room_inside();
             let ext = plan.ext_mm(b);
             let (items, live_item) = shown_items(s, b);
-            let has_items = room && !(items.tabs.is_empty() && items.scoops.is_empty() && b.inside.pockets.is_empty());
-            let shell = if has_items {
+            let (inside, live) = shown_dividers(s, b);
+            let shell = if room {
                 Inside {
-                    dividers: items.dividers.clone(),
-                    tabs: items.tabs.clone(),
-                    scoops: items.scoops.clone(),
+                    dividers: inside.dividers,
+                    tabs: items.tabs,
+                    scoops: items.scoops,
                     pockets: b.inside.pockets.clone(),
                     ..Inside::default()
                 }
@@ -671,22 +792,33 @@ impl View3d {
             let pockets = pockets_key(&shell.pockets);
             let key =
                 (b.w, b.d, b.h, ext.map(mm), b.off.clone(), item_keys, divider_keys, codes, fillet.to_bits(), pockets);
-            let mesh = self.bins.entry(key).or_insert_with(|| {
-                let edges = std::array::from_fn(|k| if ext[k] > 0.0 { b.edges[k] } else { EdgeProfile::Straight });
-                let m =
-                    gridplanner_geom::bin_shape_items(b.w as u32, b.d as u32, b.h, ext, &edges, &b.off, &shell, fillet);
-                BinMesh { mesh: FlatMesh::new(&m), edges: feature_edges(&m) }
-            });
-            // The mesh fits the target box; stretch it onto the box drawn this frame.
-            let at = alo + (mesh_origin(plan, b) - lo) * scale;
-            sc.mesh_scaled(&mesh.mesh, at, scale, lit(base));
-            sc.edges(&mesh.edges, at, scale, st.bin_edge);
-            let (inside, live) = shown_dividers(s, b);
-            // Divider tops are level with each other and lit alike: draw them a shade darker so the
-            // compartments read from above.
-            let k = if s.editing == Some(b.id) { 0.8 } else { 0.9 };
-            let dcol = [base[0] * k, base[1] * k, base[2] * k, 1.0];
-            dividers(&mut sc, &mut self.fillets, plan, b, &inside, at, scale, dcol, st.bin_edge.with_width(1.0));
+            let edges = std::array::from_fn(|k| if ext[k] > 0.0 { b.edges[k] } else { EdgeProfile::Straight });
+            let (size, origin) = (hi - lo, mesh_origin(plan, b) - lo);
+            let (w, d, h, off) = (b.w as u32, b.d as u32, b.h, b.off.clone());
+            let build = move || {
+                let m = gridplanner_geom::bin_filleted(w, d, h, ext, &edges, &off, &shell, fillet);
+                BinMesh { mesh: FlatMesh::soft(&m), edges: bin_lines(&m, h), size, origin }
+            };
+            let sizing = cfg!(target_arch = "wasm32") && resizing.is_some_and(|(id, _)| id == b.id);
+            let (mesh, ready) = self.bins.get(b.id, key, sizing, build);
+            // The mesh fits the box it was built for; stretch it onto the box drawn this frame.
+            if let Some(m) = mesh {
+                let fit = (ahi - alo) / m.size.max(Vec3::splat(1e-3));
+                sc.mesh_scaled(&m.mesh, alo + m.origin * fit, fit, lit(base));
+                sc.edges(&m.edges, alo + m.origin * fit, fit, st.bin_edge);
+            }
+            self.moving |= !ready && !sizing;
+            let at = alo + origin * scale;
+            // What was just let go shows until the mesh has it.
+            let (live, live_item) = if live.is_some() || live_item.is_some() {
+                self.dropped.insert(b.id, (live, live_item));
+                (live, live_item)
+            } else if ready {
+                self.dropped.remove(&b.id);
+                (live, live_item)
+            } else {
+                self.dropped.get(&b.id).copied().unwrap_or_default()
+            };
             if let Some(d) = live {
                 let one = Inside { dividers: vec![d], ..Inside::default() };
                 dividers(
@@ -908,5 +1040,35 @@ mod tests {
         let gr = ground(&s);
         assert_eq!(gr.minor_origin, [f[0] as f32, f[1] as f32]);
         assert_eq!(gr.minor, b.inside.grid.step() as f32);
+    }
+
+    #[test]
+    fn a_bins_last_mesh_stands_in_until_its_new_one_is_built() {
+        let s = State::new(crate::sample_plan());
+        let id = s.plan().bins[0].id;
+        let key = |w: i32| (w, 1, 3, [0; 4], vec![], vec![], vec![], Default::default(), 0, 0);
+        let built = |w: f32| move || BinMesh { size: Vec3::splat(w), ..BinMesh::default() };
+        let mut meshes = Meshes::default();
+        let wait = |meshes: &mut Meshes, w: i32| {
+            for _ in 0..500 {
+                meshes.tidy(s.plan());
+                if meshes.get(id, key(w), false, built(w as f32)).1 {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            panic!("never built");
+        };
+        let (mesh, ready) = meshes.get(id, key(1), false, built(1.0));
+        assert!(mesh.is_none() && !ready);
+        wait(&mut meshes, 1);
+        let (mesh, ready) = meshes.get(id, key(2), false, built(2.0));
+        assert!(!ready && mesh.is_some_and(|m| m.size.x == 1.0), "its last one meanwhile");
+        wait(&mut meshes, 2);
+        assert!(meshes.get(id, key(2), false, built(9.0)).0.is_some_and(|m| m.size.x == 2.0));
+        // One that can't be built isn't waited for.
+        std::panic::set_hook(Box::new(|_| {}));
+        meshes.get(id, key(3), false, || panic!("no such bin"));
+        wait(&mut meshes, 3);
     }
 }

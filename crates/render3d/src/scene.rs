@@ -1,7 +1,9 @@
+use std::collections::HashMap;
+
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use gridplanner_geom::Mesh;
 
-use crate::edges::Edge;
+use crate::edges::{CREASE_COS, Edge};
 use crate::style::Stroke;
 
 /// One vertex: position (Y up, mm), normal, and colour. Alpha 0 draws unlit (lines, overlays),
@@ -209,6 +211,33 @@ pub fn ray_plane_y(o: Vec3, d: Vec3, y: f32) -> Option<Vec3> {
 pub struct FlatMesh(pub Vec<([f32; 3], [f32; 3])>);
 
 impl FlatMesh {
+    /// Like [`FlatMesh::new`], shaded softly over rounded edges: a corner's normal is that of all
+    /// the faces round it that no crease parts from its own, the largest counting most, so flats
+    /// stay flat up to where a round leaves them.
+    pub fn soft(m: &Mesh) -> FlatMesh {
+        let mut out = FlatMesh::new(m);
+        let mut round: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+        let id = |p: [f64; 3]| p.map(|v| (v * 1e3).round() as i64);
+        for (f, t) in m.tri.iter().enumerate() {
+            for i in t {
+                round.entry(id(m.pos[*i])).or_default().push(f);
+            }
+        }
+        // The normals as they are, as long as their faces are large.
+        let faces: Vec<Vec3> = out.0.chunks(3).map(|t| Vec3::from(t[0].1)).collect();
+        let unit: Vec<Vec3> = faces.iter().map(|n| n.normalize_or_zero()).collect();
+        for (f, t) in m.tri.iter().enumerate() {
+            for (k, i) in [t[0], t[2], t[1]].into_iter().enumerate() {
+                let with = |g: &&usize| unit[f].dot(unit[**g]) > CREASE_COS as f32;
+                let n: Vec3 = round[&id(m.pos[i])].iter().filter(with).map(|g| faces[*g]).sum();
+                if n.length_squared() > 0.0 {
+                    out.0[3 * f + k].1 = n.normalize().into();
+                }
+            }
+        }
+        out
+    }
+
     pub fn new(m: &Mesh) -> FlatMesh {
         let mut out = Vec::with_capacity(m.tri.len() * 3);
         for t in &m.tri {

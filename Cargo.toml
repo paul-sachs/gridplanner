@@ -20,6 +20,10 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "b1d08e2078e80f414c979
 opt-level = 1
 debug = false
 
+# Its tests build hundreds of bins: minutes unoptimized.
+[profile.dev.package.gridplanner-geom]
+opt-level = 2
+
 [profile.release]
 opt-level = "s"
 lto = "thin"
@@ -28,6 +32,16 @@ strip = "symbols"
 
 [profile.release.build-override]
 opt-level = 0
+
+# The bins are rebuilt while they're dragged: speed over size for the geometry.
+[profile.release.package.gridplanner-geom]
+opt-level = 3
+[profile.release.package.i_overlay]
+opt-level = 3
+[profile.release.package.spade]
+opt-level = 3
+[profile.release.package.boolmesh]
+opt-level = 3
 
 # Release speed for trying things (`--profile dev-release`): no LTO, parallel codegen and incremental
 # builds, so an app edit relinks in seconds instead of about 75 s. Binaries are ~18% larger; ship
