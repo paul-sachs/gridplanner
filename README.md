@@ -84,7 +84,7 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
   autosaved becomes the first project, "Drawer".
 - Undo / redo (⌘Z / ⇧⌘Z; per project, not across switches), plan files (versioned JSON; format 2 adds
   bin insides, 3 extensions into partial cells, 4 shaped bins, 5 print settings, 6 edge profiles, 7
-  the corner fillet, 8 tabs and scoops anywhere; older plans still open).
+  the corner fillet, 8 tabs and scoops anywhere, 9 tool pockets; older plans still open).
 - Export kit (⇧⌘E): pick **STL zip**, **3MF project** or **Both** in the Kit panel.
   - The STL zip has one STL per baseplate piece and per bin size, a pin-fit test, and `parts-list.txt`.
   - The 3MF is a Bambu Studio / OrcaSlicer project with every part, in its quantity, packed onto named
@@ -151,6 +151,22 @@ stand over a scoop, but tabs can't overlap each other or stand in front of a div
 ⌘K, the Bin menu and the right-click menu add one where it fits first. Plans from before format 6
 keep their tab on the back wall and scoop on the front wall. The kit names bins by their insides,
 e.g. `bin-2x2x6-3div-tab-scoop.stl` or `bin-2x1x3-2tab.stl`.
+
+Tool pockets: "Add pocket from SVG…" in the bin editor's inspector (also ⌘K, the Bin menu and the
+right-click menu), or an SVG dropped on the view, reads a traced tool outline: Tracefinity's
+`tool.svg`, Tooltrace or an Inkscape drawing in mm or px with a viewBox (polygons, paths with curves
+and arcs, rects, circles, transforms; shapes filled white are holes through the tool and stand as
+islands). Open paths and files with several separate outlines are turned away with the reason. The bin fills solid to 1 mm under its lip and
+the outline, grown by a clearance (0.5 mm by default), is cut 12 mm deep (it stops at the bin's
+floor, which stays 1.2 mm thick: the depth stepper stops there and says so). Every pocket has at least one finger hole, 20 mm across by default and centred on the
+pocket's edge, that goes 3 mm deeper than the pocket where the floor allows. Drag a pocket to move
+it (half-millimetre steps; its middle snaps to the bin's middle lines and its edges to the walls'
+clearance within 2 mm) and a finger hole to slide it round the edge; a pocket dragged into a wall
+or another pocket draws red with the reason on the hint line, and is refused on release; the inspector sets depth, clearance, turn, finger
+hole size, adds finger holes (the last one can't be removed) and deletes the pocket. With no bin
+picked, the pocket gets a new bin sized for it. A pocket that already runs into the walls (a bin
+made smaller) shows red and is cut short there; it never cuts the walls or floor. The kit names such bins by the tool, e.g.
+`bin-4x1x4-pocket-wrench.stl`.
 
 Bins can also grow into the frame's partial cells (KrissGrab's spacerless extensions): push a bin
 one cell past a padded edge, ⌥-drag its side out to the plate's edge, or step its width/depth past

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A 13 mm combination wrench's outline, about 146 x 28 mm, drawn the way a traced tool.svg is:
+     black shapes are the tool, white ones holes through it. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="150mm" height="40mm" viewBox="0 0 150 40">
+  <circle cx="17" cy="20" r="14" fill="black"/>
+  <path d="M 17,14 L 132,15.5 L 132,24.5 L 17,26 Z" fill="black"/>
+  <circle cx="134" cy="20" r="12" fill="black"/>
+  <path d="M 0,13.5 L 17,15.5 L 17,24.5 L 0,26.5 Z" fill="white"/>
+  <circle cx="134" cy="20" r="7" fill="white"/>
+</svg>

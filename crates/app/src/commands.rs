@@ -28,6 +28,7 @@ pub enum Cmd {
     EditInside,
     AddTab,
     AddScoop,
+    AddPocket,
     View3d,
     ViewTop,
     ViewSide,
@@ -38,7 +39,7 @@ pub enum Cmd {
 }
 
 impl Cmd {
-    pub const ALL: [Cmd; 27] = [
+    pub const ALL: [Cmd; 28] = [
         Cmd::NewProject,
         Cmd::Projects,
         Cmd::Save,
@@ -59,6 +60,7 @@ impl Cmd {
         Cmd::EditInside,
         Cmd::AddTab,
         Cmd::AddScoop,
+        Cmd::AddPocket,
         Cmd::View3d,
         Cmd::ViewTop,
         Cmd::ViewSide,
@@ -90,6 +92,7 @@ impl Cmd {
             Cmd::EditInside => "Edit Inside",
             Cmd::AddTab => "Add Label Tab",
             Cmd::AddScoop => "Add Scoop",
+            Cmd::AddPocket => "Add Tool Pocket from SVG…",
             Cmd::View3d => "View: 3D",
             Cmd::ViewTop => "View: Top",
             Cmd::ViewSide => "View: Side",
@@ -121,7 +124,7 @@ impl Cmd {
             Cmd::Rotate => "R",
             Cmd::Delete => "⌫",
             Cmd::EditInside => "↵",
-            Cmd::AddTab | Cmd::AddScoop => "",
+            Cmd::AddTab | Cmd::AddScoop | Cmd::AddPocket => "",
             Cmd::View3d => "⌘1",
             Cmd::ViewTop => "⌘2",
             Cmd::ViewSide => "⌘3",
@@ -172,7 +175,13 @@ impl Cmd {
             | Cmd::Export
             | Cmd::OpenInSlicer => "File",
             Cmd::Undo | Cmd::Redo => "Edit",
-            Cmd::Duplicate | Cmd::Rotate | Cmd::Delete | Cmd::EditInside | Cmd::AddTab | Cmd::AddScoop => "Bin",
+            Cmd::Duplicate
+            | Cmd::Rotate
+            | Cmd::Delete
+            | Cmd::EditInside
+            | Cmd::AddTab
+            | Cmd::AddScoop
+            | Cmd::AddPocket => "Bin",
             Cmd::View3d | Cmd::ViewTop | Cmd::ViewSide | Cmd::Frame | Cmd::Reset | Cmd::Palette => "View",
             Cmd::Shortcuts => "Help",
         }
@@ -225,6 +234,7 @@ impl Cmd {
             Cmd::Duplicate => s.duplicate_selected(),
             Cmd::Rotate => s.rotate_selected(),
             Cmd::Delete if s.editing.is_some() && s.item.is_some() => s.delete_item(),
+            Cmd::Delete if s.editing.is_some() && s.pocket.is_some() => s.delete_pocket(),
             Cmd::Delete => s.delete_selected(),
             Cmd::EditInside => {
                 if let Some(id) = s.selected {
@@ -233,6 +243,7 @@ impl Cmd {
             }
             Cmd::AddTab => s.add_item(gridplanner_core::ItemKind::Tab),
             Cmd::AddScoop => s.add_item(gridplanner_core::ItemKind::Scoop),
+            Cmd::AddPocket => panels::import_pocket(s, tx),
             Cmd::View3d if s.editing.is_some() => s.bin_view(false),
             Cmd::ViewTop if s.editing.is_some() => s.bin_view(true),
             Cmd::View3d => s.camera(Preset::Iso),
@@ -494,5 +505,73 @@ mod tests {
         s.item = Some((gridplanner_core::ItemKind::Tab, 0));
         s.delete_item();
         assert!(s.plan().bin(id).unwrap().inside.tabs.is_empty());
+    }
+
+    #[test]
+    fn tool_pockets_get_a_bin_and_always_keep_a_finger_hole() {
+        let svg =
+            r#"<svg width="62mm" height="22mm" viewBox="0 0 62 22"><polygon points="1,1 61,1 61,21 1,21"/></svg>"#;
+        let mut s = State::new(gridplanner_core::Plan::default());
+        s.add_pocket_svg("/tmp/wrench.svg", "<html/>");
+        assert!(s.plan().bins.is_empty());
+        assert!(s.status.as_deref().unwrap_or("").contains("isn't an SVG"), "{:?}", s.status);
+
+        // With no bin picked, the pocket gets a bin made for it, and the editor opens on it.
+        s.add_pocket_svg("/tmp/wrench.svg", svg);
+        let id = s.selected.unwrap();
+        assert_eq!(s.editing, Some(id));
+        assert_eq!(s.pocket, Some(0));
+        let b = s.plan().bin(id).unwrap();
+        assert_eq!((b.w, b.d, b.h), (2, 1, 4));
+        let q = &b.inside.pockets[0];
+        assert_eq!((q.name.as_str(), q.fingers.len()), ("wrench", 1));
+        assert!(q.fits(&s.plan().footprint(b)));
+        assert!(s.status.as_deref().unwrap_or("").starts_with("Made Bin"), "{:?}", s.status);
+        let palette: Vec<String> = palette_items(&s, "pocket").into_iter().map(|i| i.title).collect();
+        assert!(palette.iter().any(|t| t.contains("Pocket from SVG")), "{palette:?}");
+
+        s.pocket_depth(3.0);
+        s.pocket_clearance(0.2);
+        s.finger_size(4.0);
+        let q = &s.plan().bin(id).unwrap().inside.pockets[0];
+        assert_eq!((q.depth, q.clearance, q.fingers[0].d), (15.0, 0.7, 24.0));
+
+        // The last finger hole stays; a second can come and go.
+        s.remove_finger();
+        assert_eq!(s.plan().bin(id).unwrap().inside.pockets[0].fingers.len(), 1);
+        assert!(s.status.as_deref().unwrap_or("").contains("at least one finger hole"), "{:?}", s.status);
+        s.add_finger();
+        assert_eq!((s.plan().bin(id).unwrap().inside.pockets[0].fingers.len(), s.finger), (2, 1));
+        s.remove_finger();
+        assert_eq!(s.plan().bin(id).unwrap().inside.pockets[0].fingers.len(), 1);
+
+        s.delete_pocket();
+        assert!(s.plan().bin(id).unwrap().inside.pockets.is_empty());
+        s.ed.undo();
+        assert_eq!(s.plan().bin(id).unwrap().inside.pockets.len(), 1);
+    }
+
+    #[test]
+    fn dropped_svgs_become_pockets_and_depth_stops_at_the_floor() {
+        let svg = include_str!("../../core/tests/fixtures/tracefinity-pliers.svg");
+        let mut s = State::new(gridplanner_core::Plan::default());
+        crate::panels::drop_pockets(&mut s, &[rune::FileHandle::from_bytes("notes.txt", b"hi".to_vec())]);
+        assert!(s.plan().bins.is_empty());
+        assert!(s.status.as_deref().unwrap_or("").contains("Drop an SVG"));
+        crate::panels::drop_pockets(&mut s, &[rune::FileHandle::from_bytes("pliers.svg", svg.as_bytes().to_vec())]);
+        let id = s.editing.unwrap();
+        let b = s.plan().bin(id).unwrap();
+        assert_eq!((b.inside.pockets.len(), b.inside.pockets[0].name.as_str()), (1, "pliers"));
+
+        // A 4u bin takes 21.05 mm at most; asking for more stops there, with the reason.
+        for _ in 0..12 {
+            s.pocket_depth(1.0);
+        }
+        let q = &s.plan().bin(id).unwrap().inside.pockets[0];
+        assert!((q.depth - gridplanner_core::Pocket::max_depth(4)).abs() < 1e-9, "{}", q.depth);
+        assert!(s.status.as_deref().unwrap_or("").contains("1.2 mm floor"), "{:?}", s.status);
+        s.pocket_depth(-1.0);
+        assert_eq!(s.plan().bin(id).unwrap().inside.pockets[0].depth, 20.0);
+        assert_eq!(s.status, None);
     }
 }

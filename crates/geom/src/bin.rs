@@ -1113,7 +1113,11 @@ fn build_with(
         cavity = compute_boolean(&cavity, &solid(&keep), OpType::Intersect).expect("cavity round the corners");
     }
     s = compute_boolean(&s, &cavity, OpType::Subtract).expect("subtract cavity");
-    let plain = if with_walls { inside.is_plain() } else { inside.tabs.is_empty() && inside.scoops.is_empty() };
+    let plain = if with_walls {
+        inside.is_plain()
+    } else {
+        inside.tabs.is_empty() && inside.scoops.is_empty() && inside.pockets.is_empty()
+    };
     if units < INSIDE_MIN_UNITS || plain {
         return mesh(&s).translate([c[0], c[1], 0.0]);
     }
@@ -1148,6 +1152,10 @@ fn build_with(
     for m in wall_items(&fp, inside, units, [f[0] - c[0], f[1] - c[1]], &joints) {
         add(solid(&m));
     }
+    // A bin with pockets is filled solid to just under its lip; the pockets are cut into it below.
+    if !inside.pockets.is_empty() {
+        add(solid(&cuboid(f[0] - c[0], f[1] - c[1], f[2] - c[0], f[3] - c[1], floor - 0.1, inside_top(units))));
+    }
     if let Some(parts) = parts {
         // Trimmed inside the walls and, over a floating side, inside its underside.
         let clip = match (&outline, &envelope) {
@@ -1166,5 +1174,55 @@ fn build_with(
         let parts = compute_boolean(&parts, &solid(&clip), OpType::Intersect).expect("trim insides");
         s = compute_boolean(&s, &parts, OpType::Add).expect("add insides");
     }
+    if let Some(cuts) = pocket_cuts(inside, units, [f[0] - c[0], f[1] - c[1]]) {
+        // Only ever the fill: the walls, floor and any risen underside keep their thickness.
+        let cuts = compute_boolean(&cuts, &cavity, OpType::Intersect).expect("trim pockets");
+        s = compute_boolean(&s, &cuts, OpType::Subtract).expect("cut pockets");
+    }
     mesh(&s).translate([c[0], c[1], 0.0])
+}
+
+/// A ring counter-clockwise.
+fn ccw(r: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let n = r.len();
+    let a: f64 = (0..n).map(|i| r[i][0] * r[(i + 1) % n][1] - r[(i + 1) % n][0] * r[i][1]).sum();
+    if a < 0.0 { r.iter().rev().copied().collect() } else { r.to_vec() }
+}
+
+/// A straight prism over a ring that may be concave, moved by `o`.
+fn ring_prism(r: &[[f64; 2]], o: [f64; 2], z0: f64, z1: f64) -> Mesh {
+    let r = ccw(r);
+    let at = |z: f64| r.iter().map(|p| [p[0] + o[0], p[1] + o[1], z]).collect();
+    loft_poly(vec![at(z0), at(z1)])
+}
+
+/// What a bin's pockets cut, footprint moved by `o`: each tool's outline grown by its clearance
+/// from its floor up past the fill (islands left standing), and its finger holes from theirs,
+/// up to `FINGER_EXTRA` deeper. None without pockets, or in a bin too short for insides.
+fn pocket_cuts(inside: &Inside, units: u32, o: [f64; 2]) -> Option<Manifold> {
+    if inside.pockets.is_empty() || units < INSIDE_MIN_UNITS {
+        return None;
+    }
+    let mut all: Option<Manifold> = None;
+    let mut add = |m: Manifold| {
+        all = Some(match all.take() {
+            None => m,
+            Some(a) => compute_boolean(&a, &m, OpType::Add).expect("union pockets"),
+        })
+    };
+    for p in &inside.pockets {
+        let [top, floor, finger] = p.levels(units);
+        for shape in p.cut() {
+            let Some((outer, holes)) = shape.split_first() else { continue };
+            let mut m = solid(&ring_prism(outer, o, floor, top + 1.0));
+            for h in holes {
+                m = subtract(&m, &ring_prism(h, o, floor - 1.0, top + 2.0));
+            }
+            add(m);
+        }
+        for r in p.finger_rings() {
+            add(solid(&ring_prism(&r, o, finger, top + 1.0)));
+        }
+    }
+    all
 }

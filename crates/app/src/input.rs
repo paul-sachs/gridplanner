@@ -63,7 +63,11 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
             s.gesture = Gesture::Pan { from: s.cam };
         }
         Phase::Down
-            if open_editor(s, d, tx) || paint_down(s, d, tx) || item_down(s, d, tx) || divider_down(s, d, tx) => {}
+            if open_editor(s, d, tx)
+                || paint_down(s, d, tx)
+                || pocket_down(s, d, tx)
+                || item_down(s, d, tx)
+                || divider_down(s, d, tx) => {}
         Phase::Down => {
             let primary = tx.button() == PointerButton::Primary;
             // While drawing dividers, drags off the bin only orbit.
@@ -165,6 +169,22 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 .unwrap_or(it);
                 s.gesture = Gesture::ItemDrag { id, kind, index, grab, u0, item, moved };
             }
+            Gesture::PocketMove { id, index, grab, moved, .. } => {
+                let Some(b) = s.plan().bin(id).cloned() else { return };
+                let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return };
+                let Some(q) = b.inside.pockets.get(index) else { return };
+                let span = s.plan().footprint(&b).span;
+                let pos = q.snapped(span, [p[0] - grab[0], p[1] - grab[1]]);
+                let moved = moved || d.dx.abs() + d.dy.abs() > 3.0;
+                s.gesture = Gesture::PocketMove { id, index, grab, pos, moved };
+            }
+            Gesture::FingerDrag { id, index, finger, moved, .. } => {
+                let Some(b) = s.plan().bin(id).cloned() else { return };
+                let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return };
+                let Some(q) = b.inside.pockets.get(index) else { return };
+                let moved = moved || d.dx.abs() + d.dy.abs() > 3.0;
+                s.gesture = Gesture::FingerDrag { id, index, finger, at: q.finger_at_near(p), moved };
+            }
             Gesture::Resize { id, handle, plane, grab, at } => {
                 let (o, dir) = crate::ray(s, d.x, d.y, d.w, d.h);
                 let Some(p) = ray_plane(o, dir, plane) else { return };
@@ -241,6 +261,16 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                         p.edit_inside(id, |inside, fp| result = inside.set_item(fp, kind, index, item));
                     });
                     s.status = result.err().map(|e| e.message().to_string());
+                }
+                Gesture::PocketMove { id, index, pos, moved: true, .. } if !d.cancelled => {
+                    drop_pocket(s, id, index, |q| q.pos = pos);
+                }
+                Gesture::FingerDrag { id, index, finger, at, moved: true } if !d.cancelled => {
+                    drop_pocket(s, id, index, |q| {
+                        if let Some(f) = q.fingers.get_mut(finger) {
+                            f.at = at;
+                        }
+                    });
                 }
                 Gesture::Paint { .. } if d.cancelled => s.ed.cancel(),
                 Gesture::Paint { .. } => s.ed.end(),
@@ -332,6 +362,67 @@ fn divider_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
     true
 }
 
+/// Lets go of a dragged pocket or finger hole: the change `f` lands, unless it would leave a
+/// pocket that was fine running into the walls or another pocket, which is refused with the
+/// reason (like a tab or scoop dropped where it can't go).
+fn drop_pocket(s: &mut State, id: u32, index: usize, f: impl FnOnce(&mut gridplanner_core::Pocket)) {
+    let Some(b) = s.plan().bin(id).cloned() else { return };
+    let Some(old) = b.inside.pockets.get(index) else { return };
+    let fp = s.plan().footprint(&b);
+    let mut new = old.clone();
+    f(&mut new);
+    let was = b.inside.pocket_problem(&fp, Some(index), old);
+    let now = b.inside.pocket_problem(&fp, Some(index), &new);
+    if let (None, Some(e)) = (was, now) {
+        s.status = Some(format!("Can't put the pocket there: {}", e.message()));
+        return;
+    }
+    s.ed.edit(|p| {
+        p.edit_inside(id, |inside, _| {
+            if let Some(q) = inside.pockets.get_mut(index) {
+                *q = new;
+            }
+        });
+    });
+    s.status = now.map(|e| format!("This pocket is cut short: {}", e.message()));
+}
+
+/// A press on a pocket in the bin editor (any tool but Paint): on a finger hole it picks it and
+/// slides it round the pocket's edge; elsewhere on the pocket it picks the pocket and drags it.
+/// Returns false off the pockets.
+fn pocket_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
+    if tx.button() != PointerButton::Primary || s.tool == crate::Tool::Paint {
+        return false;
+    }
+    let Some(b) = s.editing.and_then(|id| s.plan().bin(id)).cloned() else { return false };
+    if b.inside.pockets.is_empty() {
+        return false;
+    }
+    let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return false };
+    // The picked pocket's finger holes first, then any pocket's, then the pockets themselves.
+    let order: Vec<usize> =
+        s.pocket.into_iter().chain(0..b.inside.pockets.len()).filter(|&i| i < b.inside.pockets.len()).collect();
+    let finger = order.iter().find_map(|&i| b.inside.pockets[i].finger_near(p).map(|f| (i, f)));
+    s.item = None;
+    if let Some((index, finger)) = finger {
+        let at = b.inside.pockets[index].fingers[finger].at;
+        (s.pocket, s.finger) = (Some(index), finger);
+        s.gesture = Gesture::FingerDrag { id: b.id, index, finger, at, moved: false };
+        s.bump();
+        return true;
+    }
+    let Some(index) = order.into_iter().find(|&i| b.inside.pockets[i].hit(p)) else { return false };
+    let q = &b.inside.pockets[index];
+    if s.pocket != Some(index) {
+        s.finger = 0;
+    }
+    s.pocket = Some(index);
+    s.gesture =
+        Gesture::PocketMove { id: b.id, index, grab: [p[0] - q.pos[0], p[1] - q.pos[1]], pos: q.pos, moved: false };
+    s.bump();
+    true
+}
+
 /// A press with the Label or Scoop tool: on a tab or scoop it picks it and grabs its middle (to
 /// slide it) or an end (to resize it); in front of a wall it starts placing one across that
 /// compartment's wall, added on release. Returns false off the bin's walls, so it orbits.
@@ -393,7 +484,10 @@ fn on_pointer_move(s: &mut State, e: PointerEvent, tx: &mut Tx) {
 fn cursor(s: &State) -> Cursor {
     let handle = match s.gesture {
         Gesture::Resize { handle, .. } => Some(handle),
-        Gesture::Move { .. } | Gesture::ItemDrag { grab: Grab::Slide, .. } => return Cursor::Grabbing,
+        Gesture::Move { .. }
+        | Gesture::ItemDrag { grab: Grab::Slide, .. }
+        | Gesture::PocketMove { .. }
+        | Gesture::FingerDrag { .. } => return Cursor::Grabbing,
         Gesture::ItemDrag { .. } => return Cursor::ResizeEw,
         _ => s.hover.map(|(_, h)| h),
     };
@@ -417,6 +511,11 @@ pub fn viewport(s: &State, rect: Option<[f32; 4]>) -> El {
         .pointer_buttons([PointerButton::Secondary, PointerButton::Middle])
         .touch_drags_at_once()
         .on_drag(on_drag)
+        .on_drop_file_handles(|s: &mut State, files: &[rune::FileHandle], _: &mut Tx| {
+            crate::panels::drop_pockets(s, files);
+            s.bump();
+        })
+        .accepts_extensions(&["svg"])
         .on_pointer_move_local(on_pointer_move)
         .cursor(cursor(s))
         .on_wheel(move |s: &mut State, e: WheelEvent, _: &mut Tx| {
@@ -532,5 +631,25 @@ pub fn palette_drag(s: &mut State, d: &mut Drag, preset: BinPreset, viewport: Op
             }
             s.gesture = Gesture::Idle;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pocket_dropped_into_the_wall_stays_put_with_the_reason() {
+        let svg = include_str!("../scenes/combination-wrench.svg");
+        let mut s = State::new(gridplanner_core::Plan::default());
+        s.add_pocket_svg("wrench.svg", svg);
+        let id = s.editing.unwrap();
+        let before = s.plan().bin(id).unwrap().inside.pockets[0].pos;
+        drop_pocket(&mut s, id, 0, |q| q.pos[1] -= 8.0);
+        assert_eq!(s.plan().bin(id).unwrap().inside.pockets[0].pos, before);
+        assert!(s.status.as_deref().unwrap_or("").contains("runs into the bin's walls"), "{:?}", s.status);
+        drop_pocket(&mut s, id, 0, |q| q.pos[0] += 1.5);
+        assert_eq!(s.plan().bin(id).unwrap().inside.pockets[0].pos[0], before[0] + 1.5);
+        assert_eq!(s.status, None);
     }
 }

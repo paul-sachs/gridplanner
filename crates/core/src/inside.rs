@@ -1,11 +1,11 @@
 //! What's inside a bin: divider walls on a grid finer than a cell, label tabs and finger scoops
-//! (see `wall`).
+//! (see `wall`), and tool pockets (see `pocket`).
 //! Divider positions are in mm from the bin's front-left grid corner (its footprint's corner on
 //! the 42 mm grid), so they move with the bin.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Footprint, PITCH, WallItem};
+use crate::{Footprint, PITCH, Pocket, PocketError, WallItem};
 
 /// Divider walls are this thick, like the bin's own walls.
 pub const DIVIDER_T: f64 = 1.2;
@@ -139,6 +139,10 @@ pub struct Inside {
     /// Finger scoops, each along a stretch of outer wall (plan format 8).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scoops: Vec<WallItem>,
+    /// Tool pockets: with any, the bin is filled solid up to just under its lip and they are cut
+    /// into the fill (plan format 9).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pockets: Vec<Pocket>,
     /// Format 2-5's switch for one tab along the back wall: set only while an older plan loads,
     /// which turns it into a tab (see `Inside::migrate`).
     #[serde(rename = "label", skip_serializing)]
@@ -152,7 +156,7 @@ pub struct Inside {
 /// bin, which cells are on. Dividers are clipped to the cells that are on.
 impl Inside {
     pub fn is_plain(&self) -> bool {
-        self.dividers.is_empty() && self.tabs.is_empty() && self.scoops.is_empty()
+        self.dividers.is_empty() && self.tabs.is_empty() && self.scoops.is_empty() && self.pockets.is_empty()
     }
 
     /// The nearest grid point to `p`, inside the bin.
@@ -328,11 +332,24 @@ impl Inside {
         }
     }
 
+    /// Why `pocket`, as pocket `index` (or a new one), can't go where it is: it runs into the
+    /// walls, or overlaps another pocket.
+    pub fn pocket_problem(&self, fp: &Footprint, index: Option<usize>, pocket: &Pocket) -> Option<PocketError> {
+        if !pocket.fits(fp) {
+            return Some(PocketError::Walls);
+        }
+        let others = self.pockets.iter().enumerate().filter(|(i, _)| Some(*i) != index);
+        others.into_iter().any(|(_, o)| o.overlaps(pocket)).then_some(PocketError::Overlap)
+    }
+
     /// Moves every divider, tab and scoop by `by` mm ([x, y]), as when the footprint's corner moves out from
     /// under them. Ends that met the outer walls of a bin `span` mm across stay on the walls:
     /// a 0 end stays 0, and a far end is left past the wall for `fit` to bring back onto it.
     pub fn shift(&mut self, by: [f64; 2], span: [f64; 2]) {
         self.shift_items(by, span);
+        for p in &mut self.pockets {
+            p.pos = [p.pos[0] + by[0], p.pos[1] + by[1]];
+        }
         for d in &mut self.dividers {
             let (along, across) = if d.axis == Axis::X { (0, 1) } else { (1, 0) };
             if d.from > 1e-9 {
@@ -362,5 +379,8 @@ impl Inside {
         }
         self.merge();
         self.fit_items(fp);
+        for p in &mut self.pockets {
+            p.keep_in(span);
+        }
     }
 }

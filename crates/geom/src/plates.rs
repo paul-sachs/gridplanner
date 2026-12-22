@@ -196,6 +196,27 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
                 }
             }
         }
+        // Tool pockets by the tools' names: "pocket-wrench".
+        for q in &inside.pockets {
+            let slug: String = q
+                .name
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect::<String>()
+                .split('-')
+                .filter(|w| !w.is_empty())
+                .collect::<Vec<_>>()
+                .join("-");
+            tags.push(if slug.is_empty() { "pocket".to_string() } else { format!("pocket-{slug}") });
+            let name = if q.name.is_empty() { "a tool" } else { q.name.as_str() };
+            let fingers = q.fingers.len();
+            words.push(format!(
+                "pocket for {name} ({} mm deep, {fingers} finger hole{})",
+                fmt_mm(q.depth),
+                if fingers == 1 { "" } else { "s" }
+            ));
+        }
         let mut stem = crate::bin_name_edges(w, dd, h, ext, &edges);
         if let Some(k) = kind {
             stem = format!("{stem}-{k}");
