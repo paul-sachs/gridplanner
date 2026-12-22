@@ -2015,3 +2015,192 @@ fn the_preview_draws_dividers_with_their_bends_and_ends_rounded() {
         assert!(hy > 0.55 && hy < 0.61 + fillet, "fillet {fillet}: {:?}", pieces.bounds());
     }
 }
+
+/// The finger scoop's radius in a bin `u` units tall, and how far out from its wall's face it
+/// reaches `h` mm above the cavity floor.
+fn scoop_reach(u: u32, h: f64) -> f64 {
+    let r = gridplanner_core::SCOOP_R.min(0.75 * (inside_top(u) - CAVITY_FLOOR));
+    if h >= r { 0.0 } else { r - (r * r - (r - h) * (r - h)).sqrt() }
+}
+
+/// How far out from its wall's face a label tab reaches at height `z` in a bin `u` units tall:
+/// 14 mm down to its front edge's bottom, then back along the 45° underside.
+fn tab_reach(u: u32, z: f64) -> f64 {
+    let under = inside_top(u) - 1.2;
+    if z > inside_top(u) {
+        0.0
+    } else if z >= under {
+        gridplanner_core::TAB_DEPTH
+    } else {
+        (gridplanner_core::TAB_DEPTH - (under - z)).max(0.0)
+    }
+}
+
+/// The steepest-down normal z of the triangles inside the cavity of a 2 × 2 bin (above the floor,
+/// within the walls' faces, below the insides' top); -1 is a flat overhang, -0.707 is 45°.
+fn worst_inside_overhang(m: &Mesh, u: u32) -> f64 {
+    let face = 42.0 - 0.25 - 1.2 - 0.05;
+    let mut worst: f64 = 0.0;
+    for t in &m.tri {
+        let [a, b, c] = t.map(|i| m.pos[i]);
+        let cen = [0, 1, 2].map(|j| (a[j] + b[j] + c[j]) / 3.0);
+        if cen[2] < CAVITY_FLOOR + 0.05 || cen[2] > inside_top(u) - 0.01 || cen[0].abs() > face || cen[1].abs() > face {
+            continue;
+        }
+        let p = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let q = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        // Slivers from the booleans have no meaningful normal.
+        if l < 0.02 {
+            continue;
+        }
+        worst = worst.min(n[2] / l);
+    }
+    worst
+}
+
+#[test]
+fn overlapping_scoops_join_on_a_wall_and_run_round_a_corner() {
+    // Two scoops overlapping along the front wall build exactly like one across it; one up the
+    // left wall meets it in the corner, the two quarter-rounds mitring along the diagonal.
+    let fp = rect(2, 2);
+    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let face = 42.0 - 0.25 - 1.2;
+    let straight = [EdgeProfile::Straight; 4];
+    for f in [0.0, Print::FILLET, 2.5] {
+        for u in [3, 4, 6] {
+            let mut two = Inside::default();
+            two.add_item(&fp, ItemKind::Scoop, it(Facing::Back, 0.0, 0.0, 50.0)).unwrap();
+            two.add_item(&fp, ItemKind::Scoop, it(Facing::Back, 0.0, 30.0, 84.0)).unwrap();
+            let mut one = Inside::default();
+            one.add_item(&fp, ItemKind::Scoop, it(Facing::Back, 0.0, 0.0, 84.0)).unwrap();
+            let name = format!("2x2x{u} fillet {f}");
+            let a = bin_filleted(2, 2, u, [0.0; 4], &straight, &[], &two, f);
+            let b = bin_filleted(2, 2, u, [0.0; 4], &straight, &[], &one, f);
+            let (ca, cb) = (assert_watertight(&name, &a), check(&b));
+            assert!(close(ca.volume_mm3, cb.volume_mm3, 1e-6 * cb.volume_mm3), "{name}: {ca:?} vs {cb:?}");
+            assert_eq!(ca.triangles, cb.triangles, "{name}: built as one scoop");
+
+            let mut corner = two.clone();
+            corner.add_item(&fp, ItemKind::Scoop, it(Facing::Right, 0.0, 0.0, 84.0)).unwrap();
+            let m = bin_filleted(2, 2, u, [0.0; 4], &straight, &[], &corner, f);
+            let c = assert_watertight(&format!("{name} corner"), &m);
+            assert!(c.volume_mm3 > ca.volume_mm3 + 100.0, "{name}: the left scoop adds material");
+            for h in [1.0, 3.0] {
+                let (z, reach) = (CAVITY_FLOOR + h, scoop_reach(u, h));
+                // Past the front scoop's reach, the left scoop alone: from the left wall to its reach.
+                let row = section(&m, z, true, -face + reach + 1.5);
+                let s = run_at(&row, -41.0).unwrap_or_else(|| panic!("{name} {h}: {row:?}"));
+                assert!(close(s[1], -face + reach, 0.12), "{name} {h}: left scoop {row:?}");
+                // Inside the front scoop's reach: solid from wall to wall, through the corner.
+                let row = section(&m, z, true, -face + reach - 1.0);
+                assert_eq!(row.len(), 1, "{name} {h}: one run through the corner {row:?}");
+                // Along the diagonal: material just inside the reach, none just past it.
+                let d = section(&m, z, true, -face + reach - 0.3);
+                assert!(d.len() == 1, "{name} {h}: {d:?}");
+                let d = section(&m, z, false, -face + reach + 0.3);
+                let s = run_at(&d, -41.0).unwrap();
+                assert!(s[1] < -face + reach + 0.12, "{name} {h}: the corner isn't filled past the reach {d:?}");
+            }
+            assert!(worst_inside_overhang(&m, u) >= -(0.5f64.sqrt()) - 1e-3, "{name}: an overhang in the scoops");
+        }
+    }
+}
+
+#[test]
+fn a_label_tab_stands_over_a_scoop_and_prints_without_supports() {
+    // A tab on the front wall from 10 to 60 mm over a scoop along the whole wall, and another
+    // scoop up the left wall under the tab's corner end: the section through the tab is the
+    // tab's or the scoop's, whichever reaches farther, at every height; nothing overhangs more
+    // than the tab's 45° underside; the lip is a plain bin's.
+    let fp = rect(2, 2);
+    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let face = 42.0 - 0.25 - 1.2;
+    let straight = [EdgeProfile::Straight; 4];
+    for f in [0.0, Print::FILLET, 2.5] {
+        for u in [3, 4, 5, 6] {
+            let mut inside = Inside::default();
+            inside.add_item(&fp, ItemKind::Scoop, it(Facing::Back, 0.0, 0.0, 84.0)).unwrap();
+            inside.add_item(&fp, ItemKind::Scoop, it(Facing::Right, 0.0, 0.0, 84.0)).unwrap();
+            inside.add_item(&fp, ItemKind::Tab, it(Facing::Back, 0.0, 0.0, 60.0)).unwrap();
+            let name = format!("2x2x{u} fillet {f}");
+            let m = bin_filleted(2, 2, u, [0.0; 4], &straight, &[], &inside, f);
+            assert_watertight(&name, &m);
+            let plain = bin_filleted(2, 2, u, [0.0; 4], &straight, &[], &Inside::default(), f);
+            let floor = CAVITY_FLOOR;
+            let mut zs: Vec<f64> =
+                (0..12).map(|i| floor + 1.0 + i as f64 * (inside_top(u) - 1.5 - floor) / 11.0).collect();
+            zs.push(inside_top(u) - 0.5);
+            for z in zs {
+                let want = tab_reach(u, z).max(scoop_reach(u, z - floor));
+                // Through the tab, and past its free end at 60 mm (x 18) where only the scoop is.
+                for (x, want) in [(-10.0, want), (30.0, scoop_reach(u, z - floor))] {
+                    // The plain bin's wall there (thicker under the lip, rounded into the floor).
+                    let wall = run_at(&section(&plain, z, false, x), -41.0).unwrap()[1] + face;
+                    let want = want.max(wall);
+                    let col = section(&m, z, false, x);
+                    let s = run_at(&col, -41.0).unwrap_or_else(|| panic!("{name} z {z:.2}: {col:?}"));
+                    let got = s[1] + face;
+                    assert!(close(got, want, 0.15), "{name} x {x} z {z:.2}: reaches {got:.3}, want {want:.3}");
+                }
+            }
+            let worst = worst_inside_overhang(&m, u);
+            assert!(worst >= -(0.5f64.sqrt()) - 1e-3, "{name}: an overhang flatter than 45° ({worst:.3})");
+            for z in [u as f64 * UNIT + 1.5, u as f64 * UNIT + 4.2] {
+                let (a, b) = (slice_area(&m, z), slice_area(&plain, z));
+                assert!((a - b).abs() < 1e-6 * b, "{name} lip at {z}: {a} vs {b}");
+            }
+        }
+    }
+}
+
+#[test]
+fn overlapping_scoops_and_tabs_over_scoops_on_floating_sides() {
+    // Each floating side gets a scoop along its whole wall and another over half of it, and the
+    // first one a tab over them, with dividers running out over the sides, at every fillet
+    // radius: watertight, more material than without them, and none under the underside.
+    for f in [0.0, Print::FILLET, 2.5] {
+        for (name, [gx, gy, u], ext, edges) in floating_cases() {
+            if u < INSIDE_MIN_UNITS {
+                continue;
+            }
+            let fp = Footprint::new(gx as i32, gy as i32, ext, &[]);
+            let mut inside = Inside::default();
+            inside.dividers.push(line(Axis::X, 20.0, 0.0, fp.span[0]));
+            inside.dividers.push(line(Axis::Y, 25.0, 0.0, fp.span[1]));
+            let plain = inside.clone();
+            let mut spots = Vec::new();
+            let mut tab = true;
+            for k in 0..4 {
+                if ext[k] <= 0.0 || !edges[k].is_floating() {
+                    continue;
+                }
+                let facing = [Facing::Right, Facing::Back, Facing::Left, Facing::Front][k];
+                let run = inside.walls(&fp).into_iter().find(|r| r.outer && r.facing == facing).unwrap();
+                let whole = WallItem { facing, at: run.at, from: run.from, to: run.to };
+                let half = WallItem { to: (run.from + run.to) / 2.0 + 5.0, ..whole };
+                for (kind, it) in [(ItemKind::Scoop, whole), (ItemKind::Scoop, half)] {
+                    inside.add_item(&fp, kind, it).unwrap_or_else(|e| panic!("{name} {kind:?} {it:?}: {e:?}"));
+                }
+                if tab {
+                    inside.add_item(&fp, ItemKind::Tab, whole).unwrap_or_else(|e| panic!("{name} tab: {e:?}"));
+                    tab = false;
+                }
+                let shift =
+                    if k.is_multiple_of(2) { -(gy as f64) * 21.0 - ext[1] } else { -(gx as f64) * 21.0 - ext[0] };
+                for t in [0.25, 0.5, 0.75] {
+                    spots.push((k, run.from + t * (run.to - run.from) + shift));
+                }
+            }
+            let name = format!("{name} fillet {f}");
+            let m = bin_filleted(gx, gy, u, ext, &edges, &[], &inside, f);
+            let c = assert_watertight(&name, &m);
+            let without = check(&bin_filleted(gx, gy, u, ext, &edges, &[], &plain, f)).volume_mm3;
+            assert!(c.volume_mm3 > without + 1.0, "{name}: {} vs {without}", c.volume_mm3);
+            for (k, at) in spots {
+                assert_above_underside(&name, &m, gx, gy, u, ext, edges[k], k, at);
+            }
+        }
+    }
+}

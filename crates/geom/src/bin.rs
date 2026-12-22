@@ -803,6 +803,11 @@ fn scoop_at(u0: f64, u1: f64, face: f64, units: u32) -> Mesh {
 /// back), one at a divider to the divider's middle, and a free end stops square. On a divider's
 /// rounded parts (its `joints`, see [`layout`]) an end stops where the rounding starts: short of a
 /// free end's round, and on the outside of a bend where the arc begins.
+///
+/// Scoops that overlap or touch along one wall are built as one, so they join without seams;
+/// scoops on walls that meet in a corner are unioned, giving one continuous scoop round it (the
+/// two quarter-rounds mitre along the corner's diagonal). Tabs over scoops are unioned too: a
+/// scoop is solid down to the floor, so the union's only overhang is the tab's 45° underside.
 fn wall_items(fp: &Footprint, inside: &Inside, units: u32, off: [f64; 2], joints: &[Joint]) -> Vec<Mesh> {
     let t = DIVIDER_T / 2.0;
     // On the outside of a bend: how far short of the other wall's line an end there stops.
@@ -826,7 +831,11 @@ fn wall_items(fp: &Footprint, inside: &Inside, units: u32, off: [f64; 2], joints
     let walls = inside.walls(fp);
     let mut out = Vec::new();
     for kind in ItemKind::ALL {
-        for it in inside.items(kind) {
+        let items = match kind {
+            ItemKind::Tab => inside.tabs.clone(),
+            ItemKind::Scoop => merged(&inside.scoops),
+        };
+        for it in &items {
             let run = walls.iter().find(|r| {
                 r.facing == it.facing && (r.at - it.at).abs() < 1e-6 && it.from >= r.from - 1e-6 && it.to <= r.to + 1e-6
             });
@@ -849,6 +858,24 @@ fn wall_items(fp: &Footprint, inside: &Inside, units: u32, off: [f64; 2], joints
                 ItemKind::Scoop => scoop_at(u0, u1, v, units),
             };
             out.push(turned(m, it.facing));
+        }
+    }
+    out
+}
+
+/// Items on the same wall line that overlap or touch, joined into one run each.
+fn merged(items: &[WallItem]) -> Vec<WallItem> {
+    let mut sorted = items.to_vec();
+    sorted.sort_by(|a, b| {
+        (a.facing as u8, a.at, a.from).partial_cmp(&(b.facing as u8, b.at, b.from)).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut out: Vec<WallItem> = Vec::new();
+    for it in sorted {
+        match out.last_mut() {
+            Some(o) if o.facing == it.facing && (o.at - it.at).abs() < 1e-6 && it.from <= o.to + 1e-6 => {
+                o.to = o.to.max(it.to)
+            }
+            _ => out.push(it),
         }
     }
     out

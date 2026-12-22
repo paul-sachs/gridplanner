@@ -342,7 +342,7 @@ fn item_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
     }
     let Some(b) = s.editing.and_then(|id| s.plan().bin(id)).cloned() else { return false };
     let Some(p) = bin_point(s, &b, d.x, d.y, d.w, d.h) else { return false };
-    if let Some((k, index)) = b.inside.item_near(p) {
+    if let Some((k, index)) = b.inside.item_near_of(&[kind], p) {
         let it = b.inside.items(k)[index];
         let u = (WallItem::local(it.facing, it.at, p).0 * 2.0).round() / 2.0;
         let reach = END_GRAB.min(it.width() / 4.0);
@@ -358,22 +358,25 @@ fn item_down(s: &mut State, d: &Drag, tx: &Tx) -> bool {
         s.bump();
         return true;
     }
-    let fp = s.plan().footprint(&b);
-    let Some(item) = b.inside.item_at(&fp, kind, p) else { return false };
+    let slop = crate::slop_at(s, &b, d.x, d.y, d.w, d.h);
+    let Some(place) = crate::placement(s, &b, kind, p, slop) else { return false };
     s.item = None;
-    s.gesture = Gesture::ItemPlace { id: b.id, kind, item };
+    s.gesture = Gesture::ItemPlace { id: b.id, kind, item: place.item };
     true
 }
 
 /// With ⌥ held, marks the side or top of the bin under the pointer that an ⌥-drag would resize.
 /// With the Label or Scoop tool, follows the pointer over the bin to show the wall a click uses.
 fn on_pointer_move(s: &mut State, e: PointerEvent, tx: &mut Tx) {
-    let pointer = match s.editing.and_then(|id| s.plan().bin(id)) {
-        Some(b) if s.tool.item().is_some() && s.gesture == Gesture::Idle => bin_point(s, b, e.x, e.y, e.w, e.h),
-        _ => None,
+    let (pointer, slop) = match s.editing.and_then(|id| s.plan().bin(id)) {
+        Some(b) if s.tool.item().is_some() && s.gesture == Gesture::Idle => {
+            (bin_point(s, b, e.x, e.y, e.w, e.h), crate::slop_at(s, b, e.x, e.y, e.w, e.h))
+        }
+        _ => (None, s.slop),
     };
     if pointer != s.pointer {
         s.pointer = pointer;
+        s.slop = slop;
         s.bump();
     }
     let hover = if tx.mods().alt && s.gesture == Gesture::Idle {

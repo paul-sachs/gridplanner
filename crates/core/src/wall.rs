@@ -16,6 +16,9 @@ pub const SCOOP_R: f64 = 12.0;
 pub const ITEM_MARGIN: f64 = 5.0;
 /// The narrowest tab or scoop, mm.
 pub const ITEM_MIN: f64 = 10.0;
+/// An end comes onto another tab's or scoop's end on the same wall within this, mm, so a tab
+/// lines up over a scoop.
+pub const ITEM_SNAP: f64 = 2.0;
 /// From a wall's line (an outer wall's grid edge, a divider's centre line) to about where its
 /// face is: room checks measure from the line.
 const FACE: f64 = 1.5;
@@ -222,6 +225,16 @@ impl WallRun {
     }
 }
 
+/// How a candidate wall ranks for a click (see `Inside::place_near`): lower is better.
+type Rank = (bool, bool, f64, bool, f64);
+
+/// What a click with the Label or Scoop tool would add, and whether it can go there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub item: WallItem,
+    pub result: Result<(), ItemError>,
+}
+
 /// Why a tab or scoop can't go where it was put.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ItemError {
@@ -236,7 +249,7 @@ pub enum ItemError {
     NoRoom,
     /// A divider stands where it would reach.
     Divider,
-    /// It would overlap another tab or scoop.
+    /// It would overlap another label tab. (Scoops overlap each other and tabs freely.)
     Overlap,
 }
 
@@ -249,13 +262,19 @@ impl ItemError {
             ItemError::NearCorner => "Run it right into the corner, or leave at least 5 mm.",
             ItemError::NoRoom => "There isn't room in front of that wall.",
             ItemError::Divider => "A divider stands in the way there.",
-            ItemError::Overlap => "That overlaps another tab or scoop.",
+            ItemError::Overlap => "That overlaps another label tab.",
         }
     }
 }
 
 fn overlap(a: [f64; 4], b: [f64; 4]) -> bool {
     a[0].max(b[0]) < a[2].min(b[2]) - EPS && a[1].max(b[1]) < a[3].min(b[3]) - EPS
+}
+
+/// Whether two label tabs overlap, which they may not. Scoops overlap anything: they are solid
+/// down to the floor, so a union with them adds no overhang.
+fn clash(a: &WallItem, b: &WallItem) -> Option<ItemError> {
+    overlap(a.rect(TAB_DEPTH), b.rect(TAB_DEPTH)).then_some(ItemError::Overlap)
 }
 
 /// Whether a rectangle lies in the footprint, over cells that are all on.
@@ -394,10 +413,81 @@ impl Inside {
         Some(WallItem { facing: r.facing, at: r.at, from, to })
     }
 
+    /// What a click at `p` with the Label or Scoop tool adds, forgivingly: the stretch of wall the
+    /// point stands in front of (as [`Inside::item_at`]) or, failing that, the nearest one within
+    /// `slop` mm of it (over the rim, past a wall's end, in the middle of a compartment). The item
+    /// runs across the compartment's wall, leaving out what other label tabs already cover there,
+    /// with its ends snapped. A placeable item wins over one that can't go, and one the point stands
+    /// in front of over one it is only near; an item that can't go comes with the reason.
+    pub fn place_near(&self, fp: &Footprint, kind: ItemKind, p: [f64; 2], slop: f64) -> Option<Placement> {
+        let mut best: Option<(Rank, Placement)> = None;
+        for r in self.walls_for(fp, kind) {
+            let (u, v) = WallItem::local(r.facing, r.at, p);
+            let du = (r.from - u).max(u - r.to).max(0.0);
+            let dv = (-2.0 - v).max(v - (kind.reach() + FACE)).max(0.0);
+            // A divider's face doesn't reach through the outer walls.
+            let out =
+                if r.outer { 0.0 } else { (-p[0]).max(p[0] - fp.span[0]).max(-p[1]).max(p[1] - fp.span[1]).max(0.0) };
+            let d = du.hypot(dv).max(out);
+            if d > slop.max(0.0) + EPS {
+                continue;
+            }
+            let it = self.snap_item(fp, self.default_item(kind, &r, u));
+            let result = self.check_item(fp, kind, &it, None);
+            // Lower sorts first: in front of it and placeable, in front of it, near it and
+            // placeable; then nearer, then on the side the wall faces (a divider's two faces),
+            // then nearer its line.
+            let key = (d > EPS, result.is_err(), d, v < 0.0, v.abs());
+            if best.as_ref().is_none_or(|(k, _)| key < *k) {
+                best = Some((key, Placement { item: it, result }));
+            }
+        }
+        best.map(|(_, pl)| pl)
+    }
+
+    /// The item a click `u` along run `r` adds: across the compartment there, less any stretch
+    /// other label tabs already take (for a tab), keeping the free part `u` is in or nearest.
+    fn default_item(&self, kind: ItemKind, r: &WallRun, u: f64) -> WallItem {
+        let [a, b] = r.span_at(u);
+        let full = WallItem { facing: r.facing, at: r.at, from: a, to: b };
+        if kind != ItemKind::Tab {
+            return full;
+        }
+        let (k0, k1) = if r.facing.axis() == Axis::X { (0, 2) } else { (1, 3) };
+        let mut free = vec![[a, b]];
+        for o in &self.tabs {
+            if clash(&full, o).is_none() {
+                continue;
+            }
+            let q = o.rect(TAB_DEPTH);
+            let (lo, hi) = (q[k0], q[k1]);
+            free = free
+                .into_iter()
+                .flat_map(|[x, y]| [[x, y.min(lo)], [x.max(hi), y]])
+                .filter(|[x, y]| y - x > EPS)
+                .collect();
+        }
+        let gap = free.into_iter().filter(|[x, y]| y - x >= ITEM_MIN - EPS).min_by(|g, h| {
+            let dist = |[x, y]: [f64; 2]| (x - u).max(u - y).max(0.0);
+            dist(*g).total_cmp(&dist(*h))
+        });
+        match gap {
+            Some([x, y]) => WallItem { from: x, to: y, ..full },
+            None => full,
+        }
+    }
+
     /// The tab or scoop whose footprint holds `p` (within 1 mm), the one nearest its wall first.
     pub fn item_near(&self, p: [f64; 2]) -> Option<(ItemKind, usize)> {
-        ItemKind::ALL
-            .into_iter()
+        self.item_near_of(&ItemKind::ALL, p)
+    }
+
+    /// [`Inside::item_near`] among the `kinds` given: the Label tool grabs tabs and places over
+    /// scoops, and the Scoop tool the other way round.
+    pub fn item_near_of(&self, kinds: &[ItemKind], p: [f64; 2]) -> Option<(ItemKind, usize)> {
+        kinds
+            .iter()
+            .copied()
             .flat_map(|k| self.items(k).iter().enumerate().map(move |(i, it)| (k, i, it)))
             .filter_map(|(k, i, it)| {
                 let r = it.rect(k.reach());
@@ -457,10 +547,12 @@ impl Inside {
                 }
             }
         }
-        for k in ItemKind::ALL {
-            for (i, o) in self.items(k).iter().enumerate() {
-                if Some((k, i)) != except && overlap(rect, o.rect(k.reach())) {
-                    return Err(ItemError::Overlap);
+        if kind == ItemKind::Tab {
+            for (i, o) in self.tabs.iter().enumerate() {
+                if Some((ItemKind::Tab, i)) != except
+                    && let Some(e) = clash(it, o)
+                {
+                    return Err(e);
                 }
             }
         }
@@ -508,7 +600,8 @@ impl Inside {
 
     /// Adds a tab or scoop where it fits best without a click to say where: the classic spot
     /// (back wall for a tab, front wall for a scoop), else the first free compartment along an
-    /// outer wall.
+    /// outer wall; a spot clear of every other tab and scoop first, then (for a scoop) one under
+    /// a tab or over another scoop.
     pub fn add_anywhere(&mut self, fp: &Footprint, kind: ItemKind) -> Result<usize, ItemError> {
         let mut tries: Vec<WallItem> = Inside::classic(fp, kind).into_iter().collect();
         let mut runs = self.walls_for(fp, kind);
@@ -521,6 +614,16 @@ impl Inside {
                 tries.push(WallItem { facing: r.facing, at: r.at, from: w[0].at, to: w[1].at });
             }
         }
+        let clear = |inside: &Inside, it: &WallItem| {
+            let r = inside.snap_item(fp, *it).rect(kind.reach());
+            ItemKind::ALL.iter().all(|&k| inside.items(k).iter().all(|o| !overlap(r, o.rect(k.reach()))))
+        };
+        let free: Vec<WallItem> = tries.iter().copied().filter(|it| clear(self, it)).collect();
+        for it in free {
+            if let Ok(i) = self.add_item(fp, kind, it) {
+                return Ok(i);
+            }
+        }
         let mut err = ItemError::NotOnWall;
         for it in tries {
             match self.add_item(fp, kind, it) {
@@ -531,24 +634,77 @@ impl Inside {
         Err(err)
     }
 
+    /// The ends of the other tabs and scoops on item `i`'s wall, for its ends to line up with.
+    fn other_ends(&self, kind: ItemKind, i: usize, it: &WallItem) -> Vec<f64> {
+        ItemKind::ALL
+            .into_iter()
+            .flat_map(|k| self.items(k).iter().enumerate().map(move |(j, o)| (k, j, o)))
+            .filter(|&(k, j, o)| (k, j) != (kind, i) && o.facing == it.facing && (o.at - it.at).abs() < EPS)
+            .flat_map(|(_, _, o)| [o.from, o.to])
+            .collect()
+    }
+
+    /// `u` pulled onto a corner within the margin, else onto another item's end within
+    /// `ITEM_SNAP`.
+    fn snap_to(run: &WallRun, ends: &[f64], u: f64) -> f64 {
+        let s = run.snap_end(u);
+        if (s - u).abs() > 1e-9 {
+            return s;
+        }
+        ends.iter()
+            .copied()
+            .filter(|e| (e - u).abs() < ITEM_SNAP && *e >= run.from - EPS && *e <= run.to + EPS)
+            .min_by(|a, b| (a - u).abs().total_cmp(&(b - u).abs()))
+            .unwrap_or(u)
+    }
+
     /// Item `i` slid `by` mm along its wall at the same width, kept on its wall, and pulled onto a
-    /// corner that an end comes within the margin of.
+    /// corner that an end comes within the margin of (or another item's end within `ITEM_SNAP`).
     pub fn slid(&self, fp: &Footprint, kind: ItemKind, i: usize, by: f64) -> Option<WallItem> {
         let it = *self.items(kind).get(i)?;
         let Some(run) = self.run_of(fp, &it) else { return Some(it) };
+        let ends = self.other_ends(kind, i, &it);
         let w = it.width();
         let from = (it.from + by).clamp(run.from, (run.to - w).max(run.from));
-        let (a, b) = (run.snap_end(from), run.snap_end(from + w));
+        let (a, b) = (Self::snap_to(&run, &ends, from), Self::snap_to(&run, &ends, from + w));
         let shift = if (a - from).abs() > 1e-9 { a - from } else { b - (from + w) };
         Some(WallItem { from: from + shift, to: from + w + shift, ..it })
     }
 
+    /// Item `i` nudged from the keyboard: slid `by` mm along its wall, or with `resize` its far
+    /// end moved `by` mm. An end on a corner steps straight past the margin, so small steps can
+    /// leave a corner as well as reach one; a step that changes nothing gives `None`.
+    pub fn nudged(&self, fp: &Footprint, kind: ItemKind, i: usize, by: f64, resize: bool) -> Option<WallItem> {
+        let it = *self.items(kind).get(i)?;
+        let run = self.run_of(fp, &it)?;
+        let on = |u: f64| run.stops.iter().any(|s| (s.at - u).abs() < EPS && s.kind != StopKind::Free);
+        // Leaving a corner or divider, a short step jumps the margin.
+        let step = |u: f64| if on(u) && by.abs() < ITEM_MARGIN { by.signum() * ITEM_MARGIN } else { by };
+        let next = if resize {
+            let to = run.snap_end((it.to + step(it.to)).clamp(run.from, run.to));
+            WallItem { to: to.max((it.from + ITEM_MIN).min(run.to)), ..it }
+        } else {
+            let (lead, trail) = if by > 0.0 { (it.to, it.from) } else { (it.from, it.to) };
+            let by = if on(lead) || on(trail) { step(if on(lead) { lead } else { trail }) } else { by };
+            let w = it.width();
+            let from = (it.from + by).clamp(run.from, (run.to - w).max(run.from));
+            // The leading end is pulled forward onto a corner or divider within the margin.
+            let lead = if by > 0.0 { from + w } else { from };
+            let ahead = run.snap_end(lead) - lead;
+            let shift = if ahead * by > 1e-9 { ahead } else { 0.0 };
+            WallItem { from: from + shift, to: from + w + shift, ..it }
+        };
+        ((next.from - it.from).abs() > 1e-9 || (next.to - it.to).abs() > 1e-9).then_some(next)
+    }
+
     /// Item `i` with one end (its `to` end when `far`) moved to `u` along its wall, snapped to a
-    /// corner within the margin, at least the narrowest width.
+    /// corner within the margin (or another item's end within `ITEM_SNAP`), at least the
+    /// narrowest width.
     pub fn stretched(&self, fp: &Footprint, kind: ItemKind, i: usize, far: bool, u: f64) -> Option<WallItem> {
         let it = *self.items(kind).get(i)?;
         let Some(run) = self.run_of(fp, &it) else { return Some(it) };
-        let u = run.snap_end(u.clamp(run.from, run.to));
+        let ends = self.other_ends(kind, i, &it);
+        let u = Self::snap_to(&run, &ends, u.clamp(run.from, run.to));
         Some(if far {
             WallItem { to: u.max((it.from + ITEM_MIN).min(run.to)), ..it }
         } else {
@@ -631,7 +787,7 @@ impl Inside {
                 let from = run.snap_end(it.from.max(run.from));
                 let to = run.snap_end(it.to.min(run.to));
                 let it = WallItem { at: run.at, from, to, ..it };
-                let clash = kept.iter().any(|o| overlap(o.rect(kind.reach()), it.rect(kind.reach())));
+                let clash = kind == ItemKind::Tab && kept.iter().any(|o| clash(o, &it).is_some());
                 if it.width() >= ITEM_MIN - 1e-6 && !clash {
                     kept.push(it);
                 }

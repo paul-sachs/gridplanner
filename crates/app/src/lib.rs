@@ -12,8 +12,8 @@ mod view3d;
 mod web;
 
 use gridplanner_core::{
-    Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, Footprint, ItemKind, LIP, LONG_LINK, PITCH, Pad, Plan,
-    Print, Printer, UNIT, Units, WallItem, from_link, session_from_json, session_to_json, share_link,
+    Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, Footprint, ItemKind, LIP, LONG_LINK, PITCH, Pad,
+    Placement, Plan, Print, Printer, UNIT, Units, WallItem, from_link, session_from_json, session_to_json, share_link,
 };
 use gridplanner_render3d::{Camera, MAX_PITCH, MIN_PITCH, Preset, Vec3, ray_plane_y};
 use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, TextEdit, Tx, el};
@@ -342,6 +342,9 @@ pub struct State {
     /// Where the pointer is over the bin being edited (mm on its divider-top plane), while the
     /// Label or Scoop tool shows which wall a click would use.
     pub pointer: Option<[f64; 2]>,
+    /// How far (mm on that plane) the pointer may be from a wall for a click to still find it:
+    /// `HOVER_PX` screen points at the current zoom.
+    pub slop: f64,
     pub cam_before: Option<Camera>,
     /// Bumped when the camera should fly to `cam` on a spring (entering or leaving the bin
     /// editor, a preset) instead of following it closely.
@@ -400,6 +403,7 @@ impl State {
             tool: Tool::Walls,
             item: None,
             pointer: None,
+            slop: 0.0,
             cam_before: None,
             fly: 0,
             hover: None,
@@ -874,6 +878,39 @@ pub fn inside_plane(_plan: &Plan, b: &Bin) -> f32 {
     (BIN_REST_Z + b.z as f64 * UNIT + gridplanner_geom::inside_top(b.h)) as f32
 }
 
+/// How near, in screen points, the pointer must come to a wall for the Label or Scoop tool to
+/// find it.
+pub const HOVER_PX: f64 = 28.0;
+
+/// The pointer's reach in mm on a bin's divider-top plane at viewport point (x, y): `HOVER_PX`
+/// at the zoom there, at most 30 mm.
+pub fn slop_at(s: &State, b: &Bin, x: f32, y: f32, w: f32, h: f32) -> f64 {
+    let (Some(p), Some(q), Some(r)) =
+        (bin_point(s, b, x, y, w, h), bin_point(s, b, x + 1.0, y, w, h), bin_point(s, b, x, y + 1.0, w, h))
+    else {
+        return 0.0;
+    };
+    let per_px = ((q[0] - p[0]).hypot(q[1] - p[1]) + (r[0] - p[0]).hypot(r[1] - p[1])) / 2.0;
+    (HOVER_PX * per_px).min(30.0)
+}
+
+/// What a click with the Label or Scoop tool at viewport point (x, y) on bin `id` would do: add
+/// the tab or scoop given (with whether it can go there), or nothing when it lands on one of the
+/// same kind (which it grabs) or no wall is within reach.
+pub fn placement_at(s: &State, id: u32, kind: ItemKind, x: f32, y: f32, w: f32, h: f32) -> Option<Placement> {
+    let b = s.plan().bin(id)?;
+    let p = bin_point(s, b, x, y, w, h)?;
+    placement(s, b, kind, p, slop_at(s, b, x, y, w, h))
+}
+
+/// [`placement_at`] for a point `p` on the bin's divider-top plane and a reach `slop` mm.
+pub fn placement(s: &State, b: &Bin, kind: ItemKind, p: [f64; 2], slop: f64) -> Option<Placement> {
+    if b.inside.item_near_of(&[kind], p).is_some() {
+        return None;
+    }
+    b.inside.place_near(&s.plan().footprint(b), kind, p, slop)
+}
+
 /// Where a viewport point lands on a bin's divider-top plane, in the bin's mm.
 pub fn bin_point(s: &State, b: &Bin, x: f32, y: f32, w: f32, h: f32) -> Option<[f64; 2]> {
     let (o, d) = ray(s, x, y, w, h);
@@ -1238,6 +1275,39 @@ fn scene_editor_tabs_3d(s: &mut State) {
     s.bin_view(false);
 }
 
+/// The tall 2 × 2 (Bin 5) with scoops overlapping round its front-left corner and a label tab
+/// over them, and the Label tool's ghost for a point just past the back wall's rim.
+fn scene_editor_overlap(s: &mut State) {
+    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    s.ed.plan.edit_inside(5, |i, fp| {
+        let _ = i.add_item(fp, ItemKind::Scoop, it(gridplanner_core::Facing::Right, 0.0, 0.0, 84.0));
+        let _ = i.add_item(fp, ItemKind::Scoop, it(gridplanner_core::Facing::Back, 0.0, 30.0, 70.0));
+        let _ = i.add_item(fp, ItemKind::Tab, it(gridplanner_core::Facing::Back, 0.0, 0.0, 50.0));
+    });
+    s.edit_bin(5);
+    s.set_tool(Tool::Tab);
+    s.pointer = Some([60.0, 87.0]);
+    s.slop = 8.0;
+}
+
+fn scene_editor_overlap_3d(s: &mut State) {
+    scene_editor_overlap(s);
+    s.pointer = None;
+    s.set_tool(Tool::Walls);
+    s.bin_view(false);
+}
+
+/// The Label tool at the back wall of the tall 1 × 1 (Bin 7) with a shelf 8 mm in front of it:
+/// a red ghost, and the reason on the hint line.
+fn scene_editor_hover_bad(s: &mut State) {
+    s.ed.plan.edit_inside(7, |i, fp| {
+        let _ = i.add(fp, Divider { axis: Axis::X, at: 34.0, from: 0.0, to: 42.0 });
+    });
+    s.edit_bin(7);
+    s.set_tool(Tool::Tab);
+    s.pointer = Some([20.0, 41.0]);
+}
+
 /// The Scoop tool: only outer walls light up.
 fn scene_editor_scoops(s: &mut State) {
     s.edit_bin(6);
@@ -1441,6 +1511,9 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.bump();
         return true;
     }
+    if !(e.mods.cmd || e.mods.ctrl) && nudge_key(s, e) {
+        return true;
+    }
     if !(e.mods.cmd || e.mods.ctrl || e.mods.alt) && camera_key(s, e) {
         return true;
     }
@@ -1481,6 +1554,48 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => false,
     }
+}
+
+/// With a tab or scoop picked in the bin editor, the arrow that points along its wall on screen
+/// slides it 1 mm (⇧: 5 mm) that way, and with ⌥ moves its far end to resize it. An end on a
+/// corner steps off past the 5 mm margin, and one coming within it lands on the corner. Held keys
+/// undo as one step. Other arrows pan as usual.
+fn nudge_key(s: &mut State, e: &KeyEvent) -> bool {
+    let (Some(id), Some((kind, i))) = (s.editing, s.item) else { return false };
+    let (x, y) = match e.key {
+        Key::Left => (-1.0, 0.0),
+        Key::Right => (1.0, 0.0),
+        Key::Up => (0.0, 1.0),
+        Key::Down => (0.0, -1.0),
+        _ => return false,
+    };
+    let Some(b) = s.plan().bin(id) else { return false };
+    let Some(it) = b.inside.items(kind).get(i).copied() else { return false };
+    // On the ground, in drawer terms: world x is the drawer's x, world -z its depth.
+    let (right, up) = s.cam.screen_axes();
+    let k = right * x + up * y;
+    let k = Vec3::new(k.x, 0.0, -k.z);
+    if k.length() < 1e-3 {
+        return false;
+    }
+    let along = if it.facing.axis() == Axis::X { k.x } else { k.z } / k.length();
+    if along.abs() < 0.5 {
+        return false;
+    }
+    let by = if e.mods.shift { 5.0 } else { 1.0 } * along.signum() as f64;
+    let fp = s.plan().footprint(b);
+    let Some(next) = b.inside.nudged(&fp, kind, i, by, e.mods.alt) else {
+        s.status = Some(format!("The {} can't go further that way", kind.name()));
+        s.bump();
+        return true;
+    };
+    let mut result = Ok(());
+    s.ed.edit_coalesced("nudge-item", |p| {
+        p.edit_inside(id, |inside, fp| result = inside.set_item(fp, kind, i, next));
+    });
+    s.status = result.err().map(|e| e.message().to_string());
+    s.bump();
+    true
 }
 
 /// The camera keys: arrows or WASD pan (Shift for bigger steps), + and − zoom, F frames the
@@ -1572,6 +1687,9 @@ pub fn start() {
             ("editor-tabs", scene_editor_tabs),
             ("editor-tabs-3d", scene_editor_tabs_3d),
             ("editor-scoops", scene_editor_scoops),
+            ("editor-overlap", scene_editor_overlap),
+            ("editor-overlap-3d", scene_editor_overlap_3d),
+            ("editor-hover-bad", scene_editor_hover_bad),
             ("kit-mini", scene_kit_mini),
             ("kit-custom", scene_kit_custom),
             ("open-link", scene_open_link),

@@ -106,9 +106,19 @@ fn item_box(plan: &Plan, b: &Bin, kind: ItemKind, it: &WallItem) -> (Vec3, Vec3)
 }
 
 /// With the Label or Scoop tool: each stretch of wall it can use as a line along the wall's
-/// face, and the tab or scoop a click would add where the pointer is (red when it can't go
-/// there).
-fn item_hints(sc: &mut Scene, plan: &Plan, b: &Bin, kind: ItemKind, pointer: Option<[f64; 2]>, st: &SceneStyle) {
+/// face, and a ghost of the tab or scoop a click would add near the pointer (found within
+/// `slop` mm of a wall, see `crate::placement`), mustard when it can go there and red when it
+/// can't, with a chip giving its width (the hint line says why one can't go).
+#[allow(clippy::too_many_arguments)]
+fn item_hints(
+    sc: &mut Scene,
+    s: &State,
+    plan: &Plan,
+    b: &Bin,
+    kind: ItemKind,
+    st: &SceneStyle,
+    project: &dyn Fn(Vec3) -> Option<Vec2>,
+) {
     let o = bin_origin(plan, b);
     let fp = plan.footprint(b);
     let y = inside_plane(plan, b) + 0.3;
@@ -124,16 +134,29 @@ fn item_hints(sc: &mut Scene, plan: &Plan, b: &Bin, kind: ItemKind, pointer: Opt
         sc.line(w(p), w(q), under);
         sc.line(w(p), w(q), line);
     }
-    let Some(p) = pointer else { return };
-    if b.inside.item_near(p).is_some() {
-        return;
+    let Some(p) = s.pointer else { return };
+    let Some(place) = crate::placement(s, b, kind, p, s.slop) else { return };
+    let ok = place.result.is_ok();
+    let (lo, hi) = item_box(plan, b, kind, &place.item);
+    let fill = if ok { st.wall } else { st.bad };
+    sc.cuboid(lo, hi, flat([fill[0], fill[1], fill[2], 1.0]));
+    sc.box_edges(lo, hi, st.wall_under.with_width(1.2));
+    sc.box_edges(lo - 0.3, hi + 0.3, if ok { st.core } else { Stroke::solid(st.bad, 2.6) });
+    // The scene's lettering has digits only: the reason goes on the hint line.
+    let text = if ok { format!("{} mm", fmt_dim(place.item.width())) } else { "×".to_string() };
+    if let Some(c) = project((lo + hi) / 2.0) {
+        chip(sc, c, &text, st, !ok);
     }
-    if let Some(it) = b.inside.item_at(&fp, kind, p) {
-        let it = b.inside.snap_item(&fp, it);
-        let ok = b.inside.check_item(&fp, kind, &it, None).is_ok();
-        let (lo, hi) = item_box(plan, b, kind, &it);
-        sc.box_edges(lo, hi, if ok { st.core } else { Stroke::solid(st.bad, 2.6) });
-    }
+}
+
+/// A readout chip beside screen point `c`: mustard, or red for a reason something can't go.
+fn chip(sc: &mut Scene, c: Vec2, text: &str, st: &SceneStyle, bad: bool) {
+    let tw = gridplanner_render3d::text_width(text) * 9.0;
+    let at = c + Vec2::new(tw / 2.0 + 22.0, 0.0);
+    let half = Vec2::new(tw / 2.0 + 7.0, 9.0);
+    sc.screen_rect(at - half - 1.0, at + half + 1.0, st.readout_border);
+    sc.screen_rect(at - half, at + half, if bad { st.bad } else { st.readout });
+    sc.screen_text(at, 9.0, text, Stroke::solid(if bad { st.readout_border } else { st.readout_text }, 1.3));
 }
 
 /// A bin's mesh and the edges its line work draws.
@@ -664,7 +687,7 @@ impl View3d {
                     && room
                     && !matches!(s.gesture, Gesture::ItemDrag { .. } | Gesture::ItemPlace { .. })
                 {
-                    item_hints(&mut sc, plan, b, kind, s.pointer, &st);
+                    item_hints(&mut sc, s, plan, b, kind, &st, &project);
                 }
             }
             if s.editing == Some(b.id) && s.tool == crate::Tool::Paint {

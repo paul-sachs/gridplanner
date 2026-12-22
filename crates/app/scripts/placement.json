@@ -1,0 +1,141 @@
+{
+ "events": [
+  {
+   "t": 0.4,
+   "type": "move",
+   "x": 1021,
+   "y": 414
+  },
+  {
+   "t": 1.0,
+   "type": "mark",
+   "name": "far"
+  },
+  {
+   "t": 1.3,
+   "type": "move",
+   "x": 978,
+   "y": 414
+  },
+  {
+   "t": 1.9,
+   "type": "mark",
+   "name": "hover-rim"
+  },
+  {
+   "t": 2.1,
+   "type": "click",
+   "x": 978,
+   "y": 414
+  },
+  {
+   "t": 2.7,
+   "type": "mark",
+   "name": "placed"
+  },
+  {
+   "t": 3.0,
+   "type": "key",
+   "name": "Down",
+   "alt": true,
+   "shift": true
+  },
+  {
+   "t": 3.25,
+   "type": "key",
+   "name": "Down",
+   "alt": true,
+   "shift": true
+  },
+  {
+   "t": 3.5,
+   "type": "key",
+   "name": "Down",
+   "alt": true,
+   "shift": true
+  },
+  {
+   "t": 3.75,
+   "type": "key",
+   "name": "Down",
+   "alt": true,
+   "shift": true
+  },
+  {
+   "t": 4.0,
+   "type": "key",
+   "name": "Down",
+   "alt": true,
+   "shift": true
+  },
+  {
+   "t": 4.5,
+   "type": "mark",
+   "name": "resized"
+  },
+  {
+   "t": 4.8,
+   "type": "key",
+   "name": "Up"
+  },
+  {
+   "t": 5.1,
+   "type": "key",
+   "name": "Up"
+  },
+  {
+   "t": 5.4,
+   "type": "key",
+   "name": "Up"
+  },
+  {
+   "t": 6.0,
+   "type": "mark",
+   "name": "nudged"
+  },
+  {
+   "t": 6.3,
+   "type": "click",
+   "key": "scoop"
+  },
+  {
+   "t": 6.7,
+   "type": "move",
+   "x": 978,
+   "y": 420
+  },
+  {
+   "t": 7.0,
+   "type": "move",
+   "x": 978,
+   "y": 414
+  },
+  {
+   "t": 7.6,
+   "type": "mark",
+   "name": "scoop-under-tab"
+  },
+  {
+   "t": 7.8,
+   "type": "click",
+   "x": 978,
+   "y": 414
+  },
+  {
+   "t": 8.4,
+   "type": "mark",
+   "name": "scoop-placed"
+  },
+  {
+   "t": 8.7,
+   "type": "key",
+   "name": "1",
+   "cmd": true
+  },
+  {
+   "t": 10.4,
+   "type": "mark",
+   "name": "3d"
+  }
+ ]
+}

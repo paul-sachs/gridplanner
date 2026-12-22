@@ -426,8 +426,12 @@ mod tests {
         let b = s.plan().bin(id).unwrap();
         let walls: Vec<&str> = b.inside.tabs.iter().map(|t| t.facing.wall_name()).collect();
         assert_eq!(walls, ["back wall", "front wall"], "the second tab takes the next free wall");
-        assert!(b.inside.scoops.is_empty());
-        assert!(s.status.as_deref().unwrap_or("").starts_with("No room for a scoop"), "{:?}", s.status);
+        // Every wall is under a tab, so the scoop goes on the front wall, under that tab.
+        let scoops: Vec<&str> = b.inside.scoops.iter().map(|t| t.facing.wall_name()).collect();
+        assert_eq!(scoops, ["front wall"]);
+        assert!(s.status.as_deref().unwrap_or("").starts_with("Added a scoop"), "{:?}", s.status);
+        s.ed.undo();
+        assert!(s.plan().bin(id).unwrap().inside.scoops.is_empty());
         s.ed.undo();
         assert_eq!(s.plan().bin(id).unwrap().inside.tabs.len(), 1, "each add is one undo step");
         s.edit_bin(id);
