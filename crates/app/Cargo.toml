@@ -18,7 +18,7 @@ gridplanner-render3d = { path = "../render3d" }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "CssStyleDeclaration", "Document", "Element", "HtmlAnchorElement", "HtmlElement", "Storage", "Url", "Window", "console"] }
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "CssStyleDeclaration", "Document", "DomException", "DomStringList", "Element", "Event", "EventTarget", "HtmlAnchorElement", "HtmlElement", "IdbDatabase", "IdbFactory", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode", "Storage", "Url", "Window", "console"] }
 
 [features]
 default = ["full"]

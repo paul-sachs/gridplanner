@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use gridplanner_core::from_json;
 use gridplanner_core::{
     Bin, DividerGrid, EDGE_KINDS, EdgeProfile, ExportFormat, Issue, ItemKind, Material, PITCH, Pad, Plan, PlateLayout,
-    Print, Printer, UNIT, Units, to_json,
+    Print, Printer, Thumb, UNIT, Units, to_json,
 };
 use gridplanner_geom::{PartKind, Plate, PrintSummary, filament_weight, fmt_minutes, footprint};
 use rune::tok::type_;
@@ -293,11 +293,36 @@ pub fn titlebar(s: &State, inset: f32) -> El {
                 .child(text(format!("Bin {}", b.id)).font(type_::TITLE).color(u.text))
                 .child(chip_value(u, &plan.label(b))),
         ),
-        None => bar.child(
-            col()
+        None => {
+            // The project's name opens the projects popover; the drawer line under it opens the
+            // drawer setup.
+            let name = row()
+                .key("project-title")
+                .px(6.0)
+                .py(1.0)
+                .gap(6.0)
+                .center_y()
+                .radius(u.radius_small)
+                .fill(if s.overlay == Overlay::Projects { u.hover } else { Color::TRANSPARENT })
+                .hover(u.hover)
+                .press(u.press)
+                .focusable(true)
+                .label("Projects")
+                .help("Projects: open, new, rename, duplicate (⌘O)")
+                .on_press(|s: &mut State| s.open_projects())
+                .child(
+                    text(s.project_name())
+                        .key("project-name")
+                        .font(TextStyle::new(13.5, 600.0))
+                        .color(u.text)
+                        .max_w(260.0)
+                        .max_lines(1),
+                )
+                .child(text("⌄").font(TextStyle::new(13.5, 600.0)).color(u.muted).a11y_hidden());
+            let drawer = row()
                 .key("doc-title")
-                .px(10.0)
-                .py(4.0)
+                .px(6.0)
+                .py(1.0)
                 .radius(u.radius_small)
                 .fill(if s.overlay == Overlay::Setup { u.hover } else { Color::TRANSPARENT })
                 .hover(u.hover)
@@ -306,9 +331,11 @@ pub fn titlebar(s: &State, inset: f32) -> El {
                 .label("Drawer setup")
                 .help("Drawer, printer and baseplate setup (⌘,)")
                 .on_press(|s: &mut State| s.toggle(Overlay::Setup))
-                .child(text("Drawer  ⌄").font(TextStyle::new(13.5, 600.0)).color(u.text))
-                .child(text(drawer_line(plan)).font(MONO_SMALL).color(u.muted)),
-        ),
+                .child(text(drawer_line(plan)).font(MONO_SMALL).color(u.muted));
+            bar.child(
+                col().key("doc").px(4.0).child(row().key("doc-name").child(name).child(el().grow(1.0))).child(drawer),
+            )
+        }
     };
     let views = if s.editing.is_some() {
         let top = s.top_down();
@@ -956,7 +983,7 @@ fn title_block(s: &State, u: UiTheme) -> El {
 }
 
 /// Everything that floats over the 3D view.
-pub fn floating(s: &State, viewport: Option<[f32; 4]>, window: (f32, f32)) -> Vec<El> {
+pub fn floating(s: &State, viewport: Option<[f32; 4]>, window: (f32, f32), title_rect: Option<[f32; 4]>) -> Vec<El> {
     let u = ui();
     let mut out = Vec::new();
     let editing = s.editing.and_then(|id| s.plan().bin(id));
@@ -968,41 +995,15 @@ pub fn floating(s: &State, viewport: Option<[f32; 4]>, window: (f32, f32)) -> Ve
         out.push(inspector(s, u, b));
     }
     out.push(
-        text(hint(s).to_uppercase()).key("hint").font(TextStyle::new(11.0, 500.0).tracking(0.7)).color(u.hint).pin(
-            Some(GAP + 4.0),
-            None,
-            None,
-            Some(GAP + 4.0),
-        ),
+        text(hint(s).to_uppercase())
+            .key("hint")
+            .font(TextStyle::new(11.0, 500.0).tracking(0.7))
+            .color(u.hint)
+            .max_w((window.0 - TITLE_BLOCK_W - 3.0 * GAP - 4.0).max(0.0))
+            .max_lines(1)
+            .pin(Some(GAP + 4.0), None, None, Some(GAP + 4.0)),
     );
     out.push(title_block(s, u));
-    if let Some(msg) = &s.status {
-        out.push(
-            row()
-                .key("status")
-                .pin(Some(GAP), None, None, Some(GAP + 30.0))
-                .max_w(window.0 * 0.55)
-                .px(12.0)
-                .py(7.0)
-                .gap(10.0)
-                .center_y()
-                .radius(u.radius)
-                .fill(u.panel_solid)
-                .border(1.0, u.panel_line)
-                .child(text(msg.clone()).font(SMALL).color(u.text).wrap().grow(1.0))
-                .child(
-                    el().key("status-close")
-                        .size(20.0, 20.0)
-                        .center()
-                        .radius(4.0)
-                        .hover(u.hover)
-                        .focusable(true)
-                        .label("Dismiss")
-                        .on_press(|s: &mut State| s.status = None)
-                        .child(text("×").font(type_::BODY).color(u.muted).a11y_hidden()),
-                ),
-        );
-    }
     if let Some(field) = &s.link {
         out.push(link_popover(u, field));
     }
@@ -1028,10 +1029,94 @@ pub fn floating(s: &State, viewport: Option<[f32; 4]>, window: (f32, f32)) -> Ve
             Overlay::Export => export_panel(s, u, window),
             Overlay::Shortcuts => shortcuts(u, window),
             Overlay::Checks => checks(s, u),
+            Overlay::Projects => projects_popover(s, u, window.1),
             Overlay::None => el(),
         });
     }
+    // Over any popover and its scrim, so its Undo and close stay reachable.
+    if let Some(t) = toast(s, u, window, title_rect) {
+        out.push(t);
+    }
     out
+}
+
+/// The title block's outer width.
+const TITLE_BLOCK_W: f32 = 357.0;
+/// The widest a toast grows before its message wraps.
+const TOAST_MAX_W: f32 = 440.0;
+/// The narrowest gap beside the tray a toast squeezes into before it moves above the title block.
+const TOAST_MIN_W: f32 = 240.0;
+
+/// Where a toast goes and how wide it is, as (left, bottom, width) in window points: in the free
+/// band along the bottom between the tray (in the drawer) and the title block, centred and above
+/// the hint line; or, in a window too narrow for that band, right above the title block at its
+/// width. `want` is the width the message would like.
+pub fn toast_place(window: (f32, f32), editing: bool, title_block_top: Option<f32>, want: f32) -> (f32, f32, f32) {
+    let left = if editing { GAP } else { GAP + TRAY_W + GAP };
+    let right = window.0 - GAP - TITLE_BLOCK_W - GAP;
+    let band = right - left;
+    if band >= TOAST_MIN_W {
+        let w = want.clamp(TOAST_MIN_W.min(band), band.min(TOAST_MAX_W));
+        (left + (band - w) / 2.0, GAP + 30.0, w)
+    } else {
+        let w = TITLE_BLOCK_W.min(window.0 - 2.0 * GAP);
+        let top = title_block_top.unwrap_or(window.1 - GAP - 150.0);
+        (window.0 - GAP - w, window.1 - top + 10.0, w)
+    }
+}
+
+/// The transient message about the last action, with an Undo for a deleted project and a close
+/// button. It goes away on its own (`crate::TOAST_SECS`).
+fn toast(s: &State, u: UiTheme, window: (f32, f32), title_block: Option<[f32; 4]>) -> Option<El> {
+    let msg = s.status.as_ref()?;
+    let undo = s.undo_toast.as_deref() == Some(msg.as_str());
+    // About 6.4 points a character at this size, plus padding, the close button and Undo.
+    let want = msg.chars().count() as f32 * 6.4 + 24.0 + 30.0 + if undo { 66.0 } else { 0.0 };
+    let (x, bottom, w) = toast_place(window, s.editing.is_some(), title_block.map(|r| r[1]), want);
+    let mut t = row()
+        .key("status")
+        .pin(Some(x), None, None, Some(bottom))
+        .w(w)
+        .pl(12.0)
+        .pr(6.0)
+        .py(6.0)
+        .gap(8.0)
+        .center_y()
+        .radius(u.radius)
+        .fill(u.panel_solid)
+        .border(1.0, u.panel_line)
+        .shadow(10.0, 24.0, u.shadow)
+        .child(text(msg.clone()).key("status-text").font(SMALL).color(u.text).wrap().w(0.0).grow(1.0));
+    if undo {
+        t = t.child(
+            row()
+                .key("status-undo")
+                .h(24.0)
+                .px(10.0)
+                .center()
+                .radius(u.radius_small)
+                .border(1.0, u.accent)
+                .hover(u.hover)
+                .press(u.press)
+                .focusable(true)
+                .label("Undo")
+                .on_press(|s: &mut State| s.undo_delete_project())
+                .child(text("Undo").font(type_::LABEL).color(u.text).a11y_hidden()),
+        );
+    }
+    Some(
+        t.child(
+            el().key("status-close")
+                .size(24.0, 24.0)
+                .center()
+                .radius(4.0)
+                .hover(u.hover)
+                .focusable(true)
+                .label("Dismiss")
+                .on_press(|s: &mut State| s.status = None)
+                .child(text("×").font(type_::BODY).color(u.muted).a11y_hidden()),
+        ),
+    )
 }
 
 /// Where a share link is pasted, with Open and Cancel.
@@ -1528,6 +1613,7 @@ fn shortcuts(u: UiTheme, window: (f32, f32)) -> El {
         ("Bin menu", "Right-click a bin"),
         ("Delete", "⌫"),
         ("Undo / redo", "⌘Z / ⇧⌘Z"),
+        ("Projects", "⌘N new · ⌘O open · ⌘S save · ⇧⌘S duplicate · ⇧⌘O import"),
         ("Commands", "⌘K"),
     ];
     let w = 520.0;
@@ -1547,6 +1633,189 @@ fn shortcuts(u: UiTheme, window: (f32, f32)) -> El {
                     .child(text(how).font(SMALL).color(u.muted).wrap().grow(1.0)),
             )
         },
+    )
+}
+
+/// A top-down sketch of a drawer and its bins, `w` × `h` points at most, on the drawing's sheet.
+pub fn project_thumb(t: &Thumb, w: f32, h: f32) -> El {
+    let k = (w / t.size[0].max(1.0)).min(h / t.size[1].max(1.0));
+    let (dw, dh) = ((t.size[0] * k).max(4.0), (t.size[1] * k).max(4.0));
+    let scene = crate::theme::current().scene;
+    let ink = Color { r: 0.03, g: 0.06, b: 0.12, a: 0.55 };
+    let mut sheet = el()
+        .key("sheet")
+        .size(dw, dh)
+        .radius(2.0)
+        .fill(crate::theme::from_srgb(scene.sheet[1]))
+        .border(1.0, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.7 });
+    for (j, c) in t.cells.iter().enumerate() {
+        let [x0, y0, x1, y1] = c.rect;
+        // The drawer's front is at the bottom, as in the Top view.
+        sheet = sheet.child(
+            el().key(format!("c{j}"))
+                .absolute((x0 * k).max(0.0), (dh - y1 * k).max(0.0))
+                .size(((x1 - x0) * k).max(1.0), ((y1 - y0) * k).max(1.0))
+                .fill(swatch(c.color))
+                .border(0.5, ink),
+        );
+    }
+    el().key("thumb").size(w, h).center().child(sheet)
+}
+
+/// A small text button for a project row.
+fn row_action(u: UiTheme, key: String, label: &str, danger: bool) -> El {
+    row()
+        .key(key)
+        .h(22.0)
+        .px(7.0)
+        .center()
+        .radius(4.0)
+        .hover(u.hover)
+        .press(u.press)
+        .focusable(true)
+        .label(label.to_string())
+        .child(text(label.to_string()).font(SMALL).color(if danger { u.bad } else { u.muted }).a11y_hidden())
+}
+
+/// The project library, from the document title or ⌘O: recent projects with thumbnails, the
+/// open one marked, each with Open (a press on it), Rename, Duplicate and Delete; New and the
+/// imports below.
+fn projects_popover(s: &State, u: UiTheme, window_h: f32) -> El {
+    let left = if crate::IN_WINDOW_MENU { 60.0 } else { 80.0 };
+    let mut c = popover(u, "projects").pin(Some(left), Some(BAR_H + 6.0), None, None).w(470.0).padding(0.0);
+    let head = row()
+        .key("projects-head")
+        .w_full()
+        .px(GAP)
+        .pt(GAP)
+        .pb(10.0)
+        .center_y()
+        .child(caps(u, "Projects").grow(1.0))
+        .child(
+            primary(u, "project-new", "New project")
+                .help("An empty project with this drawer (⌘N)")
+                .on_press(|s: &mut State| s.new_project()),
+        );
+    c = c.child(head);
+    let Some(p) = &s.projects else {
+        return c.child(
+            note(u, "Projects aren't kept in this run (headless or a test).").key("projects-none").px(GAP).pb(GAP),
+        );
+    };
+    let now = crate::projects::now_ms();
+    let open = p.lib.current.as_deref();
+    let mut list = col().key("projects-list").w_full().px(8.0).pb(8.0).gap(2.0);
+    for m in p.lib.recent() {
+        let id = m.id.clone();
+        let is_open = Some(m.id.as_str()) == open;
+        let live;
+        let (thumb, bins, drawer) = if is_open {
+            live = Thumb::of(s.plan());
+            let d = s.plan().drawer;
+            (&live, s.plan().bins.len(), [d.width, d.depth, d.height])
+        } else {
+            (&m.thumb, m.bins, m.drawer)
+        };
+        let when =
+            if is_open { "Open now".to_string() } else { format!("Edited {}", crate::projects::ago(m.modified, now)) };
+        let units = s.plan().drawer.units;
+        let size = format!("{}×{}×{}", fmt_len(drawer[0], units), fmt_len(drawer[1], units), fmt_len(drawer[2], units));
+        let renaming = s.renaming.as_ref().filter(|(r, _)| *r == m.id).map(|(_, f)| f);
+        let title = match renaming {
+            Some(field) => text_input(field, type_::BODY)
+                .key("rename-input")
+                .label("Project name")
+                .color(u.text)
+                .single_line()
+                .w_full()
+                .h(26.0)
+                .align_y(rune::Align::Center)
+                .px(6.0)
+                .radius(u.radius_small)
+                .fill(u.field)
+                .border(1.0, u.chip_line)
+                .focus_border(u.accent)
+                .on_edit(|s: &mut State| {
+                    &mut s.renaming.get_or_insert_with(|| (String::new(), TextEdit::new(String::new()))).1
+                })
+                .on_submit(|s: &mut State, _: &mut Tx| s.finish_rename()),
+            None => text(m.name.clone()).key("name").font(TextStyle::new(13.0, 600.0)).color(u.text).max_lines(1),
+        };
+        let open_id = id.clone();
+        let target =
+            row().key("open").grow(1.0).w(0.0).gap(12.0).center_y().child(project_thumb(thumb, 84.0, 60.0)).child(
+                col()
+                    .key("about")
+                    .grow(1.0)
+                    .w(0.0)
+                    .gap(3.0)
+                    .child(title)
+                    .child(note(u, &format!("{when} · {}", plural(bins as i32, "bin"))))
+                    .child(text(size).font(MONO_SMALL).color(u.muted)),
+            );
+        let target = if renaming.is_some() {
+            target
+        } else {
+            target
+                .focusable(true)
+                .label(format!("Open {}", m.name))
+                .on_press(move |s: &mut State| s.open_project(&open_id))
+        };
+        let (rid, did, xid) = (id.clone(), id.clone(), id.clone());
+        let actions = col()
+            .key("actions")
+            .gap(0.0)
+            .child(if renaming.is_some() {
+                row_action(u, "rename-done".into(), "Done", false).on_press(|s: &mut State| s.finish_rename())
+            } else {
+                row_action(u, "rename".into(), "Rename", false).on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.start_rename(Some(&rid));
+                    tx.focus("rename-input", true);
+                })
+            })
+            .child(
+                row_action(u, "duplicate".into(), "Duplicate", false)
+                    .on_press(move |s: &mut State| s.duplicate_project(Some(&did))),
+            )
+            .child(
+                row_action(u, "delete".into(), "Delete", true).on_press(move |s: &mut State| s.delete_project(&xid)),
+            );
+        list = list.child(
+            row()
+                .key(format!("project-{}", m.id))
+                .w_full()
+                .padding(6.0)
+                .gap(8.0)
+                .center_y()
+                .radius(u.radius_small)
+                .fill(if is_open { u.toggled } else { Color::TRANSPARENT })
+                .border(1.0, if is_open { u.accent } else { Color::TRANSPARENT })
+                .hover(u.hover)
+                .child(target)
+                .child(actions),
+        );
+    }
+    let list_h = (window_h - BAR_H - 170.0).clamp(150.0, 520.0);
+    c.child(col().key("projects-scroll").w_full().child(list).scroll(ScrollSpec::default()).max_h(list_h)).child(
+        row()
+            .key("projects-foot")
+            .w_full()
+            .padding(GAP)
+            .gap(8.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], u.line)
+            .child(
+                button(u, "project-import", "Import plan file…", true)
+                    .help("A .gridplan.json file becomes a new project (⇧⌘O)")
+                    .on_press(|s: &mut State, tx: &mut Tx| Cmd::Import.run(s, tx)),
+            )
+            .child(
+                button(u, "project-import-link", "Import share link…", true)
+                    .help("A share link becomes a new project")
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        Cmd::OpenLink.run(s, tx);
+                        tx.focus("link-input", false);
+                    }),
+            ),
     )
 }
 
@@ -1879,43 +2148,51 @@ fn plate_row(u: UiTheme, sum: &PrintSummary, i: usize, plate: &Plate) -> El {
     row().key(format!("plate-{i}")).w_full().gap(10.0).child(thumb).child(info)
 }
 
+/// A plan file's name for the open project.
+fn plan_file_name(s: &State) -> String {
+    let safe: String =
+        s.project_name().chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '-' }).collect();
+    format!("{}.gridplan.json", safe.trim())
+}
+
 /// On the web the plan file downloads.
 #[cfg(target_arch = "wasm32")]
-pub fn save_plan(s: &mut State, _: &mut Tx) {
-    let name = "drawer.gridplan.json";
+pub fn export_plan(s: &mut State, _: &mut Tx) {
+    let name = &plan_file_name(s);
     s.status = Some(match crate::web::download(name, "application/json", to_json(s.plan()).as_bytes()) {
         Ok(()) => format!("Downloaded {name}"),
-        Err(e) => format!("Save failed: {e}"),
+        Err(e) => format!("Export failed: {e}"),
     });
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn open_plan(_: &mut State, tx: &mut Tx) {
+pub fn import_plan(_: &mut State, tx: &mut Tx) {
     tx.pick_file(
-        options("Open plan", "", "GridPlanner plan", "json"),
+        options("Import plan", "", "GridPlanner plan", "json"),
         |_: &mut State, r: FileHandleResult, _: &mut Tx| crate::web::open_picked(r),
     );
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save_plan(_: &mut State, tx: &mut Tx) {
+pub fn export_plan(s: &mut State, tx: &mut Tx) {
     tx.pick_save_file(
-        options("Save plan", "drawer.gridplan.json", "GridPlanner plan", "json"),
+        options("Export plan", &plan_file_name(s), "GridPlanner plan", "json"),
         |s: &mut State, r: FileHandleResult, _: &mut Tx| {
             let json = to_json(s.plan());
             s.status = match write_all(r, || json.into_bytes()) {
-                Ok(Some(name)) => Some(format!("Saved {name}")),
+                Ok(Some(name)) => Some(format!("Exported {name}")),
                 Ok(None) => None,
-                Err(e) => Some(format!("Save failed: {e}")),
+                Err(e) => Some(format!("Export failed: {e}")),
             };
         },
     );
 }
 
+/// Reads a plan file into a new project.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn open_plan(_: &mut State, tx: &mut Tx) {
+pub fn import_plan(_: &mut State, tx: &mut Tx) {
     tx.pick_file(
-        options("Open plan", "", "GridPlanner plan", "json"),
+        options("Import plan", "", "GridPlanner plan", "json"),
         |s: &mut State, r: FileHandleResult, _: &mut Tx| {
             let read = |r: FileHandleResult| -> Result<Option<(String, Plan)>, String> {
                 let Some(h) = r.map_err(|e| format!("{e:?}"))? else { return Ok(None) };
@@ -1924,12 +2201,9 @@ pub fn open_plan(_: &mut State, tx: &mut Tx) {
                 Ok(Some((h.name().to_string(), from_json(&text).map_err(|e| e.to_string())?)))
             };
             match read(r) {
-                Ok(Some((name, plan))) => {
-                    s.replace_plan(plan);
-                    s.status = Some(format!("Opened {name}"));
-                }
+                Ok(Some((name, plan))) => s.import_project(&crate::projects::name_from_file(&name), plan),
                 Ok(None) => {}
-                Err(e) => s.status = Some(format!("Open failed: {e}")),
+                Err(e) => s.status = Some(format!("Import failed: {e}")),
             }
         },
     );

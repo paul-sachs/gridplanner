@@ -8,10 +8,15 @@ use crate::{Overlay, State, panels};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cmd {
-    Open,
+    NewProject,
+    Projects,
     Save,
-    CopyLink,
+    DuplicateProject,
+    RenameProject,
+    Import,
     OpenLink,
+    ExportPlan,
+    CopyLink,
     Setup,
     Export,
     Undo,
@@ -32,11 +37,16 @@ pub enum Cmd {
 }
 
 impl Cmd {
-    pub const ALL: [Cmd; 21] = [
-        Cmd::Open,
+    pub const ALL: [Cmd; 26] = [
+        Cmd::NewProject,
+        Cmd::Projects,
         Cmd::Save,
-        Cmd::CopyLink,
+        Cmd::DuplicateProject,
+        Cmd::RenameProject,
+        Cmd::Import,
         Cmd::OpenLink,
+        Cmd::ExportPlan,
+        Cmd::CopyLink,
         Cmd::Setup,
         Cmd::Export,
         Cmd::Undo,
@@ -58,10 +68,15 @@ impl Cmd {
 
     pub fn title(self) -> &'static str {
         match self {
-            Cmd::Open => "Open…",
-            Cmd::Save => "Save…",
+            Cmd::NewProject => "New Project",
+            Cmd::Projects => "Open Project…",
+            Cmd::Save => "Save",
+            Cmd::DuplicateProject => "Duplicate Project",
+            Cmd::RenameProject => "Rename Project…",
+            Cmd::Import => "Import Plan File…",
+            Cmd::OpenLink => "Import Share Link…",
+            Cmd::ExportPlan => "Export Plan File…",
             Cmd::CopyLink => "Copy Share Link",
-            Cmd::OpenLink => "Open Share Link…",
             Cmd::Setup => "Drawer Setup…",
             Cmd::Export => "Export Kit…",
             Cmd::Undo => "Undo",
@@ -85,10 +100,15 @@ impl Cmd {
     /// The shortcut as shown beside it.
     pub fn keys(self) -> &'static str {
         match self {
-            Cmd::Open => "⌘O",
+            Cmd::NewProject => "⌘N",
+            Cmd::Projects => "⌘O",
             Cmd::Save => "⌘S",
-            Cmd::CopyLink => "⌥⌘C",
+            Cmd::DuplicateProject => "⇧⌘S",
+            Cmd::RenameProject => "",
+            Cmd::Import => "⇧⌘O",
             Cmd::OpenLink => "",
+            Cmd::ExportPlan => "⌥⇧⌘S",
+            Cmd::CopyLink => "⌥⌘C",
             Cmd::Setup => "⌘,",
             Cmd::Export => "⇧⌘E",
             Cmd::Undo => "⌘Z",
@@ -111,8 +131,12 @@ impl Cmd {
     /// The native menu's key equivalent.
     fn accel(self) -> Option<&'static str> {
         Some(match self {
-            Cmd::Open => "cmd+o",
+            Cmd::NewProject => "cmd+n",
+            Cmd::Projects => "cmd+o",
             Cmd::Save => "cmd+s",
+            Cmd::DuplicateProject => "shift+cmd+s",
+            Cmd::Import => "shift+cmd+o",
+            Cmd::ExportPlan => "alt+shift+cmd+s",
             Cmd::CopyLink => "alt+cmd+c",
             Cmd::Setup => "cmd+comma",
             Cmd::Export => "shift+cmd+e",
@@ -130,7 +154,17 @@ impl Cmd {
     /// The menu it lives in.
     pub fn menu(self) -> &'static str {
         match self {
-            Cmd::Open | Cmd::Save | Cmd::CopyLink | Cmd::OpenLink | Cmd::Setup | Cmd::Export => "File",
+            Cmd::NewProject
+            | Cmd::Projects
+            | Cmd::Save
+            | Cmd::DuplicateProject
+            | Cmd::RenameProject
+            | Cmd::Import
+            | Cmd::OpenLink
+            | Cmd::ExportPlan
+            | Cmd::CopyLink
+            | Cmd::Setup
+            | Cmd::Export => "File",
             Cmd::Undo | Cmd::Redo => "Edit",
             Cmd::Duplicate | Cmd::Rotate | Cmd::Delete | Cmd::EditInside | Cmd::AddTab | Cmd::AddScoop => "Bin",
             Cmd::View3d | Cmd::ViewTop | Cmd::ViewSide | Cmd::Frame | Cmd::Reset | Cmd::Palette => "View",
@@ -146,6 +180,9 @@ impl Cmd {
             Cmd::Duplicate | Cmd::Delete | Cmd::AddTab | Cmd::AddScoop => bin,
             Cmd::Rotate | Cmd::EditInside => bin && s.editing.is_none(),
             Cmd::ViewSide => s.editing.is_none(),
+            Cmd::NewProject | Cmd::Projects | Cmd::Save | Cmd::DuplicateProject | Cmd::RenameProject => {
+                s.projects.is_some()
+            }
             _ => true,
         }
     }
@@ -156,10 +193,15 @@ impl Cmd {
         }
         s.overlay = Overlay::None;
         match self {
-            Cmd::Open => panels::open_plan(s, tx),
-            Cmd::Save => panels::save_plan(s, tx),
-            Cmd::CopyLink => s.copy_share_link(tx),
+            Cmd::NewProject => s.new_project(),
+            Cmd::Projects => s.open_projects(),
+            Cmd::Save => s.save_project(),
+            Cmd::DuplicateProject => s.duplicate_project(None),
+            Cmd::RenameProject => s.start_rename(None),
+            Cmd::Import => panels::import_plan(s, tx),
             Cmd::OpenLink => s.link = Some(rune::TextEdit::new(String::new())),
+            Cmd::ExportPlan => panels::export_plan(s, tx),
+            Cmd::CopyLink => s.copy_share_link(tx),
             Cmd::Setup => s.overlay = Overlay::Setup,
             Cmd::Export => s.overlay = Overlay::Export,
             Cmd::Undo => s.undo(),
@@ -195,7 +237,11 @@ impl Cmd {
             _ if c('z') && e.mods.shift => Cmd::Redo,
             _ if c('z') => Cmd::Undo,
             _ if c('y') => Cmd::Redo,
-            _ if c('o') => Cmd::Open,
+            _ if c('n') => Cmd::NewProject,
+            _ if c('o') && e.mods.shift => Cmd::Import,
+            _ if c('o') => Cmd::Projects,
+            _ if c('s') && e.mods.shift && e.mods.alt => Cmd::ExportPlan,
+            _ if c('s') && e.mods.shift => Cmd::DuplicateProject,
             _ if c('s') => Cmd::Save,
             _ if c('c') && e.mods.alt => Cmd::CopyLink,
             _ if c(',') => Cmd::Setup,
@@ -236,6 +282,7 @@ pub enum Act {
     Add(i32, i32, u32, Vec<[i32; 2]>),
     Taller,
     Shorter,
+    OpenProject(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -319,6 +366,15 @@ pub fn palette_items(s: &State, query: &str) -> Vec<Item> {
             }
         }
     }
+    if let Some(p) = &s.projects {
+        let open = p.lib.current.as_deref();
+        for m in p.lib.recent().into_iter().filter(|m| Some(m.id.as_str()) != open) {
+            let title = format!("Open project “{}”", m.name);
+            if !query.trim().is_empty() && fuzzy(query, &title) {
+                out.push(Item { group: "Projects", title, keys: "", act: Act::OpenProject(m.id.clone()) });
+            }
+        }
+    }
     for cmd in Cmd::ALL {
         if cmd != Cmd::Palette && cmd.enabled(s) && fuzzy(query, cmd.title()) {
             out.push(Item { group: "Commands", title: cmd.title().to_string(), keys: cmd.keys(), act: Act::Cmd(cmd) });
@@ -334,6 +390,7 @@ pub fn run_item(s: &mut State, act: &Act, tx: &mut Tx) {
         Act::Add(w, d, h, off) => s.add_bin(*w, *d, *h, off),
         Act::Taller => s.resize_selected(0, 0, 1),
         Act::Shorter => s.resize_selected(0, 0, -1),
+        Act::OpenProject(id) => s.open_project(id),
     }
     s.bump();
 }
