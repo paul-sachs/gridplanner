@@ -315,8 +315,9 @@ fn one(under: vec4<f32>, own: f32, line: f32, edge: f32, tint: vec4<f32>, col: v
         let line = near(p, u.selected1.w * s);
         // Round what is hidden, faintly.
         c = over(c, u.selected1.rgb, u.edge1.y * line.a * (1.0 - own.a) * (1.0 - line.r));
-        // (On what can't be where it is the red stays.)
-        let tint = vec4<f32>(u.selected0.rgb, u.selected0.a * (1.0 - own.b));
+        // (A whole bin, which shows through what hides it, is tinted less than a part of one. On
+        // what can't be where it is the red stays.)
+        let tint = vec4<f32>(u.selected0.rgb, mix(u.selected0.a, u.edge1.z, own.a) * (1.0 - own.b));
         c = one(c, own.r, line.r, any.r, tint, u.selected1);
     }
     return c;
@@ -941,7 +942,7 @@ impl Viewport3d {
             tint(&st.invalid),
             line(&st.invalid),
             st.highlight_edge.col,
-            [st.highlight_edge.width, st.highlight_hidden, 0.0, 0.0],
+            [st.highlight_edge.width, st.highlight_hidden, st.selected_bin_tint, 0.0],
         ];
         for (k, r) in rows.iter().enumerate() {
             u[32 + k * 4..36 + k * 4].copy_from_slice(r);

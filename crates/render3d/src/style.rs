@@ -88,6 +88,9 @@ pub struct SceneStyle {
     pub invalid: Highlight,
     pub highlight_edge: Stroke,
     pub highlight_hidden: f32,
+    /// The strength of a selected bin's tint: weaker than `selected`'s, which is for parts of one,
+    /// so that the bin's own colour still shows.
+    pub selected_bin_tint: f32,
     /// The handles on a selected bin's sides.
     pub handle: [f32; 4],
     pub handle_border: [f32; 4],
@@ -158,6 +161,7 @@ impl SceneStyle {
         invalid: Highlight { tint: rgb(0xD62828, 0.45), line: Stroke::solid(rgb(0xD62828, 1.0), 2.4) },
         highlight_edge: Stroke::solid(rgb(0x07162E, 0.9), 1.2),
         highlight_hidden: 0.35,
+        selected_bin_tint: 0.15,
         handle: MUSTARD,
         handle_border: rgb(0xF0F6FF, 1.0),
         resize_hint: rgb(0xF0F6FF, 0.95),
