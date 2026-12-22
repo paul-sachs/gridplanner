@@ -1303,7 +1303,7 @@ fn item(facing: Facing, at: f64, from: f64, to: f64) -> WallItem {
 }
 
 #[test]
-fn every_straight_wall_is_a_place_for_tabs_and_outer_walls_for_scoops() {
+fn every_straight_wall_is_a_place_for_tabs_and_scoops() {
     // A 2 × 2 (84 mm) with a wall front to back at 42 mm, and one across its left half at 42.
     let fp = Footprint::rect([84.0, 84.0]);
     let mut inside = Inside::default();
@@ -1327,8 +1327,9 @@ fn every_straight_wall_is_a_place_for_tabs_and_outer_walls_for_scoops() {
     assert_eq!(inside.item_at(&fp, ItemKind::Tab, [20.0, 48.0]), Some(item(Facing::Back, 42.0, 0.0, 42.0)));
     // On the long divider's right face: the whole face, as nothing meets it from the right.
     assert_eq!(inside.item_at(&fp, ItemKind::Tab, [50.0, 60.0]), Some(item(Facing::Right, 42.0, 0.0, 84.0)));
-    // Scoops only find outer walls, and there is none within reach of the same point.
-    assert_eq!(inside.item_at(&fp, ItemKind::Scoop, [50.0, 60.0]), None);
+    // Scoops find the same walls, a divider's faces among them.
+    assert_eq!(inside.item_at(&fp, ItemKind::Scoop, [50.0, 60.0]), Some(item(Facing::Right, 42.0, 0.0, 84.0)));
+    assert_eq!(inside.item_at(&fp, ItemKind::Scoop, [20.0, 48.0]), Some(item(Facing::Back, 42.0, 0.0, 42.0)));
     assert_eq!(inside.item_at(&fp, ItemKind::Scoop, [60.0, 4.0]), Some(item(Facing::Back, 0.0, 42.0, 84.0)));
     assert_eq!(inside.item_at(&fp, ItemKind::Scoop, [80.0, 30.0]), Some(item(Facing::Left, 84.0, 0.0, 84.0)));
     assert_eq!(inside.item_at(&fp, ItemKind::Tab, [42.0, 1000.0]), None);
@@ -1360,7 +1361,7 @@ fn bins_take_many_tabs_and_scoops_and_reject_bad_spots() {
     let check = |it: WallItem, k: ItemKind| inside.check_item(&fp, k, &it, None);
     assert_eq!(check(item(Facing::Front, 84.0, 10.0, 30.0), t), Err(ItemError::Overlap));
     assert_eq!(check(item(Facing::Front, 80.0, 10.0, 30.0), t), Err(ItemError::NotOnWall));
-    assert_eq!(check(item(Facing::Left, 42.0, 30.0, 70.0), s), Err(ItemError::OuterOnly));
+    assert_eq!(check(item(Facing::Left, 42.0, 30.0, 70.0), s), Ok(()), "a scoop on a divider");
     assert_eq!(check(item(Facing::Left, 42.0, 30.0, 36.0), t), Err(ItemError::TooNarrow));
     assert_eq!(free.check_item(&fp, t, &item(Facing::Back, 0.0, 2.0, 40.0), None), Err(ItemError::NearCorner));
     assert_eq!(free.check_item(&fp, t, &item(Facing::Back, 0.0, 6.0, 40.0), None), Ok(()));
@@ -1554,6 +1555,142 @@ fn overlapping_scoops_survive_resizes_and_dividers() {
     assert!(
         json.contains(&format!("\"version\": {PLAN_VERSION}")) || json.contains(&format!("\"version\":{PLAN_VERSION}"))
     );
+}
+
+#[test]
+fn scoops_stand_on_either_face_of_a_divider() {
+    let fp = Footprint::rect([84.0, 84.0]);
+    let (t, s) = (ItemKind::Tab, ItemKind::Scoop);
+    let line = |axis, at, from, to| Divider { axis, at, from, to };
+    let mut inside = Inside::default();
+    inside.add(&fp, line(Axis::Y, 42.0, 0.0, 84.0)).unwrap();
+    // One on each face, overlapping another along it, round the corner onto the front wall, and
+    // under a tab.
+    assert_eq!(inside.add_item(&fp, s, item(Facing::Left, 42.0, 0.0, 84.0)), Ok(0));
+    assert_eq!(inside.add_item(&fp, s, item(Facing::Right, 42.0, 0.0, 50.0)), Ok(1));
+    assert_eq!(inside.add_item(&fp, s, item(Facing::Right, 42.0, 30.0, 84.0)), Ok(2));
+    assert_eq!(inside.add_item(&fp, s, item(Facing::Back, 0.0, 42.0, 84.0)), Ok(3));
+    assert_eq!(inside.add_item(&fp, t, item(Facing::Right, 42.0, 20.0, 60.0)), Ok(0));
+    // It slides, stretches and is nudged along the divider as along any wall.
+    assert_eq!(inside.slid(&fp, s, 1, 20.0), Some(item(Facing::Right, 42.0, 20.0, 70.0)));
+    assert_eq!(inside.stretched(&fp, s, 2, false, 3.0), Some(item(Facing::Right, 42.0, 0.0, 84.0)), "to the corner");
+    assert_eq!(inside.nudged(&fp, s, 2, 1.0, false), None, "at the back wall already");
+    assert_eq!(inside.nudged(&fp, s, 2, -5.0, false), Some(item(Facing::Right, 42.0, 25.0, 79.0)));
+
+    // They move with the divider and go with it; the front wall's stays.
+    inside.move_to(&fp, 0, 50.0).unwrap();
+    assert_eq!(
+        inside.scoops[..3],
+        [
+            item(Facing::Left, 50.0, 0.0, 84.0),
+            item(Facing::Right, 50.0, 0.0, 50.0),
+            item(Facing::Right, 50.0, 30.0, 84.0)
+        ]
+    );
+    // Not so near the right wall that they no longer fit.
+    assert_eq!(inside.move_to(&fp, 0, 74.0), Err(DividerError::Blocked));
+    // Nor may another wall be drawn through their reach.
+    assert_eq!(inside.add(&fp, line(Axis::Y, 40.0, 0.0, 84.0)), Err(DividerError::Blocked));
+    let mut gone = inside.clone();
+    gone.remove(0);
+    assert_eq!((gone.scoops.as_slice(), gone.tabs.len()), ([item(Facing::Back, 0.0, 42.0, 84.0)].as_slice(), 0));
+    let mut cleared = inside.clone();
+    cleared.clear_dividers();
+    assert_eq!(cleared, gone);
+
+    // Where one can't go, and why.
+    let why = |i: &Inside, it: WallItem| i.check_item(&fp, s, &it, None).map_err(ItemError::message);
+    let mut one = Inside::default();
+    one.add(&fp, line(Axis::X, 13.0, 0.0, 84.0)).unwrap();
+    assert_eq!(why(&one, item(Facing::Front, 13.0, 0.0, 84.0)), Err("There isn't room in front of that wall."));
+    assert_eq!(why(&one, item(Facing::Back, 13.0, 0.0, 84.0)), Ok(()), "there is behind it");
+    one.add(&fp, line(Axis::X, 27.0, 0.0, 84.0)).unwrap();
+    assert_eq!(why(&one, item(Facing::Back, 13.0, 0.0, 84.0)), Err("A divider stands in the way there."));
+    let mut one = Inside::default();
+    one.add(&fp, line(Axis::X, 42.0, 0.0, 60.0)).unwrap();
+    assert_eq!(why(&one, item(Facing::Back, 42.0, 0.0, 60.0)), Ok(()), "right to its free end");
+    assert_eq!(why(&one, item(Facing::Back, 42.0, 20.0, 70.0)), Err("Put it on a straight stretch of wall."));
+    assert_eq!(
+        why(&one, item(Facing::Back, 42.0, 3.0, 60.0)),
+        Err("Run it right into the corner, or leave at least 5 mm.")
+    );
+    one.add(&fp, line(Axis::Y, 30.0, 50.0, 84.0)).unwrap();
+    assert_eq!(why(&one, item(Facing::Back, 42.0, 0.0, 60.0)), Err("A divider stands in the way there."));
+    assert_eq!(why(&one, item(Facing::Front, 42.0, 0.0, 60.0)), Ok(()));
+    let mut stub = Inside::default();
+    stub.add(&fp, line(Axis::X, 42.0, 20.0, 28.0)).unwrap();
+    let small = "That's too narrow: tabs and scoops need at least 10 mm.";
+    assert_eq!(why(&stub, item(Facing::Back, 42.0, 20.0, 28.0)), Err(small));
+}
+
+#[test]
+fn scoops_on_dividers_follow_the_bin_and_load_in_this_format() {
+    let mut p = plan();
+    let id = p.add(0, 0, 2, 2, 4, 0);
+    p.edit_inside(id, |i, fp| {
+        i.add(fp, Divider { axis: Axis::X, at: 42.0, from: 0.0, to: 84.0 }).unwrap();
+        i.add_item(fp, ItemKind::Scoop, item(Facing::Back, 42.0, 0.0, 84.0)).unwrap();
+        i.add_item(fp, ItemKind::Scoop, item(Facing::Front, 42.0, 10.0, 50.0)).unwrap();
+    });
+    let json = to_json(&p);
+    assert_eq!(from_json(&json).unwrap(), p);
+    assert_eq!(from_link(&share_link("https://x/", &p)).unwrap(), p);
+    // Wider: the divider keeps its length, and they their places on it. Then turned.
+    p.resize(id, 3, 2, 4);
+    let i = |p: &Plan| p.bin(id).unwrap().inside.clone();
+    assert_eq!(i(&p).scoops, [item(Facing::Back, 42.0, 0.0, 84.0), item(Facing::Front, 42.0, 10.0, 50.0)]);
+    p.rotate(id);
+    assert_eq!(i(&p).scoops, [item(Facing::Right, 42.0, 42.0, 126.0), item(Facing::Left, 42.0, 76.0, 116.0)]);
+    assert!(i(&p).items_ok(&p.footprint(p.bin(id).unwrap())).iter().all(|ok| *ok));
+    // Narrowed till the right wall is where the divider was: the one on that side is the wall's
+    // now, and the other goes, as tabs do.
+    p.resize(id, 1, 3, 4);
+    assert!(i(&p).dividers.is_empty());
+    assert_eq!(i(&p).scoops, [item(Facing::Left, 42.0, 76.0, 116.0)]);
+}
+
+#[test]
+fn add_scoop_takes_outer_walls_first_then_dividers() {
+    // A 2 x 1 with a wall across its middle: each compartment 42 mm square.
+    let fp = Footprint::rect([84.0, 42.0]);
+    let mut i = Inside::default();
+    i.add(&fp, Divider { axis: Axis::Y, at: 42.0, from: 0.0, to: 42.0 }).unwrap();
+    i.add_item(&fp, ItemKind::Tab, item(Facing::Front, 42.0, 0.0, 84.0)).unwrap();
+    let at = |i: &Inside, k: usize| (i.scoops[k].facing, i.scoops[k].at);
+    i.add_anywhere(&fp, ItemKind::Scoop).unwrap();
+    assert_eq!(at(&i, 0), (Facing::Back, 0.0), "the front wall");
+    let front = i.scoops[0];
+    assert_eq!((front.from, front.to), (0.0, 84.0));
+    // Each half of the back wall, though under a tab, and the side walls, though they meet the
+    // others in the corners, before either face of the divider.
+    let mut walls = Vec::new();
+    for k in 1..7 {
+        i.add_anywhere(&fp, ItemKind::Scoop).unwrap();
+        walls.push(at(&i, k));
+    }
+    let back = (Facing::Front, 42.0);
+    let (left, right) = ((Facing::Right, 0.0), (Facing::Left, 84.0));
+    assert_eq!(walls, [back, back, left, right, (Facing::Right, 42.0), (Facing::Left, 42.0)]);
+}
+
+#[test]
+fn a_click_never_adds_a_scoop_over_one_already_there() {
+    let fp = Footprint::rect([84.0, 84.0]);
+    let s = ItemKind::Scoop;
+    let mut i = Inside::default();
+    i.add_item(&fp, s, item(Facing::Back, 0.0, 0.0, 50.0)).unwrap();
+    // On the free wall beside it: just that, up to it.
+    let pl = i.place_near(&fp, s, [70.0, 4.0], 0.0).unwrap();
+    assert_eq!((pl.item, pl.result), (item(Facing::Back, 0.0, 50.0, 84.0), Ok(())));
+    // Dragged over it, it is let be.
+    i.add_item(&fp, s, pl.item).unwrap();
+    assert_eq!(i.set_item(&fp, s, 1, item(Facing::Back, 0.0, 30.0, 84.0)), Ok(()));
+    // With no wall left there, none.
+    let pl = i.place_near(&fp, s, [40.0, 4.0], 0.0).unwrap();
+    assert_eq!(pl.result, Err(ItemError::Taken));
+    // The wall round the corner is still free, to join them there.
+    let pl = i.place_near(&fp, s, [3.0, 40.0], 0.0).unwrap();
+    assert_eq!((pl.item, pl.result), (item(Facing::Right, 0.0, 0.0, 84.0), Ok(())));
 }
 
 #[test]

@@ -4,7 +4,7 @@
 //! a click grabs). Points behind a divider's face belong to its other face, so they're skipped.
 //! `cargo run -p gridplanner --example hover_reach`
 
-use gridplanner::{State, Tool, bin_origin, inside_plane};
+use gridplanner::{Aim, State, Tool, bin_origin, inside_plane};
 use gridplanner_core::{Axis, Divider, ItemKind, WallItem};
 use gridplanner_render3d::{Mat4, Vec4};
 
@@ -26,13 +26,12 @@ enum Outcome {
     Grab(ItemKind, usize),
 }
 
-fn hover(s: &State, id: u32, kind: ItemKind, x: f32, y: f32) -> Option<Outcome> {
+fn hover(s: &State, id: u32, x: f32, y: f32) -> Option<Outcome> {
     let b = s.plan().bin(id)?;
-    let p = gridplanner::bin_point(s, b, x, y, VIEW.0, VIEW.1)?;
-    if let Some((k, i)) = b.inside.item_near_of(&[kind], p) {
-        return Some(Outcome::Grab(k, i));
-    }
-    gridplanner::placement_at(s, id, kind, x, y, VIEW.0, VIEW.1).map(|p| Outcome::Place(p.item, p.result.is_ok()))
+    Some(match gridplanner::aim(s, b, x, y, VIEW.0, VIEW.1)? {
+        Aim::Item { kind, index, .. } => Outcome::Grab(kind, index),
+        Aim::Place(p) => Outcome::Place(p.item, p.result.is_ok()),
+    })
 }
 
 fn main() {
@@ -60,7 +59,7 @@ fn main() {
             let mut hits = vec![0u32; DISTS.len()];
             let mut tries = vec![0u32; DISTS.len()];
             let mut n = 0;
-            for r in b.inside.walls_for(&fp, kind) {
+            for r in b.inside.walls(&fp) {
                 let face = if r.outer { 1.45 } else { 0.6 };
                 for t in [0.2, 0.5, 0.8] {
                     let u = r.from + t * (r.to - r.from);
@@ -80,7 +79,7 @@ fn main() {
                             continue;
                         }
                         let on_wall = |it: &WallItem| it.facing == r.facing && (it.at - r.at).abs() < 1e-6;
-                        let hit = match hover(&s, id, kind, x, yy) {
+                        let hit = match hover(&s, id, x, yy) {
                             Some(Outcome::Place(it, ok)) => ok && on_wall(&it),
                             Some(Outcome::Grab(k2, i)) => k2 == kind && on_wall(&b.inside.items(k2)[i]),
                             None => false,

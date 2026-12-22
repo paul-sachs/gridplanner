@@ -1029,19 +1029,22 @@ fn tool_strip(s: &State, u: UiTheme, b: &Bin, window_w: f32) -> El {
             .child(el().w(1.0).h(22.0).fill(u.line))
             .child(
                 toggle(u, "label-tab", "▭  Label", s.tool == Tool::Tab)
-                    .help("Click any wall to add a Gridfinity-style label tab; drag one to slide or resize it")
+                    .help("Click any wall to add a Gridfinity-style label tab; click one to pick it, drag it to slide or resize it")
                     .on_press(|s: &mut State| s.set_tool(Tool::Tab)),
             )
             .child(
                 toggle(u, "scoop", "◟  Scoop", s.tool == Tool::Scoop)
-                    .help("Click an outer wall to add a finger scoop; drag one to slide or resize it")
+                    .help("Click any wall to add a finger scoop; click one to pick it, drag it to slide or resize it")
                     .on_press(|s: &mut State| s.set_tool(Tool::Scoop)),
             )
             .child(el().w(1.0).h(22.0).fill(u.line))
             .child({
                 let t = toggle(u, "dividers-clear", "Clear", false).help("Remove every divider");
                 if n > 0 {
-                    t.on_press(|s: &mut State| s.edit_inside(|i, _| i.dividers.clear()))
+                    t.on_press(|s: &mut State| {
+                        s.item = None;
+                        s.edit_inside(|i, _| i.clear_dividers());
+                    })
                 } else {
                     t.disabled(true).opacity(0.5)
                 }
@@ -1065,7 +1068,7 @@ fn blocked_reason(s: &State) -> Option<String> {
     if !b.has_room_inside() || s.gesture != crate::Gesture::Idle {
         return None;
     }
-    let e = crate::placement(s, b, kind, s.pointer?, s.slop)?.result.err()?;
+    let e = s.ghost?.result.err()?;
     Some(format!("Can't add a {} here: {}", kind.name(), e.message()))
 }
 
@@ -1100,6 +1103,12 @@ fn pocket_reason(s: &State) -> Option<String> {
 fn hint(s: &State) -> &'static str {
     if s.editing.is_some() && s.tool == Tool::Paint {
         "Click or drag over cells to turn them off or on · drag beside the bin to orbit · esc returns"
+    } else if s.editing.is_some() && s.over.is_some() {
+        if s.tool.item().is_some() {
+            "Click to pick it · drag to slide it, its end to resize · ⌫ deletes the picked one · esc returns"
+        } else {
+            "Click to pick it: arrows slide it, ⌥-arrows resize, ⌫ deletes · drag from here to draw a wall · esc returns"
+        }
     } else if s.editing.is_some() && s.tool.item().is_some() {
         "Click a highlighted wall to add · drag one to slide it, its end to resize · ⌫ deletes · esc returns"
     } else if s.editing.and_then(|id| s.plan().bin(id)).is_some_and(|b| !b.inside.pockets.is_empty()) {
