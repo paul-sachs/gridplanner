@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use gridplanner_core::{
-    Axis, BASEPLATE_H, Bin, DIVIDER_MARGIN, Divider, DividerGrid, Drawer, Edge, EdgeProfile, Inside, ItemKind,
+    Axis, BASEPLATE_H, Bin, DIVIDER_MARGIN, Divider, DividerGrid, Drawer, Edge, EdgeProfile, Inside, ItemKind, LIP,
     LabelText, PITCH, Plan, PlateLayout, WallItem,
 };
 use gridplanner_render3d::{
@@ -239,6 +239,9 @@ fn chip(sc: &mut Scene, c: Vec2, text: &str, st: &SceneStyle, bad: bool) {
 #[derive(Default)]
 struct BinMesh {
     mesh: FlatMesh,
+    /// How many of its vertices, the first ones, are its floor's, and how far over that is clear of
+    /// lines (see `floor_first`).
+    floor: (usize, f32),
     /// The floors of the letters cut in its tabs, drawn darker so they read from afar.
     letters: FlatMesh,
     edges: Vec<gridplanner_render3d::Edge>,
@@ -357,6 +360,24 @@ fn unlettered(
     let on = |p: [f32; 3]| p[1] > z && corners.contains(&at(p[0], p[2]));
     lines.retain(|e| !on(e.a) && !on(e.b));
     lines
+}
+
+/// Puts the triangles first that make the floor inside a bin `units` tall: what faces up in the
+/// lower half of its inside, where it has no lines (see `bin_lines`). Its feet's lines are close
+/// under them. Returns how many vertices they are, and how far over them they may hide lines, mm: the
+/// rest of the height, or up into the lip of a bin with no room inside.
+fn floor_first(m: &mut FlatMesh, units: u32) -> (usize, f32) {
+    let floor = gridplanner_geom::CAVITY_FLOOR as f32;
+    let room = (gridplanner_geom::inside_top(units) as f32 - floor) / 2.0;
+    let is = |t: &[([f32; 3], [f32; 3]); 3]| {
+        let [a, b, c] = t.map(|v| Vec3::from(v.0));
+        let n = t.iter().map(|v| Vec3::from(v.1).normalize_or_zero().y).fold(f32::INFINITY, f32::min);
+        n > 0.2 && a.y.max(b.y).max(c.y) < floor + room.max(0.01)
+    };
+    let (on, off): (Vec<_>, Vec<_>) = m.0.as_chunks::<3>().0.iter().copied().partition(is);
+    let count = on.len() * 3;
+    m.0 = on.into_iter().chain(off).flatten().collect();
+    (count, room.max(LIP as f32 / 2.0))
 }
 
 /// The lines drawn on a bin `units` tall: its creases, which are its lip's and its feet's, and its
@@ -852,15 +873,9 @@ impl View3d {
                 let lines = bin_lines(&m, h);
                 let (m, floors) = split_letters(m, h);
                 let edges = unlettered(lines, &floors);
-                BinMesh {
-                    mesh: FlatMesh::soft(&m),
-                    letters: FlatMesh::new(&floors),
-                    edges,
-                    items,
-                    pockets,
-                    size,
-                    origin,
-                }
+                let mut mesh = FlatMesh::soft(&m);
+                let floor = floor_first(&mut mesh, h);
+                BinMesh { mesh, floor, letters: FlatMesh::new(&floors), edges, items, pockets, size, origin }
             };
             let sizing = cfg!(target_arch = "wasm32") && resizing.is_some_and(|(id, _)| id == b.id);
             // Nor is it built for every letter typed on a tab.
@@ -874,6 +889,7 @@ impl View3d {
                 let from = sc.mark();
                 sc.mesh_scaled(&m.mesh, place.0, fit, lit(base));
                 sc.mesh_scaled(&m.letters, place.0, fit, lit(mix(base, [0.0, 0.0, 0.0, 1.0], LETTERS)));
+                sc.cover(from, m.floor.0, m.floor.1);
                 if editing.is_none() {
                     if selected {
                         if bad {
@@ -1089,6 +1105,10 @@ impl Compositor<State> for View3d {
 }
 
 #[cfg(test)]
+#[path = "line_tests.rs"]
+mod line_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use gridplanner_core::Pad;
@@ -1097,7 +1117,7 @@ mod tests {
     const VIEW: [f32; 2] = [1280.0, 800.0];
 
     /// What is drawn once everything is built and at rest.
-    fn settled(s: &State) -> SceneData {
+    pub(super) fn settled(s: &State) -> SceneData {
         let mut v = View3d::default();
         for _ in 0..1000 {
             v.moving = false;

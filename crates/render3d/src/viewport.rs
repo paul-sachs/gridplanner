@@ -1,6 +1,7 @@
 //! Renders the scene into an offscreen 4× MSAA colour + depth target before Rune's pass, then
 //! blits it into the effect slot from inside `Renderer::draw_with`. In one pass: the sheet and its
-//! drafting grid, the triangles, soft quads (contact shadows), highlights, then the line work.
+//! drafting grid, the triangles, soft quads (contact shadows), highlights, then the line work,
+//! which the bins' floors hide however far off they are (see `COVER`).
 //! When something is highlighted, a pass before that finds the pixels where it shows, so its
 //! outline is that of what shows, whatever its shape.
 
@@ -13,6 +14,7 @@ use rune::wgpu as g;
 use crate::{Glow, Highlight, Line, SceneData, SceneStyle, Soft, Vertex};
 
 const MSAA: u32 = 4;
+/// Depths run from 1 near the eye to 0 far from it (see `Camera::view_proj`).
 const DEPTH: g::TextureFormat = g::TextureFormat::Depth32Float;
 const COLOR: g::TextureFormat = g::TextureFormat::Rgba8Unorm;
 
@@ -44,6 +46,9 @@ struct U {
 @group(0) @binding(0) var<uniform> u: U;
 fn ghost_amount() -> f32 { return u.eye.w; }
 fn ghosted(c: vec3<f32>) -> vec3<f32> { return mix(c, u.ghost_bg.rgb, ghost_amount() * (1.0 - u.ghost_bg.a)); }
+// Lines are drawn this much nearer the eye than they are, so the faces they are on don't cut into
+// them: more from farther, where a line's width on screen spans more of those faces.
+fn line_bias(dist: f32) -> f32 { return 0.06 + 0.0009 * dist; }
 "#;
 
 const SCENE: &str = r#"
@@ -102,8 +107,8 @@ fn grid_level(q: vec2<f32>, w: f32) -> f32 {
     var col = select(mix(u.sheet1.rgb, u.sheet2.rgb, clamp((d - 0.45) / 0.55, 0.0, 1.0)),
                      mix(u.sheet0.rgb, u.sheet1.rgb, d / 0.45), d < 0.45);
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let a = u.inv_vp * vec4<f32>(ndc, 0.0, 1.0);
-    let b = u.inv_vp * vec4<f32>(ndc, 1.0, 1.0);
+    let a = u.inv_vp * vec4<f32>(ndc, 1.0, 1.0);
+    let b = u.inv_vp * vec4<f32>(ndc, 0.0, 1.0);
     let p0 = a.xyz / a.w;
     let ray = b.xyz / b.w - p0;
     let len = max(length(ray), 1e-6);
@@ -142,6 +147,29 @@ struct FOut { @builtin(position) p: vec4<f32>, @location(0) uv: vec2<f32>, @loca
 }
 "#;
 
+/// Draws the depth of surfaces no line is on (`SceneData::covers`) as near as the lines are drawn,
+/// so that a thin floor hides those under it from any distance.
+const COVER: &str = r#"
+// The thinnest a floor is.
+const THIN: f32 = 1.2;
+@vertex fn vs_cover(@location(0) pos: vec3<f32>, @location(2) col: vec4<f32>, @builtin(instance_index) room: u32) -> @builtin(position) vec4<f32> {
+    if col.a > 3.5 && ghost_amount() > 0.5 {
+        return vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    }
+    let d = u.eye.xyz - pos;
+    let l = max(length(d), 1e-3);
+    let to = d / l;
+    // A line is as near all across its width, so half of it (up to a point, to a corner) stands out
+    // of a floor that slopes away from the eye. Where that is more than the floor is thick, raise
+    // the floor by the rest, as far as there is room under the lines over it (tenths of a mm).
+    let up = max(to.y, 0.05);
+    let half = 2.0 * l * u.view.z / (u.view.y * length(vec3<f32>(u.vp[0].y, u.vp[1].y, u.vp[2].y)));
+    let raise = clamp(half * sqrt(1.0 - min(up * up, 1.0)) - THIN, 0.0, f32(room) * 0.1);
+    return u.vp * vec4<f32>(pos + to * (line_bias(l) + raise / up), 1.0);
+}
+@fragment fn fs_cover() -> @location(0) vec4<f32> { return vec4<f32>(0.0); }
+"#;
+
 const LINES: &str = r#"
 struct LOut {
     @builtin(position) p: vec4<f32>,
@@ -158,7 +186,7 @@ fn off() -> LOut { return LOut(vec4<f32>(2.0, 2.0, 2.0, 1.0), vec4<f32>(0.0), 0.
 fn biased(p: vec3<f32>) -> vec3<f32> {
     let d = u.eye.xyz - p;
     let l = length(d);
-    return p + d / max(l, 1e-3) * (0.06 + 0.0009 * l);
+    return p + d / max(l, 1e-3) * line_bias(l);
 }
 @vertex fn vs_line(
     @builtin(vertex_index) vi: u32,
@@ -174,8 +202,8 @@ fn biased(p: vec3<f32>) -> vec3<f32> {
     let s = u.view.z;
     var sa: vec2<f32>;
     var sb: vec2<f32>;
-    var za = 0.0;
-    var zb = 0.0;
+    var za = 1.0;
+    var zb = 1.0;
     if (flags & SCREEN) != 0u {
         sa = vec2<f32>(a.x * s, size.y - a.y * s);
         sb = vec2<f32>(b.x * s, size.y - b.y * s);
@@ -215,7 +243,13 @@ fn biased(p: vec3<f32>) -> vec3<f32> {
     let p = mix(sa, sb, t) + perp * corner.y * half + d * (t * 2.0 - 1.0) * half;
     let ndc = p / size * 2.0 - vec2<f32>(1.0);
     var o: LOut;
-    o.p = vec4<f32>(ndc, clamp(mix(za, zb, t), 0.0, 1.0), 1.0);
+    var z = mix(za, zb, t);
+    if (flags & SCREEN) == 0u && all(a == b) {
+        // A dot lies flat: wide as it is, it would stand out of a floor over it.
+        let level = vec4<f32>(0.0, 1.0, 0.0, -biased(a).y) * u.inv_vp;
+        z = -(level.x * ndc.x + level.y * ndc.y + level.w) / level.z;
+    }
+    o.p = vec4<f32>(ndc, clamp(z, 0.0, 1.0), 1.0);
     o.c = col;
     o.along = t * len + (t * 2.0 - 1.0) * half + half;
     o.dash = vec2<f32>(dash_on, dash_off) * s;
@@ -367,6 +401,7 @@ struct Gpu {
     sheet: g::RenderPipeline,
     scene: g::RenderPipeline,
     soft: g::RenderPipeline,
+    cover: g::RenderPipeline,
     lines: g::RenderPipeline,
     depth: g::RenderPipeline,
     shown: g::RenderPipeline,
@@ -440,6 +475,7 @@ impl Gpu {
                            fs: &str,
                            buffers: &[Option<g::VertexBufferLayout<'_>>],
                            blend: Option<g::BlendState>,
+                           writes: g::ColorWrites,
                            depth_write: bool,
                            compare: g::CompareFunction| {
             device.create_render_pipeline(&g::RenderPipelineDescriptor {
@@ -455,7 +491,7 @@ impl Gpu {
                     module: m,
                     entry_point: Some(fs),
                     compilation_options: Default::default(),
-                    targets: &[Some(g::ColorTargetState { format: COLOR, blend, write_mask: g::ColorWrites::ALL })],
+                    targets: &[Some(g::ColorTargetState { format: COLOR, blend, write_mask: writes })],
                 }),
                 primitive: g::PrimitiveState { topology: g::PrimitiveTopology::TriangleList, ..Default::default() },
                 depth_stencil: Some(g::DepthStencilState {
@@ -478,7 +514,7 @@ impl Gpu {
                         blend: Option<g::BlendState>,
                         depth_write: bool,
                         compare: g::CompareFunction| {
-            pipeline_in(&layout, label, m, vs, fs, buffers, blend, depth_write, compare)
+            pipeline_in(&layout, label, m, vs, fs, buffers, blend, g::ColorWrites::ALL, depth_write, compare)
         };
         let tri_attrs = [
             attr(g::VertexFormat::Float32x3, 0, 0),
@@ -498,7 +534,24 @@ impl Gpu {
             })],
             None,
             true,
-            g::CompareFunction::Less,
+            g::CompareFunction::Greater,
+        );
+        let cover_m = module("covers", COVER);
+        let cover = pipeline_in(
+            &layout,
+            "covers",
+            &cover_m,
+            "vs_cover",
+            "fs_cover",
+            &[Some(g::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: g::VertexStepMode::Vertex,
+                attributes: &tri_attrs,
+            })],
+            None,
+            g::ColorWrites::empty(),
+            true,
+            g::CompareFunction::Greater,
         );
         let sheet_m = module("sheet", SHEET);
         let sheet = pipeline("sheet", &sheet_m, "vs_sheet", "fs_sheet", &[], None, false, g::CompareFunction::Always);
@@ -522,7 +575,7 @@ impl Gpu {
             })],
             Some(ALPHA),
             false,
-            g::CompareFunction::LessEqual,
+            g::CompareFunction::GreaterEqual,
         );
         let line_attrs = [
             attr(g::VertexFormat::Float32x3, 0, 0),
@@ -548,7 +601,7 @@ impl Gpu {
             })],
             Some(ALPHA),
             false,
-            g::CompareFunction::LessEqual,
+            g::CompareFunction::GreaterEqual,
         );
         let mask_m = module("highlight mask", MASK);
         let masking = |label: &str,
@@ -599,8 +652,8 @@ impl Gpu {
             })
         };
         use g::{ColorWrites as W, CompareFunction as C};
-        let depth = masking("highlight depth", "vs_depth", "fs_depth", W::empty(), true, C::Less);
-        let shown = masking("highlight shown", "vs_mark", "fs_shown", W::ALL, false, C::LessEqual);
+        let depth = masking("highlight depth", "vs_depth", "fs_depth", W::empty(), true, C::Greater);
+        let shown = masking("highlight shown", "vs_mark", "fs_shown", W::ALL, false, C::GreaterEqual);
         let whole = masking("highlight whole", "vs_mark", "fs_whole", W::ALL, false, C::Always);
         let uniforms = device.create_buffer(&g::BufferDescriptor {
             label: None,
@@ -647,6 +700,7 @@ impl Gpu {
             "fs_glow",
             &[],
             Some(g::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            W::ALL,
             false,
             C::Always,
         );
@@ -660,6 +714,7 @@ impl Gpu {
             sheet,
             scene,
             soft,
+            cover,
             lines,
             depth,
             shown,
@@ -984,7 +1039,7 @@ impl Viewport3d {
                 })],
                 depth_stencil_attachment: Some(g::RenderPassDepthStencilAttachment {
                     view: depth,
-                    depth_ops: Some(g::Operations { load: g::LoadOp::Clear(1.0), store: g::StoreOp::Discard }),
+                    depth_ops: Some(g::Operations { load: g::LoadOp::Clear(0.0), store: g::StoreOp::Discard }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: None,
@@ -1025,7 +1080,7 @@ impl Viewport3d {
                 })],
                 depth_stencil_attachment: Some(g::RenderPassDepthStencilAttachment {
                     view: &t.depth,
-                    depth_ops: Some(g::Operations { load: g::LoadOp::Clear(1.0), store: g::StoreOp::Discard }),
+                    depth_ops: Some(g::Operations { load: g::LoadOp::Clear(0.0), store: g::StoreOp::Discard }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: None,
@@ -1047,6 +1102,14 @@ impl Viewport3d {
                 pass.set_bind_group(1, group, &[]);
                 pass.draw(0..3, 0..1);
                 pass.set_scissor_rect(0, 0, size[0], size[1]);
+            }
+            if let Some(b) = gpu.live.tris.as_ref().filter(|_| !live.covers.is_empty()) {
+                pass.set_pipeline(&gpu.cover);
+                pass.set_vertex_buffer(0, b.buf.slice(..));
+                for c in &live.covers {
+                    let room = (c.room.max(0.0) * 10.0) as u32;
+                    pass.draw(c.tris.clone(), room..room + 1);
+                }
             }
             pass.set_pipeline(&gpu.lines);
             draw(&mut pass, gpu.fixed.lines.as_ref(), true);
