@@ -100,7 +100,7 @@ pub fn kit(plan: &Plan) -> Kit {
     if parts.iter().any(|p| p.is_coloured()) {
         let _ = writeln!(
             list,
-            "  Colours are in the 3MF project only: each coloured area is a part of its bin, set to the filament\n  listed (the rest is filament 1). Pick any filament for it in the slicer. The STLs are one colour."
+            "  Colours are in the 3MF project only: each coloured area is a part of its bin, set to the filament\n  listed (the rest is filament 1). Pick any filament for it in the slicer. The STLs are one colour, with\n  label text engraved."
         );
     }
     if plan.bins.iter().any(|b| !b.has_room_inside() && !b.inside.is_plain()) {

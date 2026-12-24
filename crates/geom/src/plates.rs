@@ -113,8 +113,8 @@ impl PartSpec {
     /// colour, or if it can't be cut.
     pub fn bodies(&self, mesh: &Mesh) -> Option<Vec<Body>> {
         match &self.source {
-            Source::Bin { w, d, h, ext, inside, fillet, colours, .. } if !colours.is_plain() => {
-                colour_bodies(mesh, *w, *d, *h, *ext, inside, *fillet, colours)
+            Source::Bin { w, d, h, ext, off, inside, fillet, colours, .. } if !colours.is_plain() => {
+                colour_bodies(mesh, *w, *d, *h, *ext, off, inside, *fillet, colours)
             }
             _ => None,
         }
@@ -163,7 +163,12 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
         let edges: [EdgeProfile; 4] =
             std::array::from_fn(|k| if ext[k] > 0 { b.edges[k] } else { EdgeProfile::Straight });
         let key = (b.w, b.d, b.h, ext, edges.map(|e| e.code()), b.off.clone());
-        let colours = b.colours_built();
+        let mut colours = b.colours_built();
+        // Text that is left off has no colour either.
+        let fp = plan.footprint(b);
+        if !inside.tabs.iter().any(|t| matches!(crate::label_size(&fp, &inside, t), Some(Ok(_)))) {
+            colours.text = None;
+        }
         match bins.iter_mut().find(|(k, i, c, ..)| *k == key && *i == inside && *c == colours) {
             Some(e) => e.3 += 1,
             None => bins.push((key, inside, colours, 1, edges)),
@@ -258,6 +263,9 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
         if let Some(l) = colours.pocket {
             let of = if l.walls { "pocket" } else { "pocket floor" };
             words.push(format!("{of} in filament {}", l.filament));
+        }
+        if let Some(f) = colours.text {
+            words.push(format!("label text in filament {f}"));
         }
         if !colours.is_plain() {
             tags.push("colour".to_string());

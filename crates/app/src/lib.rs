@@ -907,6 +907,11 @@ impl State {
         });
     }
 
+    /// Fills its labels' text with filament `f`, as `set_rim`; 1 leaves it engraved.
+    pub fn set_text_filament(&mut self, f: u8) {
+        self.set_colours(|c| c.text = (f > 1).then_some(f));
+    }
+
     /// Gives every bin the selected one's filaments, as one undoable step.
     pub fn colours_to_all(&mut self) {
         let Some(c) = self.selected.and_then(|id| self.plan().bin(id)).map(|b| b.colours) else { return };
@@ -1772,6 +1777,12 @@ fn scene_editor_labels_3d(s: &mut State) {
     s.bin_view(false);
 }
 
+/// The same with their text in another filament.
+fn scene_editor_label_colours(s: &mut State) {
+    scene_editor_labels_3d(s);
+    s.set_text_filament(3);
+}
+
 /// The same with more on the picked tab than fits it.
 fn scene_editor_label_long(s: &mut State) {
     scene_editor_labels(s);
@@ -2440,6 +2451,11 @@ pub fn start() {
             ("editor-tabs-3d", scene_editor_tabs_3d),
             ("editor-labels", scene_editor_labels),
             ("editor-labels-3d", scene_editor_labels_3d),
+            ("editor-label-colours", scene_editor_label_colours),
+            ("label-colours", |s| {
+                scene_editor_label_colours(s);
+                s.stop_editing();
+            }),
             ("editor-label-close", scene_editor_label_close),
             ("editor-turned", scene_editor_turned),
             ("editor-turned-3d", scene_editor_turned_3d),

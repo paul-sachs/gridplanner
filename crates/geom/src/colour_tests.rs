@@ -5,7 +5,7 @@ use gridplanner_core::{
     Printer, Rim, Turn, WallItem,
 };
 
-use crate::{Body, LINING, Mesh, bin_filleted, check, colour_bodies, kit};
+use crate::{Body, LABEL_DEPTH, LINING, Mesh, bin_filleted, check, colour_bodies, inside_top, kit};
 
 const ST: [EdgeProfile; 4] = [EdgeProfile::Straight; 4];
 
@@ -39,7 +39,7 @@ fn labelled() -> Inside {
 
 fn cut(inside: &Inside, colours: Colours) -> (Mesh, Vec<Body>) {
     let whole = bin_filleted(2, 1, 4, [0.0; 4], &ST, &[], inside, Print::FILLET);
-    let bodies = colour_bodies(&whole, 2, 1, 4, [0.0; 4], inside, Print::FILLET, &colours).expect("it cuts");
+    let bodies = colour_bodies(&whole, 2, 1, 4, [0.0; 4], &[], inside, Print::FILLET, &colours).expect("it cuts");
     (whole, bodies)
 }
 
@@ -106,7 +106,7 @@ fn a_pockets_lining_covers_its_floor_and_walls() {
 
 #[test]
 fn colours_combine() {
-    let all = Colours { rim: rim(2, LIP), pocket: lined(3, true) };
+    let all = Colours { rim: rim(2, LIP), pocket: lined(3, true), text: None };
     let names = |b: &[Body]| b.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
     let (whole, bodies) = cut(&pocketed(), all);
     whole_again("pocket and top", &whole, &bodies);
@@ -188,12 +188,14 @@ fn any_bin_cuts_up() {
         let colours = Colours {
             rim: if any(3) > 0 { rim(2, (1 + any(50)) as f64 * 0.2) } else { None },
             pocket: lined(3, any(2) == 0),
+            text: None,
         };
         let fillet = [0.0, 1.0, 1.5, 2.5][any(4) as usize];
         let whole = bin_filleted(w, d, h, ext, &edges, &[], &inside, fillet);
         let name =
             format!("{i}: {w}x{d}x{h} {ext:?} {edges:?} {colours:?} fillet {fillet}, {} pockets", inside.pockets.len());
-        let bodies = colour_bodies(&whole, w, d, h, ext, &inside, fillet, &colours).unwrap_or_else(|| panic!("{name}"));
+        let bodies =
+            colour_bodies(&whole, w, d, h, ext, &[], &inside, fillet, &colours).unwrap_or_else(|| panic!("{name}"));
         whole_again(&name, &whole, &bodies);
     }
 }
@@ -275,4 +277,81 @@ fn a_project_names_its_printer_filaments_and_towers() {
     }
     // A bed that several printers have: which one can't be told, so the slicer's own choice stays.
     assert!(settings(&part_coloured(3, 1, Printer::BambuLarge)).1.is_none());
+}
+
+/// The bin's text, filled: its body is the engraved bin, and the letters fill it up to a bin with
+/// no text at all, flush with the tabs' tops.
+fn fills(name: &str, size: [u32; 3], ext: [f64; 4], off: &[[i32; 2]], inside: &Inside) {
+    let [w, d, h] = size;
+    let built = |i: &Inside| bin_filleted(w, d, h, ext, &ST, off, i, Print::FILLET);
+    let (whole, mut plain) = (built(inside), inside.clone());
+    plain.tabs.iter_mut().for_each(|t| t.text = LabelText::default());
+    let colours = Colours { text: Some(4), ..Colours::default() };
+    let bodies = colour_bodies(&whole, w, d, h, ext, off, inside, Print::FILLET, &colours).expect(name);
+    let [body, text] = &bodies[..] else { panic!("{name}: {} bodies", bodies.len()) };
+    assert_eq!((body.filament, text.filament, &*text.name), (1, 4, "Label text"), "{name}");
+    whole_again(name, &whole, std::slice::from_ref(body));
+    assert!(check(&text.mesh).watertight(), "{name}");
+    let ((lo, hi), top) = (text.mesh.bounds(), inside_top(h));
+    assert!((lo[2] - (top - LABEL_DEPTH)).abs() < 1e-6 && (hi[2] - top).abs() < 1e-6, "{name}: {lo:?} {hi:?}");
+    let short = volume(&built(&plain)) - volume(&whole) - volume(&text.mesh);
+    assert!(volume(&text.mesh) > 1.0 && short.abs() < 0.05, "{name}: {short} left");
+}
+
+#[test]
+fn coloured_text_fills_its_engraving_flush() {
+    fills("along a wall", [2, 1, 4], [0.0; 4], &[], &labelled());
+    let fp = Footprint::new(2, 1, [0.0; 4], &[]);
+    for turn in Turn::ALL {
+        let mut i = Inside::default();
+        for (facing, at, to) in [(Facing::Front, 42.0, 84.0), (Facing::Right, 0.0, 42.0)] {
+            let from = if facing == Facing::Right { 0.0 } else { 40.0 };
+            let tab = WallItem { text: LabelText::new("M3"), turn, ..WallItem::new(facing, at, from, to) };
+            i.add_item(&fp, ItemKind::Tab, tab).unwrap();
+        }
+        fills(&format!("turned {}", turn.degrees()), [2, 1, 4], [0.0; 4], &[], &i);
+    }
+    // On the walls of a shaped bin, extended.
+    let (ext, off) = ([9.0, 0.0, 0.0, 5.5], [[1, 1]]);
+    let fp = Footprint::new(2, 2, ext, &off);
+    let mut i = Inside::default();
+    i.add_anywhere(&fp, ItemKind::Tab).unwrap();
+    i.add_anywhere(&fp, ItemKind::Tab).unwrap();
+    i.tabs.iter_mut().zip(["Ø4 & \u{bd}\"", "gjpq"]).for_each(|(t, s)| t.text = LabelText::new(s));
+    fills("shaped", [2, 2, 3], ext, &off, &i);
+}
+
+#[test]
+fn a_top_deep_enough_to_take_in_the_tabs_leaves_room_for_their_text() {
+    let alone = cut(&labelled(), Colours { text: Some(4), ..Colours::default() }).1.pop().unwrap();
+    for height in [LIP, 5.0, Rim::MAX] {
+        let colours = Colours { rim: rim(2, height), text: Some(4), ..Colours::default() };
+        let (whole, bodies) = cut(&labelled(), colours);
+        let [body, top, text] = &bodies[..] else { panic!("{height}: {} bodies", bodies.len()) };
+        assert_eq!((body.filament, top.filament, text.filament), (1, 2, 4));
+        whole_again("deep top", &whole, &[body.clone(), top.clone()]);
+        assert_eq!(text.mesh.bounds(), alone.mesh.bounds(), "{height}");
+        assert!((volume(&text.mesh) - volume(&alone.mesh)).abs() < 1e-9, "{height}");
+    }
+}
+
+#[test]
+fn a_kit_names_its_coloured_text_and_skips_what_is_left_off() {
+    let plan_of = |text: &str| {
+        let mut plan = Plan::new(Drawer { have_baseplate: true, ..Drawer::default() });
+        let id = plan.add(0, 0, 2, 1, 4, 0);
+        let b = plan.bins.iter_mut().find(|b| b.id == id).unwrap();
+        b.inside = labelled();
+        b.inside.tabs[0].text = LabelText::new(text);
+        b.colours.text = Some(3);
+        plan
+    };
+    let k = kit(&plan_of("Bits"));
+    let names: Vec<(&str, u8)> = k.bodies[0].iter().map(|b| (&*b.name, b.filament)).collect();
+    assert_eq!(names, [("Bin", 1), ("Label text", 3)]);
+    assert_eq!(k.summary.plates[0].filaments, [1, 3]);
+    assert!(k.parts_list().contains("label text in filament 3"), "{}", k.parts_list());
+    // Too long to engrave: one colour, with no prime tower for it.
+    let k = kit(&plan_of("Countersunk screws 3.5 × 40, assorted"));
+    assert!(k.bodies[0].is_empty() && !k.summary.is_coloured() && k.summary.plates[0].tower.is_none());
 }

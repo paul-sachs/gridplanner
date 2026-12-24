@@ -835,7 +835,8 @@ fn label_field(s: &State, u: UiTheme, plan: &Plan, b: &Bin, it: &WallItem) -> El
     match size {
         Some(Ok(cap)) => {
             let units = plan.drawer.units;
-            c.child(note(u, &format!("Engraved, capitals {} {} tall", fmt_len(cap, units), units.suffix())))
+            let how = b.colours_built().text.map_or("Engraved".to_string(), |f| format!("Flush, in filament {f}"));
+            c.child(note(u, &format!("{how}, capitals {} {} tall", fmt_len(cap, units), units.suffix())))
         }
         Some(Err(e)) => c.child(text(format!("✕ {}", e.message())).key("label-bad").font(SMALL).color(u.bad).wrap()),
         None => c,
@@ -953,11 +954,17 @@ fn pockets_section(s: &State, u: UiTheme, plan: &Plan, b: &Bin) -> El {
     c
 }
 
-/// What the bin prints in: its top's filament and height and, if it has pockets, theirs. Filament 1
-/// is the bin's own, shown in its colour.
+/// `s` with its first letter a capital.
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
+/// What the bin prints in: its top's filament and height and, if it has pockets or label text, theirs.
+/// Filament 1 is the bin's own, shown in its colour; text in it is only engraved.
 fn colours_section(u: UiTheme, plan: &Plan, b: &Bin) -> El {
     let units = plan.drawer.units;
-    let pick = |key: &str, what: &str, now: u8, set: fn(&mut State, u8)| {
+    let pick = |key: &str, what: &str, own: &str, now: u8, set: fn(&mut State, u8)| {
         let mut r = row()
             .key(key.to_string())
             .w_full()
@@ -978,8 +985,8 @@ fn colours_section(u: UiTheme, plan: &Plan, b: &Bin) -> El {
                     .radius(7.0)
                     .border(2.0, if on { u.text } else { Color::TRANSPARENT })
                     .focusable(true)
-                    .label(if f == 1 { format!("{what}: same as the bin") } else { format!("{what}: filament {f}") })
-                    .help(if f == 1 { "Same as the bin".to_string() } else { format!("Filament {f}") })
+                    .label(if f == 1 { format!("{what}: {own}") } else { format!("{what}: filament {f}") })
+                    .help(if f == 1 { capital(own) } else { format!("Filament {f}") })
                     .checked(on)
                     .on_press(move |s: &mut State| set(s, f))
                     .child(
@@ -995,15 +1002,16 @@ fn colours_section(u: UiTheme, plan: &Plan, b: &Bin) -> El {
         }
         r
     };
-    let Colours { rim, pocket } = b.colours_built();
+    const OWN: &str = "same as the bin";
+    let Colours { rim, pocket, text: letters } = b.colours_built();
     let mut c = col().key("colours").w_full().gap(2.0).child(caps(u, "Filaments").mb(2.0));
-    c = c.child(pick("rim", "Top", rim.map_or(1, |r| r.filament), State::set_rim));
+    c = c.child(pick("rim", "Top", OWN, rim.map_or(1, |r| r.filament), State::set_rim));
     if let Some(r) = rim {
         let height = format!("{} {}", fmt_len(r.height, units), units.suffix());
         c = c.child(stepper(u, "rim-height", "Top height", height, |s| s.step_rim(false), |s| s.step_rim(true)));
     }
     if b.has_room_inside() && !b.inside.pockets.is_empty() {
-        c = c.child(pick("lining", "Pockets", pocket.map_or(1, |l| l.filament), State::set_lining));
+        c = c.child(pick("lining", "Pockets", OWN, pocket.map_or(1, |l| l.filament), State::set_lining));
         if let Some(l) = pocket {
             let part = |key: &str, label: &str, walls: bool| {
                 segment(u, key, label, l.walls == walls).on_press(move |s: &mut State| {
@@ -1018,7 +1026,12 @@ fn colours_section(u: UiTheme, plan: &Plan, b: &Bin) -> El {
             c = c.child(row().key("lining-part").w_full().center_y().justify_end().child(segmented(u, "part", parts)));
         }
     }
-    if rim.is_some() || pocket.is_some() {
+    let texts = b.inside.tabs.iter().any(|t| !t.text.is_empty());
+    if b.has_room_inside() && b.inside.pockets.is_empty() && texts {
+        let own = "engraved, same as the bin";
+        c = c.child(pick("text", "Label text", own, letters.unwrap_or(1), State::set_text_filament));
+    }
+    if rim.is_some() || pocket.is_some() || letters.is_some() {
         c = c.child(note(u, "Each colour is its own part in the slicer. Pick any filament for it there.").mt(4.0));
         if plan.bins.iter().any(|o| o.colours != b.colours) {
             c = c.child(

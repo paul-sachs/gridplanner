@@ -1,5 +1,5 @@
-//! Which filaments a bin prints in. Its body is always filament 1; its top and its tool
-//! pockets can each take another. Filaments are numbered as slicers number them: a slicer gets every
+//! Which filaments a bin prints in. Its body is always filament 1; its top, its tool pockets and
+//! its labels' text can each take another. Filaments are numbered as slicers number them: a slicer gets every
 //! coloured area as a part of its own with that number, to load any filament for.
 
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,9 @@ pub struct Colours {
     pub rim: Option<Rim>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pocket: Option<Lining>,
+    /// The filament that fills the text cut in its label tabs, flush with their tops (plan format 13).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<u8>,
 }
 
 impl Colours {
@@ -53,7 +56,8 @@ impl Colours {
 
     /// The filaments its coloured areas use, lowest first.
     pub fn filaments(&self) -> Vec<u8> {
-        let mut f: Vec<u8> = self.rim.map(|r| r.filament).into_iter().chain(self.pocket.map(|l| l.filament)).collect();
+        let areas = [self.rim.map(|r| r.filament), self.pocket.map(|l| l.filament), self.text];
+        let mut f: Vec<u8> = areas.into_iter().flatten().collect();
         f.sort();
         f.dedup();
         f
@@ -69,6 +73,7 @@ impl Colours {
         if let Some(l) = &mut self.pocket {
             l.filament = ok(l.filament);
         }
+        self.text = self.text.map(ok);
     }
 }
 
@@ -87,7 +92,7 @@ mod tests {
         let plain = to_json(&plan);
         assert!(!plain.contains("colours"), "a plan of one colour doesn't mention them");
         // The same plan as the formats before wrote it.
-        for version in [10, 11] {
+        for version in [10, 11, 12] {
             let now = format!("\"version\": {}", crate::PLAN_VERSION);
             let old = plain.replace(&now, &format!("\"version\": {version}"));
             assert_ne!(old, plain);
@@ -99,13 +104,25 @@ mod tests {
             p.bins.iter_mut().filter(|b| b.id == id).for_each(|b| b.colours = c);
             from_json(&to_json(&p)).expect("it loads").bins[0].colours
         };
-        let c =
-            Colours { rim: Some(Rim { filament: 4, height: 2.0 }), pocket: Some(Lining { filament: 3, walls: true }) };
+        let c = Colours {
+            rim: Some(Rim { filament: 4, height: 2.0 }),
+            pocket: Some(Lining { filament: 3, walls: true }),
+            text: Some(2),
+        };
         assert_eq!(set(c), c);
-        assert_eq!(c.filaments(), [3, 4]);
+        assert_eq!(c.filaments(), [2, 3, 4]);
+        // As format 12 wrote them, before text had one.
+        let mut p = plan.clone();
+        p.bins[0].colours = Colours { text: None, ..c };
+        let json = to_json(&p);
+        assert!(!json.contains("\"text\""), "{json}");
+        let old = json.replace(&format!("\"version\": {}", crate::PLAN_VERSION), "\"version\": 12");
+        assert_ne!(old, json);
+        assert_eq!(from_json(&old).expect("format 12 loads"), p);
         // Filaments and heights there aren't are brought back to ones there are.
-        let odd = set(Colours { rim: Some(Rim { filament: 9, height: 900.0 }), pocket: None });
+        let odd = set(Colours { rim: Some(Rim { filament: 9, height: 900.0 }), pocket: None, text: Some(0) });
         assert_eq!(odd.rim, Some(Rim { filament: FILAMENTS, height: Rim::MAX }));
+        assert_eq!(odd.text, Some(1));
     }
 
     #[test]
@@ -128,8 +145,13 @@ mod tests {
         let mut plan = Plan::new(Drawer::default());
         plan.add(0, 0, 1, 1, 3, 0);
         let b = &mut plan.bins[0];
-        b.colours =
-            Colours { rim: Some(Rim { filament: 1, height: 1.0 }), pocket: Some(Lining { filament: 3, walls: true }) };
-        assert!(b.colours_built().is_plain(), "its top is filament 1 as the rest is, and it has no pocket");
+        b.colours = Colours {
+            rim: Some(Rim { filament: 1, height: 1.0 }),
+            pocket: Some(Lining { filament: 3, walls: true }),
+            text: Some(2),
+        };
+        assert!(b.colours_built().is_plain(), "its top is filament 1 as the rest is, and it has no pocket or text");
+        b.inside.tabs.push(WallItem { text: LabelText::new("M3"), ..WallItem::new(Facing::Front, 42.0, 0.0, 42.0) });
+        assert_eq!(b.colours_built(), Colours { text: Some(2), ..Colours::default() });
     }
 }
