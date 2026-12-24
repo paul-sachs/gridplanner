@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gridplanner_core::{DIVIDER_T, Footprint, Inside, LabelText, Plan, StopKind, TAB_DEPTH, WallItem, WallRun};
+use gridplanner_core::{DIVIDER_T, Footprint, Inside, LabelText, Plan, StopKind, TAB_DEPTH, Turn, WallItem, WallRun};
 use ttf_parser::{Face, OutlineBuilder};
 
 use crate::bin::{FACE, face_of};
@@ -12,13 +12,15 @@ use crate::hollow::turned;
 use crate::region::Region;
 
 /// How deep the letters are, mm: three 0.2 mm layers, so they read clearly in one colour. Under
-/// them a tab, thinnest near its front edge, is still 2 mm thick or more.
+/// them a tab, thinnest near its front edge, is still 1.6 mm thick or more.
 pub const LABEL_DEPTH: f64 = 0.6;
 /// Capitals are this tall at most and at least, mm. At the least, the font's strokes and the
 /// gaps in and between its letters are about as wide as a 0.4 mm nozzle's line.
 pub const LABEL_CAP: [f64; 2] = [3.5, 6.0];
-/// Flat left round the text, mm, clear of the tab's rounded edges.
+/// Flat left round the text, mm, clear of the tab's rounded edges: at the ends of a line along
+/// the wall; and over and under it, and all round one turned sideways, which is short of room.
 const MARGIN: f64 = 1.5;
+const TIGHT: f64 = 1.0;
 /// The support under the stacking lip hangs this far over a tab from the outer walls.
 const LIP_OVER: f64 = 1.9;
 /// The least room between two letters, for capitals 1 tall.
@@ -36,6 +38,10 @@ pub enum LabelProblem {
     Missing(String),
     /// It would be too small to print legibly.
     TooLong,
+    /// The same, for being turned to run across the tab; `along` if it would fit turned back.
+    Sideways { along: bool },
+    /// Turned so, its letters are taller than the tab is wide.
+    Narrow,
 }
 
 impl LabelProblem {
@@ -46,16 +52,24 @@ impl LabelProblem {
                 format!("Labels can't show {}.", list.join(", "))
             }
             LabelProblem::TooLong => "Too long to print legibly on this tab. Shorten it or widen the tab.".into(),
+            LabelProblem::Sideways { along } => {
+                let or = if *along { " or turn it back" } else { "" };
+                format!("Too long to print legibly sideways on this tab. Shorten it{or}.")
+            }
+            LabelProblem::Narrow => "The tab is too narrow for text turned sideways. Widen the tab.".into(),
         }
     }
 }
 
 type Ring = Vec<[f64; 2]>;
 
-/// A line of text with its capitals 1 tall, standing on y = 0 from x = 0.
+/// A line of text with its capitals 1 tall, standing on y = 0 from x = 0, and how far it goes
+/// down and up from the middle of its capitals.
 struct Line {
     letters: Vec<Vec<Ring>>,
     width: f64,
+    down: f64,
+    up: f64,
 }
 
 #[derive(Default)]
@@ -178,8 +192,10 @@ fn set(text: &str) -> Result<Line, LabelProblem> {
     // From its first letter's edge to its last one's.
     let xs = || letters.iter().flatten().flatten().map(|p| p[0]);
     let (lo, hi) = (xs().fold(f64::MAX, f64::min), xs().fold(f64::MIN, f64::max));
+    let reach = |sign: f64| letters.iter().flatten().flatten().map(|p| sign * (p[1] - 0.5)).fold(0.5, f64::max);
+    let (down, up) = (reach(-1.0), reach(1.0));
     let letters: Vec<Vec<Ring>> = letters.iter().map(|l| moved(l, -lo)).collect();
-    Ok(Line { width: if letters.is_empty() { 0.0 } else { hi - lo }, letters })
+    Ok(Line { width: if letters.is_empty() { 0.0 } else { hi - lo }, letters, down, up })
 }
 
 /// The flat of a tab that shows from above: from, to along its wall, and out from the wall's face.
@@ -195,8 +211,24 @@ fn room(run: Option<&WallRun>, it: &WallItem) -> ([f64; 2], [f64; 2]) {
 
 fn sized(run: Option<&WallRun>, it: &WallItem) -> Result<(Rc<Line>, f64), LabelProblem> {
     let line = line(&it.text)?;
-    let ([from, to], _) = room(run, it);
-    let cap = LABEL_CAP[1].min((to - from - 2.0 * MARGIN) / line.width.max(1e-9));
+    let ([from, to], [back, front]) = room(run, it);
+    let (wide, deep) = (to - from, front - back);
+    let along = (wide - 2.0 * MARGIN) / line.width.max(1e-9);
+    if it.turn.is_sideways() {
+        let long = (deep - 2.0 * TIGHT) / line.width.max(1e-9);
+        let tall = (wide / 2.0 - TIGHT) / line.up.max(line.down);
+        let cap = LABEL_CAP[1].min(long).min(tall);
+        return if cap >= LABEL_CAP[0] {
+            Ok((line, cap))
+        } else if long < LABEL_CAP[0] {
+            Err(LabelProblem::Sideways { along: along >= LABEL_CAP[0] })
+        } else {
+            Err(LabelProblem::Narrow)
+        };
+    }
+    // Upside down, an accent on a capital comes nearer the tab's front edge than a tail does.
+    let near = if it.turn == Turn::default() { line.down } else { line.up };
+    let cap = LABEL_CAP[1].min(along).min((deep / 2.0 - TIGHT) / near);
     if cap < LABEL_CAP[0] { Err(LabelProblem::TooLong) } else { Ok((line, cap)) }
 }
 
@@ -221,7 +253,7 @@ pub fn label_problems(plan: &Plan) -> Vec<(u32, LabelText, LabelProblem)> {
 }
 
 /// Every tab's lettering in plan, where the bin is built (`off` moves the footprint's mm there). It
-/// reads the right way up from the side the tab faces.
+/// reads the right way up from the side the tab faces, less its `turn` about its middle.
 pub(crate) fn lettering(fp: &Footprint, inside: &Inside, off: [f64; 2]) -> Region {
     let mut out = Region::default();
     for it in inside.tabs.iter().filter(|it| !it.text.is_empty()) {
@@ -232,7 +264,8 @@ pub(crate) fn lettering(fp: &Footprint, inside: &Inside, off: [f64; 2]) -> Regio
         for letter in &line.letters {
             // (The font's outlines run clockwise.)
             let place = |p: &[f64; 2]| {
-                let [x, y] = turned(it.facing, [(p[0] - line.width / 2.0) * cap, (p[1] - 0.5) * cap]);
+                let p = it.turn.apply([(p[0] - line.width / 2.0) * cap, (p[1] - 0.5) * cap]);
+                let [x, y] = turned(it.facing, p);
                 crate::region::snap([c[0] + off[0] + x, c[1] + off[1] + y])
             };
             let rings = letter.iter().map(|r| r.iter().rev().map(place).collect()).collect();

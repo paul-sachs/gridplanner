@@ -27,6 +27,7 @@ pub enum Cmd {
     Delete,
     EditInside,
     AddTab,
+    TurnLabel,
     AddScoop,
     AddPocket,
     View3d,
@@ -39,7 +40,7 @@ pub enum Cmd {
 }
 
 impl Cmd {
-    pub const ALL: [Cmd; 28] = [
+    pub const ALL: [Cmd; 29] = [
         Cmd::NewProject,
         Cmd::Projects,
         Cmd::Save,
@@ -59,6 +60,7 @@ impl Cmd {
         Cmd::Delete,
         Cmd::EditInside,
         Cmd::AddTab,
+        Cmd::TurnLabel,
         Cmd::AddScoop,
         Cmd::AddPocket,
         Cmd::View3d,
@@ -91,6 +93,7 @@ impl Cmd {
             Cmd::Delete => "Delete Bin",
             Cmd::EditInside => "Edit Inside",
             Cmd::AddTab => "Add Label Tab",
+            Cmd::TurnLabel => "Rotate Label Text",
             Cmd::AddScoop => "Add Scoop",
             Cmd::AddPocket => "Add Tool Pocket from SVG…",
             Cmd::View3d => "View: 3D",
@@ -121,7 +124,7 @@ impl Cmd {
             Cmd::Undo => "⌘Z",
             Cmd::Redo => "⇧⌘Z",
             Cmd::Duplicate => "⌘D",
-            Cmd::Rotate => "R",
+            Cmd::Rotate | Cmd::TurnLabel => "R",
             Cmd::Delete => "⌫",
             Cmd::EditInside => "↵",
             Cmd::AddTab | Cmd::AddScoop | Cmd::AddPocket => "",
@@ -180,6 +183,7 @@ impl Cmd {
             | Cmd::Delete
             | Cmd::EditInside
             | Cmd::AddTab
+            | Cmd::TurnLabel
             | Cmd::AddScoop
             | Cmd::AddPocket => "Bin",
             Cmd::View3d | Cmd::ViewTop | Cmd::ViewSide | Cmd::Frame | Cmd::Reset | Cmd::Palette => "View",
@@ -194,6 +198,7 @@ impl Cmd {
             Cmd::Redo => s.ed.can_redo(),
             Cmd::Duplicate | Cmd::Delete | Cmd::AddTab | Cmd::AddScoop => bin,
             Cmd::Rotate | Cmd::EditInside => bin && s.editing.is_none(),
+            Cmd::TurnLabel => s.picked_tab().is_some(),
             Cmd::ViewSide => s.editing.is_none(),
             Cmd::NewProject | Cmd::Projects | Cmd::Save | Cmd::DuplicateProject | Cmd::RenameProject => {
                 s.projects.is_some()
@@ -242,6 +247,7 @@ impl Cmd {
                 }
             }
             Cmd::AddTab => s.add_item(gridplanner_core::ItemKind::Tab),
+            Cmd::TurnLabel => s.turn_label(),
             Cmd::AddScoop => s.add_item(gridplanner_core::ItemKind::Scoop),
             Cmd::AddPocket => panels::import_pocket(s, tx),
             Cmd::View3d if s.editing.is_some() => s.bin_view(false),

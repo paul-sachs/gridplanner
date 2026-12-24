@@ -3,7 +3,9 @@
 
 use std::time::Instant;
 
-use gridplanner_core::{Axis, Divider, EdgeProfile, Facing, Footprint, Inside, ItemKind, LabelText, Print, WallItem};
+use gridplanner_core::{
+    Axis, Divider, EdgeProfile, Facing, Footprint, Inside, ItemKind, LabelText, Print, Turn, WallItem,
+};
 use gridplanner_geom::{bin_filleted, check, label_size};
 
 fn main() {
@@ -34,7 +36,23 @@ fn main() {
     }
     let mut small = Inside::default();
     small.add_item(&fp, ItemKind::Tab, it(Facing::Front, 84.0, 0.0, 84.0, "M2.5 & 8% screws @ 3.5 mm: #64")).unwrap();
-    for (name, inside) in [("walls", walls), ("faces", faces), ("round", round), ("small", small)] {
+    // Text at each turn, on outer walls and on both faces of a divider.
+    let mut turned = round.clone();
+    for (t, (text, turn)) in turned.tabs.iter_mut().zip([("Bits", 1), ("Åse 180", 2), ("Pens", 3), ("Up", 0)]) {
+        (t.text, t.turn) = (LabelText::new(text), Turn::ALL[turn]);
+    }
+    let mut turned_faces = faces.clone();
+    for (t, (text, turn)) in turned_faces.tabs.iter_mut().zip([("Tools", 1), ("Bolts", 3)]) {
+        (t.text, t.turn) = (LabelText::new(text), Turn::ALL[turn]);
+    }
+    for (name, inside) in [
+        ("walls", walls),
+        ("faces", faces),
+        ("round", round),
+        ("small", small),
+        ("turned", turned),
+        ("turned-faces", turned_faces),
+    ] {
         let build = |i: &Inside| bin_filleted(2, 2, 4, [0.0; 4], &[EdgeProfile::Straight; 4], &[], i, Print::FILLET);
         let time = |i: &Inside| {
             let runs = (0..7).map(|_| {

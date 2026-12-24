@@ -87,7 +87,7 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
   autosaved becomes the first project, "Drawer".
 - Undo / redo (⌘Z / ⇧⌘Z; per project, not across switches), plan files (versioned JSON; format 2 adds
   bin insides, 3 extensions into partial cells, 4 shaped bins, 5 print settings, 6 edge profiles, 7
-  the corner fillet, 8 tabs and scoops anywhere, 9 tool pockets, 10 label text; older plans still open).
+  the corner fillet, 8 tabs and scoops anywhere, 9 tool pockets, 10 label text, 11 text turned; older plans still open).
 - Export kit (⇧⌘E): pick **STL zip**, **3MF project** or **Both** in the Kit panel.
   - The STL zip has one STL per baseplate piece and per bin size, a pin-fit test, and `parts-list.txt`.
   - The 3MF is a Bambu Studio / OrcaSlicer project with every part, in its quantity, packed onto named
@@ -163,7 +163,10 @@ picked). One line of up to 40 characters is engraved 0.6 mm deep, so nothing sti
 stacked bin; it reads right way up from the side the tab faces and is centred on what shows of the
 tab beside the lip. Capitals are 6 mm tall, or as small as 3.5 mm to fit. Text that would have to
 be smaller, or has characters the font lacks, is left off: the field, the checks and the parts list
-say why. Letters keep crisp edges where every other edge is rounded. The preview draws them darker;
+say why. The ↻ button beside the field (or R with a tab picked, or Rotate Label Text in ⌘K and the
+Bin menu) turns the text a quarter clockwise. Sideways it runs across the tab's 14 mm, so only about
+4 characters fit on an outer wall and 5 on a divider. Turning the bin keeps the text as it is on its
+tab, and bins whose text is turned differently are separate parts. Letters keep crisp edges where every other edge is rounded. The preview draws them darker;
 the exported part is one colour. The kit adds the text to the name, e.g.
 `bin-2x1x3-tab-screws.stl`. The font is Barlow Semi Condensed Bold, cut down to Latin
 ([crates/geom/font](crates/geom/font/README.md)).

@@ -2065,3 +2065,99 @@ fn a_labels_text_is_cut_to_what_it_holds() {
     // Wider characters are cut whole.
     assert!(LabelText::new(&"漢".repeat(LABEL_MAX)).chars().all(|c| c == '漢'));
 }
+
+#[test]
+fn a_labels_turn_stays_with_its_tab() {
+    let mut p = plan();
+    let id = p.add(0, 0, 2, 2, 3, 0);
+    p.edit_inside(id, |i, fp| {
+        for ((facing, at), turn) in
+            [(Facing::Front, 84.0), (Facing::Left, 84.0), (Facing::Back, 0.0), (Facing::Right, 0.0)]
+                .into_iter()
+                .zip(Turn::ALL)
+        {
+            let it = WallItem { text: LabelText::new("M3"), turn, ..item(facing, at, 20.0, 60.0) };
+            i.add_item(fp, ItemKind::Tab, it).unwrap();
+        }
+    });
+    let turns = |p: &Plan, id: u32| -> Vec<(Facing, u32)> {
+        p.bin(id).unwrap().inside.tabs.iter().map(|t| (t.facing, t.turn.degrees())).collect()
+    };
+    let as_made = [(Facing::Front, 0), (Facing::Left, 90), (Facing::Back, 180), (Facing::Right, 270)];
+    assert_eq!(turns(&p, id), as_made);
+    // Slid and resized.
+    p.edit_inside(id, |i, fp| {
+        for k in 0..4 {
+            let it = i.slid(fp, ItemKind::Tab, k, 1.0).unwrap();
+            i.set_item(fp, ItemKind::Tab, k, it).unwrap();
+            let it = i.stretched(fp, ItemKind::Tab, k, true, 64.0).unwrap();
+            i.set_item(fp, ItemKind::Tab, k, it).unwrap();
+        }
+    });
+    assert_eq!(turns(&p, id), as_made);
+
+    // Files, links, autosaves and saved projects keep them; text not turned writes nothing of it.
+    let json = to_json(&p);
+    assert_eq!(json.matches("\"turn\"").count(), 3, "{json}");
+    assert!(json.contains("\"turn\": 270"));
+    assert_eq!(from_json(&json).unwrap(), p);
+    assert_eq!(from_link(&share_link(WEB_URL, &p)).unwrap(), p);
+    let session = Session { plan: p.clone(), view: None };
+    assert_eq!(session_from_json(&session_to_json(&session)).unwrap().plan, p);
+    let mut store = MemStore::default();
+    let (mut lib, _) = Library::open(&mut store, None, plan, 1000);
+    let pid = lib.create(&mut store, "Turned", &session, 2000);
+    assert_eq!(lib.load(&store, &pid).unwrap().plan, p);
+
+    // Turning the bin takes the tabs round with their text turned on them as it was.
+    p.rotate(id);
+    let round: Vec<(Facing, u32)> = as_made.iter().map(|(f, d)| (f.turned_cw(), *d)).collect();
+    assert_eq!(turns(&p, id), round);
+}
+
+#[test]
+fn four_turns_come_full_circle() {
+    let mut t = Turn::default();
+    let mut p = [2.0, 1.0];
+    for (k, want) in Turn::ALL.into_iter().enumerate() {
+        assert_eq!((t, t.degrees()), (want, 90 * k as u32));
+        assert_eq!(t.apply([2.0, 1.0]), p);
+        assert_eq!(t.is_sideways(), k % 2 == 1);
+        // A quarter clockwise.
+        p = [p[1], -p[0]];
+        t = t.next();
+    }
+    assert_eq!(t, Turn::default());
+}
+
+/// That plan's share link, as the build that wrote format 10 made it.
+const LINK_10: &str = "https://paul-sachs.github.io/gridplanner/#plan=1.PVHRjoMgEPyXfSZGvfba-Bv32DQGFXVzCAap9s747zdLm3sBFoaZ2dmdeh8mHamiIXA3W-2cCaRITlTt1LBbqLrt1HrrA1WFoi6tI1UfivhVAMSdEXzHK05B_txV4gT1qG0PzqibF5foncosV9Trlt0ASB-8i8Bgn6jK5S2ap_j6aoPZFvnuqbqesvy4H4o2qkpFT0AV_aT1F-sBzS7oDS3AS2uNDtq1MJbEOjNH2C4uV6lGvZq60YtBqxGQXtvF4NrwMEL3kjzMGv5vZFbj4CBtkJhTKPs_4Sn7xKOTLLLLWdHkH3JfZuUZVufALr4cfbOASBf1xI4Jjw_HEVw0TeDftLX1oGcJADQbd4mmhBVAHfKoJc_yzSmM5jn7IDE1Hljkx9aaKEbOMhYpha0QV2gzsEYt033LQbs8QL5iZuwx8iI__gA";
+
+#[test]
+fn version_10_plans_links_autosaves_and_projects_load_with_their_text_as_it_was() {
+    let v10 = r#"{"format":"gridplanner","version":10,"plan":{"drawer":{"width":220,"depth":178,"height":70,
+        "clearance":2,"printer":{"kind":"a1_mini"},"units":"mm"},"bins":[{"id":1,"x":0,"y":0,"w":2,"d":1,"h":3,"z":0,"color":1,
+        "inside":{"dividers":[],"tabs":[{"facing":"front","at":42,"from":0,"to":84,"text":"Screws"}]}}],"next_id":2}}"#;
+    let want = [WallItem { text: LabelText::new("Screws"), ..item(Facing::Front, 42.0, 0.0, 84.0) }];
+    let p = from_json(v10).unwrap();
+    assert_eq!(p.bins[0].inside.tabs, want);
+    assert_eq!(p.bins[0].inside.tabs[0].turn, Turn::default());
+
+    let session = format!(r#"{{"format":"gridplanner-session","version":1,"plan":{v10}}}"#);
+    assert_eq!(session_from_json(&session).unwrap().plan, p);
+    // What that build wrote for a plan is what this one writes, but for the version.
+    let old = |s: String| s.replace(&format!("\"version\": {PLAN_VERSION}"), "\"version\": 10");
+    let was = old(to_json(&p));
+    assert!(was.contains("\"version\": 10") && !was.contains("turn"), "{was}");
+    assert_eq!(from_json(&was).unwrap(), p);
+    // A link made by the build before this one, as published.
+    assert_eq!(from_link(LINK_10).unwrap().bins[0].inside.tabs, want);
+    // Its saved projects.
+    let mut store = MemStore::default();
+    let (mut lib, _) = Library::open(&mut store, None, plan, 1000);
+    let pid = lib.create(&mut store, "Old", &Session { plan: p.clone(), view: None }, 2000);
+    for v in store.0.values_mut() {
+        *v = old(std::mem::take(v));
+    }
+    assert_eq!(lib.load(&store, &pid).unwrap().plan, p);
+}

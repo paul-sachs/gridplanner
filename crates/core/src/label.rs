@@ -64,6 +64,52 @@ impl fmt::Debug for LabelText {
     }
 }
 
+/// How far a label's text is turned from reading the right way up from the side its tab faces:
+/// quarters, clockwise seen from above. Saved in degrees.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Turn(u8);
+
+impl Turn {
+    pub const ALL: [Turn; 4] = [Turn(0), Turn(1), Turn(2), Turn(3)];
+
+    pub fn degrees(self) -> u32 {
+        self.0 as u32 * 90
+    }
+
+    /// A quarter further.
+    pub fn next(self) -> Turn {
+        Turn((self.0 + 1) % 4)
+    }
+
+    /// Whether the text runs out from its wall rather than along it.
+    pub fn is_sideways(self) -> bool {
+        self.0 % 2 == 1
+    }
+
+    /// `p`, turned so about the origin.
+    pub fn apply(self, [x, y]: [f64; 2]) -> [f64; 2] {
+        match self.0 {
+            0 => [x, y],
+            1 => [y, -x],
+            2 => [-x, -y],
+            _ => [-y, x],
+        }
+    }
+}
+
+impl Serialize for Turn {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u32(self.degrees())
+    }
+}
+
+impl<'de> Deserialize<'de> for Turn {
+    /// To the nearest quarter.
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Turn, D::Error> {
+        Ok(Turn(((u32::deserialize(d)? % 360 + 45) / 90 % 4) as u8))
+    }
+}
+
 impl Serialize for LabelText {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(self)

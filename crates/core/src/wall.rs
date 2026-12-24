@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Axis, DIVIDER_T, Divider, Footprint, Inside, LabelText};
+use crate::{Axis, DIVIDER_T, Divider, Footprint, Inside, LabelText, Turn};
 
 /// How far a label tab reaches out from the face of its wall.
 pub const TAB_DEPTH: f64 = 14.0;
@@ -116,16 +116,23 @@ pub struct WallItem {
     /// What a label tab says; empty for a plain one, and for a scoop (plan format 10).
     #[serde(default, skip_serializing_if = "no_text")]
     pub text: LabelText,
+    /// How that text is turned (plan format 11).
+    #[serde(default, skip_serializing_if = "not_turned")]
+    pub turn: Turn,
 }
 
 fn no_text(t: &LabelText) -> bool {
     t.is_empty()
 }
 
+fn not_turned(t: &Turn) -> bool {
+    *t == Turn::default()
+}
+
 impl WallItem {
     /// One with no text.
     pub fn new(facing: Facing, at: f64, from: f64, to: f64) -> WallItem {
-        WallItem { facing, at, from, to, text: LabelText::default() }
+        WallItem { facing, at, from, to, text: LabelText::default(), turn: Turn::default() }
     }
 
     pub fn width(&self) -> f64 {

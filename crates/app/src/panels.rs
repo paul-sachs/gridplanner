@@ -796,7 +796,7 @@ fn inspector(s: &State, u: UiTheme, b: &Bin, max_h: f32) -> El {
     )
 }
 
-/// What the picked label tab says, and under it how large that comes out or why it can't be
+/// What the picked label tab says and how it is turned, and under it how large that comes out or why it can't be
 /// engraved.
 fn label_field(s: &State, u: UiTheme, plan: &Plan, b: &Bin, it: &WallItem) -> El {
     let size = gridplanner_geom::label_size(&plan.footprint(b), &b.inside, it);
@@ -809,7 +809,8 @@ fn label_field(s: &State, u: UiTheme, plan: &Plan, b: &Bin, it: &WallItem) -> El
         .color(u.text)
         .single_line()
         .max_len(LABEL_MAX)
-        .w_full()
+        .w(0.0)
+        .grow(1.0)
         .h(28.0)
         .align_y(rune::Align::Center)
         .px(8.0)
@@ -820,7 +821,14 @@ fn label_field(s: &State, u: UiTheme, plan: &Plan, b: &Bin, it: &WallItem) -> El
         .on_edit(|s: &mut State| s.label_edit())
         .on_input_change(|s: &mut State, _: &mut Tx| s.apply_label())
         .on_submit(|_: &mut State, tx: &mut Tx| tx.blur());
-    let c = col().key("label-row").w_full().gap(4.0).mb(4.0).child(input);
+    let turn = button(u, "label-turn", &format!("↻ {}°", it.turn.degrees()), true)
+        .w(64.0)
+        .px(0.0)
+        .label(format!("Rotate text, now {}°", it.turn.degrees()))
+        .help("Turn the text a quarter clockwise (R)")
+        .on_press(|s: &mut State| s.turn_label());
+    let line = row().key("label-line").w_full().gap(6.0).child(input).child(turn);
+    let c = col().key("label-row").w_full().gap(4.0).mb(4.0).child(line);
     match size {
         Some(Ok(cap)) => {
             let units = plan.drawer.units;
@@ -1772,6 +1780,11 @@ fn bin_menu(s: &State, u: UiTheme, id: u32) -> El {
             menu_row(u, "ctx-add-pocket".into(), "Add tool pocket from SVG…", "", true, false)
                 .on_press(run(Cmd::AddPocket)),
         );
+    if Cmd::TurnLabel.enabled(s) {
+        c = c.child(
+            menu_row(u, "ctx-turn-label".into(), "Rotate label text", "R", true, false).on_press(run(Cmd::TurnLabel)),
+        );
+    }
     if editing && let Some((kind, _)) = s.item {
         c = c.child(
             menu_row(u, "ctx-delete-item".into(), &format!("Delete {}", kind.name()), "⌫", true, true)
@@ -1871,7 +1884,7 @@ fn shortcuts(u: UiTheme, window: (f32, f32)) -> El {
         ("Zoom", "Mouse wheel, pinch or ⌘-scroll · + and −"),
         ("Frame", "F: the selected bin, or the drawer"),
         ("Reset view", "0 or Home"),
-        ("Rotate", "R turns the selected bin a quarter"),
+        ("Rotate", "R turns the selected bin a quarter; in the editor, a picked tab's text"),
         ("Edit inside", "Double-click a bin, or ↵"),
         ("Label text", "In the editor, double-click a label tab, or ↵ with one picked"),
         ("Bin menu", "Right-click a bin"),
