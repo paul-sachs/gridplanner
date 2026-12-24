@@ -12,6 +12,7 @@ use boolmesh::prelude::{OpType, compute_boolean};
 use crate::Mesh;
 use crate::edge::{EDGE_FLOOR, Envelope, Floating, clip_boxes};
 use crate::hollow::{Hollow, Rise, Scoop, Sunk, Tab};
+use crate::label::{LABEL_DEPTH, lettering};
 use crate::region::Region;
 use crate::shape::{Outline, ROUND_MIN, closed, inset, loft, loft_poly, mesh, orient, ring_points, solid, union};
 use crate::stack::stack;
@@ -1095,6 +1096,7 @@ fn try_build(
     let o = [f[0] - c[0], f[1] - c[1]];
     let mut walls = Region::default();
     let (mut scoops, mut tabs, mut pockets) = (Vec::new(), Vec::new(), None);
+    let mut letters = Region::default();
     if units >= INSIDE_MIN_UNITS {
         let l = layout(gx, gy, units, ext, off, inside, fillet);
         for r in &l.rects {
@@ -1104,6 +1106,10 @@ fn try_build(
         walls = walls.merged();
         (scoops, tabs) = wall_items(&fp, inside, units, o, &l.joints);
         pockets = sunk(inside, units, o, fillet);
+        // (A filled bin has no tabs.)
+        if pockets.is_none() {
+            letters = lettering(&fp, inside, o);
+        }
     }
     let hollow = Hollow {
         room: plan(WALL),
@@ -1133,7 +1139,12 @@ fn try_build(
     over.sort_by(|a, b| a.0.total_cmp(&b.0));
     levels.extend(over);
     let cavity = closed(&stack(levels))?;
-    let s = compute_boolean(&s, &cavity, OpType::Subtract).ok()?;
+    let mut s = compute_boolean(&s, &cavity, OpType::Subtract).ok()?;
+    if !letters.is_empty() {
+        let (z0, z1) = (from - LABEL_DEPTH, from + LABEL_DEPTH);
+        let letters = closed(&stack(vec![(z0, letters.clone()), (z1, letters)]))?;
+        s = compute_boolean(&s, &letters, OpType::Subtract).ok()?;
+    }
     Some(mesh(&s).translate([c[0], c[1], 0.0]))
 }
 

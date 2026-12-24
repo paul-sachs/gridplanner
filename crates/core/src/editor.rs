@@ -53,6 +53,11 @@ impl Editor {
         changed
     }
 
+    /// Ends a run of coalesced edits: the next is a step of its own, whatever its tag.
+    pub fn seal(&mut self) {
+        self.coalesce = None;
+    }
+
     /// Starts a gesture (a drag): its live changes become one step at `end`.
     pub fn begin(&mut self) {
         self.coalesce = None;

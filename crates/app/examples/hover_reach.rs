@@ -63,7 +63,7 @@ fn main() {
                 let face = if r.outer { 1.45 } else { 0.6 };
                 for t in [0.2, 0.5, 0.8] {
                     let u = r.from + t * (r.to - r.from);
-                    let w = WallItem { facing: r.facing, at: r.at, from: u, to: u };
+                    let w = WallItem::new(r.facing, r.at, u, u);
                     let p = w.point(u, face);
                     let q = w.point(u, face + 1.0);
                     let a = screen(vp, o[0] + p[0], y, o[1] + p[1]);

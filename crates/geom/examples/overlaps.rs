@@ -6,7 +6,7 @@ use gridplanner_geom::{bin_filleted, check};
 
 fn main() {
     let dir = std::env::args().nth(1).unwrap_or_else(|| ".".into());
-    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let it = |facing, at, from, to| WallItem::new(facing, at, from, to);
     let st = EdgeProfile::Straight;
     let c45 = EdgeProfile::Chamfer { angle: 45.0 };
     // (name, w, d, h, ext, edges, items)

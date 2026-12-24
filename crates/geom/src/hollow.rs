@@ -89,7 +89,7 @@ pub(crate) struct Hollow<'a> {
 }
 
 /// A point in a wall item's own frame in the bin's (see `bin::turn`).
-fn turned(f: Facing, [u, v]: [f64; 2]) -> [f64; 2] {
+pub(crate) fn turned(f: Facing, [u, v]: [f64; 2]) -> [f64; 2] {
     match f {
         Facing::Front => [u, v],
         Facing::Back => [-u, -v],

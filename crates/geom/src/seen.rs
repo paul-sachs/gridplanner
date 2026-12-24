@@ -84,7 +84,7 @@ fn walled(fp: &Footprint, inside: &Inside, body: f64, units: u32, p: [f64; 3]) -
     }
     p[2] < inside_top(units)
         && inside.dividers.iter().any(|d| {
-            let it = WallItem { facing: gridplanner_core::Facing::Front, at: 0.0, from: d.from, to: d.to };
+            let it = WallItem::new(gridplanner_core::Facing::Front, 0.0, d.from, d.to);
             let (u, v) = if d.axis == it.facing.axis() { (p[0], p[1]) } else { (p[1], p[0]) };
             (v - d.at).abs() < DIVIDER_T / 2.0 && u > d.from && u < d.to
         })

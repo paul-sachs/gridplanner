@@ -227,7 +227,7 @@ mod tests {
     use crate::{bin_filleted, item_seen};
 
     fn it(facing: Facing, at: f64, from: f64, to: f64) -> WallItem {
-        WallItem { facing, at, from, to }
+        WallItem::new(facing, at, from, to)
     }
 
     /// How far along a ray from `o` (footprint terms) a mesh is first met.

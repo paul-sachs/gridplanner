@@ -4,7 +4,7 @@ use gridplanner_core::{BIN_REST_Z, LIP, PITCH, UNIT};
 use gridplanner_render3d::{Camera, MAX_PITCH, MIN_PITCH, Vec3, ray_plane_y};
 use rune::{Cursor, Drag, El, GesturePhase, MagnifyEvent, Phase, PointerButton, PointerEvent, Tx, WheelEvent};
 
-use gridplanner_core::WallItem;
+use gridplanner_core::{ItemKind, WallItem};
 
 use crate::{
     Aim, BinPreset, DIVIDER_GRAB, Gesture, Grab, Handle, MAX_UNITS, SLOT, State, bin_point, handle_at, pick, seen_at,
@@ -66,6 +66,7 @@ fn on_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
         }
         Phase::Down
             if open_editor(s, d, tx)
+                || open_label(s, d, tx)
                 || paint_down(s, d, tx)
                 || pocket_down(s, d, tx)
                 || item_down(s, d, tx)
@@ -317,6 +318,21 @@ fn open_editor(s: &mut State, d: &Drag, tx: &Tx) -> bool {
     let Some((id, _)) = pick(s, d.x, d.y, d.w, d.h, None) else { return false };
     s.gesture = Gesture::Idle;
     s.edit_bin(id);
+    true
+}
+
+/// A double-click on a label tab in the bin editor goes to typing its text. (With the Scoop tool
+/// a click there is for the wall under it.)
+fn open_label(s: &mut State, d: &Drag, tx: &mut Tx) -> bool {
+    if d.clicks < 2 || tx.button() != PointerButton::Primary || !matches!(s.tool, crate::Tool::Walls | crate::Tool::Tab)
+    {
+        return false;
+    }
+    let Some(b) = s.editing.and_then(|id| s.plan().bin(id)) else { return false };
+    let Some((ItemKind::Tab, i, _)) = seen_at(s, b, d.x, d.y, d.w, d.h) else { return false };
+    s.item = Some((ItemKind::Tab, i));
+    s.gesture = Gesture::Idle;
+    s.type_label(tx);
     true
 }
 

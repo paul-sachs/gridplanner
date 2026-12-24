@@ -15,9 +15,9 @@ mod view3d;
 mod web;
 
 use gridplanner_core::{
-    Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, FINGER_DS, Footprint, ItemKind, LIP, LONG_LINK, PITCH,
-    POCKET_CLEARANCES, POCKET_DEPTH_MIN, Pad, Placement, Plan, Pocket, Print, Printer, UNIT, Units, WallItem,
-    from_link, session_from_json, session_to_json, share_link,
+    Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, FINGER_DS, Footprint, ItemKind, LIP, LONG_LINK,
+    LabelText, PITCH, POCKET_CLEARANCES, POCKET_DEPTH_MIN, Pad, Placement, Plan, Pocket, Print, Printer, UNIT, Units,
+    WallItem, from_link, session_from_json, session_to_json, share_link,
 };
 use gridplanner_render3d::{Camera, MAX_PITCH, MIN_PITCH, Preset, Vec3, ray_plane_y};
 use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, TextEdit, Tx, el};
@@ -367,6 +367,10 @@ pub struct State {
     pub tool: Tool,
     /// The tab or scoop picked in the bin editor, for ⌫ and the context menu.
     pub item: Option<(ItemKind, usize)>,
+    /// The picked label tab's text as it is being typed, and what it was last in step with: which
+    /// tab of which bin, saying what.
+    pub label: TextEdit,
+    label_of: Option<(u32, usize, LabelText)>,
     /// The pocket picked in the bin editor, and which of its finger holes.
     pub pocket: Option<usize>,
     pub finger: usize,
@@ -441,6 +445,8 @@ impl State {
             editing: None,
             tool: Tool::Walls,
             item: None,
+            label: TextEdit::new(String::new()),
+            label_of: None,
             pocket: None,
             finger: 0,
             over: None,
@@ -906,6 +912,50 @@ impl State {
             Ok(_) => format!("Added a {} to Bin {id}; Edit inside to move it", kind.name()),
             Err(e) => format!("No room for a {}: {}", kind.name(), e.message()),
         });
+        self.bump();
+    }
+
+    /// The label tab picked in the bin editor: its bin, which of its tabs, and the tab.
+    pub fn picked_tab(&self) -> Option<(&Bin, usize, &WallItem)> {
+        let (ItemKind::Tab, i) = self.item? else { return None };
+        let b = self.plan().bin(self.editing?)?;
+        Some((b, i, b.inside.tabs.get(i)?))
+    }
+
+    /// Whether the field still says what the picked tab does: not once another tab is picked, or
+    /// its text changed some other way (undo).
+    pub fn label_fresh(&self) -> bool {
+        self.picked_tab().is_none_or(|(b, i, t)| self.label_of == Some((b.id, i, t.text)))
+    }
+
+    /// The field for the picked tab's text, brought up to date with it.
+    pub fn label_edit(&mut self) -> &mut TextEdit {
+        if !self.label_fresh()
+            && let Some((id, i, text)) = self.picked_tab().map(|(b, i, t)| (b.id, i, t.text))
+        {
+            self.ed.seal();
+            self.label_of = Some((id, i, text));
+            self.label.replace_text(&*text);
+        }
+        &mut self.label
+    }
+
+    /// Puts what was typed on the picked tab. Typing it all is one undo step.
+    pub fn apply_label(&mut self) {
+        let Some((id, i)) = self.picked_tab().map(|(b, i, _)| (b.id, i)) else { return };
+        let text = LabelText::new(&self.label.text);
+        self.label_of = Some((id, i, text));
+        self.ed.edit_coalesced("label-text", |p| {
+            p.edit_inside(id, |inside, _| inside.tabs[i].text = text);
+        });
+        self.bump();
+    }
+
+    /// Goes to typing the picked tab's text, all of it selected.
+    pub fn type_label(&mut self, tx: &mut Tx) {
+        let edit = self.label_edit();
+        edit.set_selection(0, edit.text.len());
+        tx.focus("label-text", false);
         self.bump();
     }
 
@@ -1641,10 +1691,80 @@ fn scene_editor_tabs_3d(s: &mut State) {
     s.bin_view(false);
 }
 
+/// The 2 × 2's tabs with text on them, the back-left one picked.
+fn scene_editor_labels(s: &mut State) {
+    s.ed.plan.edit_inside(6, |i, _| {
+        for (t, text) in i.tabs.iter_mut().zip(["Hex keys", "Bits ½\"", "M3 × 10", "Nuts"]) {
+            t.text = LabelText::new(text);
+        }
+    });
+    s.edit_bin(6);
+    s.item = Some((ItemKind::Tab, 0));
+    s.label_edit();
+}
+
+fn scene_editor_labels_3d(s: &mut State) {
+    scene_editor_labels(s);
+    s.bin_view(false);
+}
+
+/// The same with more on the picked tab than fits it.
+fn scene_editor_label_long(s: &mut State) {
+    scene_editor_labels(s);
+    s.label = TextEdit::new("Countersunk screws 3.5 × 40".to_string());
+    s.apply_label();
+}
+
+/// Close up on the lettering of the picked tab.
+fn scene_editor_label_close(s: &mut State) {
+    scene_editor_labels(s);
+    s.bin_view(false);
+    let Some((b, _, t)) = s.picked_tab() else { return };
+    let (o, y) = (bin_origin(s.plan(), b), inside_plane(s.plan(), b));
+    let p = t.point((t.from + t.to) / 2.0, 9.0);
+    let target = Vec3::new((o[0] + p[0]) as f32, y, -((o[1] + p[1]) as f32));
+    s.fly_to(Camera { yaw: 0.25, pitch: 0.9, dist: 75.0, target });
+}
+
+/// Bins that say what is in them, a tab on each side of the last.
+fn scene_labels(s: &mut State) {
+    use gridplanner_core::Facing;
+    let mut p = Plan::new(Drawer { width: 300.0, depth: 216.0, height: 60.0, ..Drawer::default() });
+    let texts = ["Screwdriver bits", "Hex keys", "M3 × 10", "Wood screws"];
+    for (k, text) in texts.into_iter().enumerate() {
+        let k = k as i32;
+        let id = p.add(3 * (k % 2), 1 + k / 2 * 2, 2 + k % 2, 2, 3, k as u8);
+        p.edit_inside(id, |i, fp| {
+            if let Ok(t) = i.add_anywhere(fp, ItemKind::Tab) {
+                i.tabs[t].text = LabelText::new(text);
+            }
+            let _ = i.add_anywhere(fp, ItemKind::Scoop);
+        });
+    }
+    let id = p.add(6, 1, 1, 4, 4, 4);
+    p.edit_inside(id, |i, fp| {
+        for (facing, at, from, to, text) in [
+            (Facing::Front, 168.0, 0.0, 42.0, "Front"),
+            (Facing::Left, 42.0, 100.0, 142.0, "Left"),
+            (Facing::Right, 0.0, 40.0, 82.0, "Right"),
+            (Facing::Back, 0.0, 0.0, 42.0, "Back"),
+        ] {
+            let it = WallItem { text: LabelText::new(text), ..WallItem::new(facing, at, from, to) };
+            let _ = i.add_item(fp, ItemKind::Tab, it);
+        }
+    });
+    *s = State::new(p);
+}
+
+fn scene_labels_top(s: &mut State) {
+    scene_labels(s);
+    s.camera(Preset::Top);
+}
+
 /// The tall 2 × 2 (Bin 5) with scoops overlapping round its front-left corner and a label tab
 /// over them, and the Label tool's ghost for a point just past the back wall's rim.
 fn scene_editor_overlap(s: &mut State) {
-    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let it = |facing, at, from, to| WallItem::new(facing, at, from, to);
     s.ed.plan.edit_inside(5, |i, fp| {
         let _ = i.add_item(fp, ItemKind::Scoop, it(gridplanner_core::Facing::Right, 0.0, 0.0, 84.0));
         let _ = i.add_item(fp, ItemKind::Scoop, it(gridplanner_core::Facing::Back, 0.0, 30.0, 70.0));
@@ -1718,7 +1838,7 @@ fn scene_shelf(s: &mut State) {
     p.place(id, 3, 1);
     p.set_edge(id, 2, EdgeProfile::Step { height: 7.0 });
     p.edit_inside(id, |i, fp| {
-        let it = WallItem { facing: gridplanner_core::Facing::Right, at: 0.0, from: 0.0, to: fp[1] };
+        let it = WallItem::new(gridplanner_core::Facing::Right, 0.0, 0.0, fp[1]);
         let _ = i.add_item(fp, ItemKind::Scoop, it);
     });
     *s = State::new(p);
@@ -1769,7 +1889,7 @@ fn scene_editor_scoops(s: &mut State) {
 /// that meets the right one in the corner, and a label tab over part of that.
 fn scene_divider_scoops(s: &mut State) {
     use gridplanner_core::Facing;
-    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let it = |facing, at, from, to| WallItem::new(facing, at, from, to);
     let mut p = Plan::new(Drawer { width: 260.0, depth: 200.0, height: 60.0, ..Drawer::default() });
     let id = p.add(1, 1, 2, 2, 4, 2);
     p.edit_inside(id, |i, fp| {
@@ -1981,6 +2101,11 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             s.bump();
             return true;
         }
+        // Done typing a label; the next Esc leaves the editor.
+        if e.key == Key::Escape && s.picked_tab().is_some() {
+            tx.blur();
+            return true;
+        }
         return false;
     }
     if let Some(cmd) = commands::Cmd::for_key(e) {
@@ -2020,6 +2145,10 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     match e.key {
         Key::Enter if s.editing.is_none() && s.selected.is_some() => {
             commands::Cmd::EditInside.run(s, tx);
+            true
+        }
+        Key::Enter if s.picked_tab().is_some() => {
+            s.type_label(tx);
             true
         }
         Key::Backspace | Key::Delete if s.editing.is_some() && s.item.is_some() => {
@@ -2182,6 +2311,12 @@ pub fn start() {
             }),
             ("editor-tabs", scene_editor_tabs),
             ("editor-tabs-3d", scene_editor_tabs_3d),
+            ("editor-labels", scene_editor_labels),
+            ("editor-labels-3d", scene_editor_labels_3d),
+            ("editor-label-close", scene_editor_label_close),
+            ("editor-label-long", scene_editor_label_long),
+            ("labels", scene_labels),
+            ("labels-top", scene_labels_top),
             ("editor-scoops", scene_editor_scoops),
             ("divider-scoops", scene_divider_scoops),
             ("divider-scoops-3d", scene_divider_scoops_3d),

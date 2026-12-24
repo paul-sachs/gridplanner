@@ -2,7 +2,8 @@
 //! hold and lists the hard edges left outside the stacking lip and the feet.
 
 use gridplanner_core::{
-    Axis, Divider, EdgeProfile, Facing, FingerHole, Footprint, Inside, ItemKind, Pocket, UNIT, WallItem,
+    Axis, Divider, EdgeProfile, Facing, FingerHole, Footprint, Inside, ItemKind, LABEL_MAX, LabelText, Pocket, UNIT,
+    WallItem,
 };
 
 use crate::region::{Region, snap};
@@ -57,7 +58,7 @@ impl Case {
     fn item(mut self, kind: ItemKind, facing: Facing, at: f64, from: f64, to: f64) -> Case {
         let fp = self.footprint();
         self.inside
-            .add_item(&fp, kind, WallItem { facing, at, from, to })
+            .add_item(&fp, kind, WallItem::new(facing, at, from, to))
             .unwrap_or_else(|e| panic!("{}: {}", self.name, e.message()));
         self
     }
@@ -96,6 +97,10 @@ impl Case {
             [self.size[0] as f64 * 21.0 + self.ext[0].max(0.0), self.size[1] as f64 * 21.0 + self.ext[1].max(0.0)];
         // Under the lip the walls come in 1.9 mm to carry it.
         let clear = Region::ring(&fp.outline()).shrink(0.25 + 1.2 + 1.9 + 0.4);
+        // Letters keep their crisp edges: rounded over, they would blur. The tab round them doesn't.
+        let off = [0, 1].map(|k| -(self.size[k] as f64 * 21.0) - self.ext[k].max(0.0));
+        let letters = crate::label::lettering(&fp, &self.inside, off).grow(0.02);
+        let sunk = |z: f64| z > inside_top(self.size[2]) - LABEL_DEPTH - 0.01 && z < inside_top(self.size[2]) + 0.01;
         let mut edges = sharp_edges(m, HARD);
         edges.dedup_by(|b, a| b.a == a.a && b.b == a.b);
         let edges: Vec<SharpEdge> = edges
@@ -103,7 +108,12 @@ impl Case {
             .filter(|e| {
                 let p = e.mid();
                 let lip = p[2] > top - 2.0 && !clear.holds(snap([p[0] + half[0], p[1] + half[1]]));
-                e.len() > 0.05 && !lip && !(e.convex && self.mitre(p)) && p[2] > FOOT_H + BIN_CLEARANCE / 2.0 + 0.02
+                let letter = sunk(p[2]) && letters.holds(snap([p[0], p[1]]));
+                e.len() > 0.05
+                    && !lip
+                    && !letter
+                    && !(e.convex && self.mitre(p))
+                    && p[2] > FOOT_H + BIN_CLEARANCE / 2.0 + 0.02
             })
             .collect();
         // Those that run on from each other are one, however short their pieces.
@@ -132,6 +142,16 @@ fn scoop(c: Case, f: Facing, at: f64, from: f64, to: f64) -> Case {
 
 fn tab(c: Case, f: Facing, at: f64, from: f64, to: f64) -> Case {
     c.item(ItemKind::Tab, f, at, from, to)
+}
+
+/// `c` with this text on its last tab.
+fn says(mut c: Case, text: &str) -> Case {
+    let fp = c.footprint();
+    let last = c.inside.tabs.last_mut().unwrap();
+    last.text = LabelText::new(text);
+    let it = *last;
+    assert!(label_size(&fp, &c.inside, &it).unwrap().is_ok(), "{}: “{text}” fits", c.name);
+    c
 }
 
 fn chamfer(angle: f64) -> EdgeProfile {
@@ -174,6 +194,15 @@ fn matrix() -> Vec<Case> {
     out.push(tab(Case::new("low tab", [2, 1, 2]), Front, 42.0, 0.0, 40.0));
     out.push(tab(scoop(Case::new("tab over scoop", [2, 2, 5]), Back, 0.0, 0.0, 84.0), Back, 0.0, 20.0, 60.0));
     out.push(tab(scoop(Case::new("tab over side scoop", [2, 2, 3]), Right, 0.0, 0.0, 84.0), Front, 84.0, 0.0, 50.0));
+    // Text on tabs: on each side, in a corner, on a divider's faces, over a scoop.
+    for (f, at) in [(Front, 84.0), (Back, 0.0), (Left, 84.0), (Right, 0.0)] {
+        out.push(says(tab(Case::new(&format!("label {f:?}"), [2, 2, 3]), f, at, 20.0, 64.0), "Æg & 80%"));
+    }
+    out.push(says(tab(Case::new("label in a corner", [2, 1, 2]), Front, 42.0, 0.0, 42.0), "Bits"));
+    let c = Case::new("labels on a divider", [2, 2, 4]).wall(X, 42.0, 0.0, 84.0);
+    out.push(says(tab(says(tab(c, Front, 42.0, 0.0, 84.0), "Hex keys"), Back, 42.0, 10.0, 50.0), "M3 × 10"));
+    let c = scoop(Case::new("label over a scoop", [2, 1, 4]), Back, 0.0, 0.0, 84.0);
+    out.push(says(tab(c, Back, 0.0, 0.0, 84.0), "Screws"));
     // Dividers: across, T, L, cross, free ends, close together.
     out.push(Case::new("divider", [2, 1, 3]).wall(Y, 42.0, 0.0, 42.0));
     out.push(Case::new("T", [2, 2, 4]).wall(X, 42.0, 0.0, 84.0).wall(Y, 42.0, 42.0, 84.0));
@@ -384,7 +413,19 @@ fn random_bins_are_closed_solids() {
         x ^= x << 17;
         (x >> 11) % n
     };
-    let mut on_dividers = 0;
+    const LETTERS: [char; 24] = [
+        'a', 'g', 'j', 'q', 'x', 'i', 'A', 'B', 'M', 'O', 'W', 'Ø', '8', '4', '%', '&', '@', '½', '(', '"', '.', '-',
+        ' ', ' ',
+    ];
+    // Drawn on their own, so text leaves the bins as they are.
+    let mut y = 0x2545_F491_4F6C_DD1D_u64;
+    let mut pick = |n: usize| {
+        y ^= y << 13;
+        y ^= y >> 7;
+        y ^= y << 17;
+        (y >> 11) as usize % n
+    };
+    let (mut on_dividers, mut labels) = (0, 0);
     for i in 0..300 {
         let size = [1 + any(3) as u32, 1 + any(3) as u32, 2 + any(6) as u32];
         let mut c = Case::new(&format!("random {i}"), size);
@@ -425,8 +466,15 @@ fn random_bins_are_closed_solids() {
             let at = ats[any(ats.len() as u64) as usize];
             let (from, to) = stretch(&mut any, long);
             let kind = if any(2) == 0 { ItemKind::Tab } else { ItemKind::Scoop };
-            let _ = c.inside.add_item(&fp, kind, WallItem { facing, at, from, to });
+            let mut it = WallItem::new(facing, at, from, to);
+            if kind == ItemKind::Tab {
+                let text: String = (0..1 + pick(LABEL_MAX / 3)).map(|_| LETTERS[pick(LETTERS.len())]).collect();
+                it.text = LabelText::new(&text);
+            }
+            let _ = c.inside.add_item(&fp, kind, it);
         }
+        let sizes = c.inside.tabs.iter().filter_map(|t| label_size(&fp, &c.inside, t));
+        labels += sizes.filter(|s| s.is_ok()).count();
         on_dividers += c.inside.scoops.iter().filter(|s| c.inside.dividers.iter().any(|d| s.is_on(d))).count();
         let k = check(&c.build([0.0, 1.0, 1.5, 2.5][any(4) as usize]));
         let (size, ext, edges, inside) = (c.size, c.ext, c.edges, &c.inside);
@@ -438,4 +486,5 @@ fn random_bins_are_closed_solids() {
         );
     }
     assert!(on_dividers > 30, "scoops on dividers: {on_dividers}");
+    assert!(labels > 60, "engraved labels: {labels}");
 }

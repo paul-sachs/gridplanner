@@ -1542,7 +1542,7 @@ fn tabs_and_scoops_stand_where_they_are_placed() {
     let fp = rect(2, 2);
     let mut inside = Inside::default();
     inside.add(&fp, line(Axis::Y, 42.0, 0.0, 84.0)).unwrap();
-    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let it = |facing, at, from, to| WallItem::new(facing, at, from, to);
     inside.add_item(&fp, ItemKind::Tab, it(Facing::Front, 84.0, 0.0, 42.0)).unwrap();
     inside.add_item(&fp, ItemKind::Tab, it(Facing::Front, 84.0, 42.0, 70.0)).unwrap();
     inside.add_item(&fp, ItemKind::Tab, it(Facing::Right, 42.0, 10.0, 50.0)).unwrap();
@@ -1604,7 +1604,7 @@ fn shaped_bins_take_tabs_and_scoops_on_any_outer_wall() {
     // from y -22 and one on the right arm's right wall up to y -22.
     let off = [[1, 1]];
     let fp = Footprint::new(2, 2, [0.0; 4], &off);
-    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let it = |facing, at, from, to| WallItem::new(facing, at, from, to);
     let mut inside = Inside::default();
     inside.add_item(&fp, ItemKind::Tab, it(Facing::Front, 42.0, 42.0, 84.0)).unwrap();
     inside.add_item(&fp, ItemKind::Scoop, it(Facing::Right, 0.0, 20.0, 84.0)).unwrap();
@@ -1637,7 +1637,7 @@ fn shaped_bins_take_tabs_and_scoops_on_any_outer_wall() {
 #[test]
 fn kits_count_and_place_tabs_and_scoops_in_names() {
     let mut plan = Plan::new(Drawer { width: 300.0, depth: 200.0, height: 80.0, ..Drawer::default() });
-    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let it = |facing, at, from, to| WallItem::new(facing, at, from, to);
     let a = plan.add(0, 0, 2, 1, 3, 0);
     let b = plan.add(2, 0, 2, 1, 3, 0);
     let c = plan.add(4, 0, 2, 1, 3, 0);
@@ -1738,7 +1738,7 @@ fn tabs_and_scoops_on_floating_sides_are_trimmed_by_the_underside() {
                         from = b;
                         continue;
                     }
-                    let it = WallItem { facing, at: run.at, from: a0, to: b0 };
+                    let it = WallItem::new(facing, run.at, a0, b0);
                     inside.add_item(&fp, kind, it).unwrap_or_else(|e| panic!("{name} {kind:?} {it:?}: {e:?}"));
                     let shift =
                         if k.is_multiple_of(2) { -(gy as f64) * 21.0 - ext[1] } else { -(gx as f64) * 21.0 - ext[0] };
@@ -1980,7 +1980,7 @@ fn tabs_stop_where_a_divider_rounds() {
     inside.add(&fp, line(Axis::X, 42.0, 0.0, 42.0)).unwrap();
     inside.add(&fp, line(Axis::Y, 42.0, 0.0, 42.0)).unwrap();
     inside.add(&fp, line(Axis::X, 21.0, 50.0, 70.0)).unwrap();
-    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let it = |facing, at, from, to| WallItem::new(facing, at, from, to);
     inside.add_item(&fp, ItemKind::Tab, it(Facing::Back, 42.0, 10.0, 42.0)).unwrap();
     inside.add_item(&fp, ItemKind::Tab, it(Facing::Back, 21.0, 55.0, 70.0)).unwrap();
     let z = inside_top(4) - 0.5;
@@ -2076,7 +2076,7 @@ fn overlapping_scoops_join_on_a_wall_and_run_round_a_corner() {
     // Two scoops overlapping along the front wall build exactly like one across it; one up the
     // left wall meets it in the corner, the two quarter-rounds mitring along the diagonal.
     let fp = rect(2, 2);
-    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let it = |facing, at, from, to| WallItem::new(facing, at, from, to);
     let face = 42.0 - 0.25 - 1.2;
     let straight = [EdgeProfile::Straight; 4];
     for f in [0.0, Print::FILLET, 2.5] {
@@ -2128,7 +2128,7 @@ fn a_label_tab_stands_over_a_scoop_and_prints_without_supports() {
     // tab's or the scoop's, whichever reaches farther, at every height; nothing overhangs more
     // than the tab's 45° underside; the lip is a plain bin's.
     let fp = rect(2, 2);
-    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let it = |facing, at, from, to| WallItem::new(facing, at, from, to);
     let face = 42.0 - 0.25 - 1.2;
     let straight = [EdgeProfile::Straight; 4];
     for f in [0.0, Print::FILLET, 2.5] {
@@ -2180,7 +2180,7 @@ fn scoops_on_a_dividers_faces_in_section() {
     // each: every slice across it is the wall with a quarter-round out from each scooped face, as
     // far as on an outer wall, and nothing on a bare one.
     let fp = rect(2, 2);
-    let it = |facing, from, to| WallItem { facing, at: 42.0, from, to };
+    let it = |facing, from, to| WallItem::new(facing, 42.0, from, to);
     for f in [0.0, Print::FILLET, 2.5] {
         for u in [2, 3, 4, 6] {
             let mut wall = Inside::default();
@@ -2228,7 +2228,7 @@ fn divider_scoops_meet_others_in_corners_like_outer_ones() {
     // them; in the front-left, one along the divider's left face and one up the front wall. In
     // each corner the two run together, solid from wall to wall, and stop at the dividers.
     let fp = rect(2, 2);
-    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let it = |facing, at, from, to| WallItem::new(facing, at, from, to);
     let (u, face) = (4, 42.0 - 0.25 - 1.2);
     for f in [0.0, Print::FILLET, 2.5] {
         let mut inside = Inside::default();
@@ -2268,7 +2268,7 @@ fn a_tab_stands_over_a_dividers_scoop() {
     // On the wall's right face a scoop all along and a tab over it from the front: each slice through the
     // tab is whichever reaches further, past it the scoop alone.
     let fp = rect(2, 2);
-    let it = |from, to| WallItem { facing: Facing::Right, at: 42.0, from, to };
+    let it = |from, to| WallItem::new(Facing::Right, 42.0, from, to);
     for f in [0.0, Print::FILLET] {
         for u in [3, 4, 6] {
             let mut inside = Inside::default();
@@ -2309,7 +2309,7 @@ fn items_in_a_bend_dont_show_through_it() {
         let bare = build(&inside);
         for kind in ItemKind::ALL {
             let mut i = inside.clone();
-            i.add_item(&fp, kind, WallItem { facing: Facing::Front, at: 42.0, from: 30.0, to: 60.0 }).unwrap();
+            i.add_item(&fp, kind, WallItem::new(Facing::Front, 42.0, 30.0, 60.0)).unwrap();
             let m = build(&i);
             assert_watertight(&format!("{kind:?} in a bend, fillet {f}"), &m);
             for z in [CAVITY_FLOOR + 2.0, CAVITY_FLOOR + 6.0, inside_top(4) - 0.7] {
@@ -2348,7 +2348,7 @@ fn overlapping_scoops_and_tabs_over_scoops_on_floating_sides() {
                 }
                 let facing = [Facing::Right, Facing::Back, Facing::Left, Facing::Front][k];
                 let run = inside.walls(&fp).into_iter().find(|r| r.outer && r.facing == facing).unwrap();
-                let whole = WallItem { facing, at: run.at, from: run.from, to: run.to };
+                let whole = WallItem::new(facing, run.at, run.from, run.to);
                 let half = WallItem { to: (run.from + run.to) / 2.0 + 5.0, ..whole };
                 for (kind, it) in [(ItemKind::Scoop, whole), (ItemKind::Scoop, half)] {
                     inside.add_item(&fp, kind, it).unwrap_or_else(|e| panic!("{name} {kind:?} {it:?}: {e:?}"));

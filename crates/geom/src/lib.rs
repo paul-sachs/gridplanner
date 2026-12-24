@@ -6,6 +6,7 @@ mod bin;
 mod edge;
 mod hollow;
 mod kit;
+mod label;
 mod mesh;
 mod plates;
 mod region;
@@ -26,6 +27,7 @@ pub use bin::{
     divider_boxes_fillet, divider_boxes_shape, divider_fillets, divider_fillets_preview, inside_top, scoop_r,
 };
 pub use kit::{Kit, PROJECT_NAME, bin_name, bin_name_edges, kit};
+pub use label::{LABEL_CAP, LABEL_DEPTH, LabelProblem, label_problems, label_size};
 pub use mesh::{Check, Mesh, check};
 pub use plates::{
     PART_GAP, PLATE_EDGE, PartKind, PartSpec, PartStats, Placement, Plate, PrintSummary, StatsCache, filament_weight,
@@ -37,6 +39,8 @@ pub use surface::{item_shape, item_surface, pocket_surface};
 pub use threemf::{plate_origin, three_mf, three_mf_files};
 pub use zip::zip;
 
+#[cfg(test)]
+mod label_tests;
 #[cfg(test)]
 mod round_tests;
 #[cfg(test)]

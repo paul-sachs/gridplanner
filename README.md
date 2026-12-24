@@ -87,7 +87,7 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
   autosaved becomes the first project, "Drawer".
 - Undo / redo (⌘Z / ⇧⌘Z; per project, not across switches), plan files (versioned JSON; format 2 adds
   bin insides, 3 extensions into partial cells, 4 shaped bins, 5 print settings, 6 edge profiles, 7
-  the corner fillet, 8 tabs and scoops anywhere, 9 tool pockets; older plans still open).
+  the corner fillet, 8 tabs and scoops anywhere, 9 tool pockets, 10 label text; older plans still open).
 - Export kit (⇧⌘E): pick **STL zip**, **3MF project** or **Both** in the Kit panel.
   - The STL zip has one STL per baseplate piece and per bin size, a pin-fit test, and `parts-list.txt`.
   - The 3MF is a Bambu Studio / OrcaSlicer project with every part, in its quantity, packed onto named
@@ -157,6 +157,16 @@ stand over a scoop, but tabs can't overlap each other or stand in front of a div
 ⌘K, the Bin menu and the right-click menu add one where it fits first. Plans from before format 6
 keep their tab on the back wall and scoop on the front wall. The kit names bins by their insides,
 e.g. `bin-2x2x6-3div-tab-scoop.stl` or `bin-2x1x3-2tab.stl`.
+
+Label text: pick a tab and type in the inspector's field, or double-click the tab (or ↵ with it
+picked). One line of up to 40 characters is engraved 0.6 mm deep, so nothing sticks up under a
+stacked bin; it reads right way up from the side the tab faces and is centred on what shows of the
+tab beside the lip. Capitals are 6 mm tall, or as small as 3.5 mm to fit. Text that would have to
+be smaller, or has characters the font lacks, is left off: the field, the checks and the parts list
+say why. Letters keep crisp edges where every other edge is rounded. The preview draws them darker;
+the exported part is one colour. The kit adds the text to the name, e.g.
+`bin-2x1x3-tab-screws.stl`. The font is Barlow Semi Condensed Bold, cut down to Latin
+([crates/geom/font](crates/geom/font/README.md)).
 
 Tool pockets: "Add pocket from SVG…" in the bin editor's inspector (also ⌘K, the Bin menu and the
 right-click menu), or an SVG dropped on the view, reads a traced tool outline: Tracefinity's
@@ -365,3 +375,4 @@ printf '[build]\nrustc-wrapper = "/opt/homebrew/bin/sccache"\n' >> ~/.cargo/conf
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+The label font in `crates/geom/font` is under the [SIL Open Font License 1.1](crates/geom/font/OFL.txt).

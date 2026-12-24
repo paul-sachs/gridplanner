@@ -1,7 +1,7 @@
 //! The kit as print jobs: every part to print with its quantity, the parts laid out on plates the
 //! size of the printer's bed, and the filament (and, where it can be estimated, time) they take.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
 use gridplanner_core::{
@@ -141,7 +141,7 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
         }
     }
     bins.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.dividers.len().cmp(&b.1.dividers.len())));
-    let mut names: HashMap<String, usize> = HashMap::new();
+    let mut names: HashSet<String> = HashSet::new();
     for ((w, dd, h, ext, _, off), inside, n, edges) in bins {
         let ext = ext.map(|e| e as f64 / 100.0);
         let mut tags = Vec::new();
@@ -195,19 +195,18 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
                     words.push(format!("{} {}s", items.len(), kind.name()));
                 }
             }
+            // What they say: "tab-screws", "label tab “Screws”".
+            let texts: Vec<&str> = items.iter().map(|it| &*it.text).filter(|t| !t.is_empty()).collect();
+            if let (false, Some(w)) = (texts.is_empty(), words.last_mut()) {
+                let quoted: Vec<String> = texts.iter().map(|t| format!("“{t}”")).collect();
+                w.push_str(&format!(" {}", quoted.join(", ")));
+                let slug: String = slug(&texts.join(" ")).chars().take(NAME_TEXT).collect();
+                tags.extend(Some(slug.trim_end_matches('-').to_string()).filter(|s| !s.is_empty()));
+            }
         }
         // Tool pockets by the tools' names: "pocket-wrench".
         for q in &inside.pockets {
-            let slug: String = q
-                .name
-                .to_lowercase()
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                .collect::<String>()
-                .split('-')
-                .filter(|w| !w.is_empty())
-                .collect::<Vec<_>>()
-                .join("-");
+            let slug = slug(&q.name);
             tags.push(if slug.is_empty() { "pocket".to_string() } else { format!("pocket-{slug}") });
             let name = if q.name.is_empty() { "a tool" } else { q.name.as_str() };
             let fingers = q.fingers.len();
@@ -224,12 +223,14 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
         for t in &tags {
             stem = format!("{stem}-{t}");
         }
-        // Different divider layouts with the same tags get a letter.
-        let seen = names.entry(stem.clone()).or_default();
-        if *seen > 0 {
-            stem = format!("{stem}-{}", (b'a' + *seen as u8) as char);
-        }
-        *seen += 1;
+        // Different divider layouts with the same tags get a letter (and, past z, a number).
+        let nth = |n: usize| match n {
+            0 => stem.clone(),
+            1..26 => format!("{stem}-{}", (b'a' + n as u8) as char),
+            _ => format!("{stem}-{}", n + 1),
+        };
+        let stem = (0..).map(nth).find(|n| !names.contains(n)).unwrap_or_default();
+        names.insert(stem.clone());
         let mut extra = if words.is_empty() { String::new() } else { format!(", {}", words.join(", ")) };
         if kind.is_some() {
             extra = format!(
@@ -247,6 +248,15 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
         });
     }
     (layout, out)
+}
+
+/// The most of its labels' text a part's file name takes, in characters.
+const NAME_TEXT: usize = 32;
+
+/// `s` for a file name: lowercase letters and digits, with single dashes between.
+fn slug(s: &str) -> String {
+    let s: String = s.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    s.split('-').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-")
 }
 
 /// A shaped bin's cells as a little map, back row first: "■■" over "■·".

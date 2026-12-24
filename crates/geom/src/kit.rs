@@ -105,13 +105,17 @@ pub fn kit(plan: &Plan) -> Kit {
         .iter()
         .flat_map(|b| plan.edge_notes(b).into_iter().map(move |n| format!("Bin {}: {n}", b.id)))
         .collect();
-    if !issues.is_empty() || !edge_notes.is_empty() {
+    let labels = crate::label_problems(plan);
+    if !issues.is_empty() || !edge_notes.is_empty() || !labels.is_empty() {
         let _ = writeln!(list, "\nWarnings:");
         for i in issues {
             let _ = writeln!(list, "  - {}", i.message(plan));
         }
         for n in edge_notes {
             let _ = writeln!(list, "  - {n}");
+        }
+        for (id, text, why) in labels {
+            let _ = writeln!(list, "  - Bin {id}: the label “{text}” is left off. {}", why.message());
         }
     }
     files.insert(0, ("parts-list.txt".to_string(), list.into_bytes()));
