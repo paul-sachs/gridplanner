@@ -10,7 +10,7 @@ fn main() {
     let dir = std::env::args().nth(1);
     let st = EdgeProfile::Straight;
     let step = EdgeProfile::Step { height: 7.0 };
-    let scoop = WallItem { facing: Facing::Right, at: 0.0, from: 0.0, to: 84.0 };
+    let scoop = WallItem::new(Facing::Right, 0.0, 0.0, 84.0);
     let paul = Inside { scoops: vec![scoop], ..Inside::default() };
     let ext = [0.0, 0.0, 26.0, 0.0];
     let t = Instant::now();

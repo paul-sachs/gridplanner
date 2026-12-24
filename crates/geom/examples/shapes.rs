@@ -26,7 +26,7 @@ fn u_inside(fp: &Footprint) -> Inside {
 fn anywhere(fp: &Footprint) -> Inside {
     let mut i = Inside::default();
     i.add(fp, line(Axis::Y, 42.0, 0.0, 84.0)).unwrap();
-    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let it = |facing, at, from, to| WallItem::new(facing, at, from, to);
     for (k, w) in [
         (ItemKind::Tab, it(Facing::Front, 84.0, 0.0, 42.0)),
         (ItemKind::Tab, it(Facing::Front, 84.0, 42.0, 70.0)),
@@ -43,7 +43,7 @@ fn anywhere(fp: &Footprint) -> Inside {
 /// its left wall.
 fn l_anywhere(fp: &Footprint) -> Inside {
     let mut i = Inside::default();
-    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let it = |facing, at, from, to| WallItem::new(facing, at, from, to);
     i.add_item(fp, ItemKind::Tab, it(Facing::Front, 42.0, 42.0, 84.0)).unwrap();
     i.add_item(fp, ItemKind::Scoop, it(Facing::Right, 0.0, 20.0, 84.0)).unwrap();
     i.add_item(fp, ItemKind::Scoop, it(Facing::Left, 84.0, 0.0, 20.0)).unwrap();

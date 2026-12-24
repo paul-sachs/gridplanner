@@ -422,11 +422,7 @@ fn shrinking_a_bin_drops_dividers_that_no_longer_fit() {
     p.resize(id, 1, 2, 3);
     let b = p.bin(id).unwrap();
     assert_eq!(b.inside.dividers, [Divider { axis: Axis::X, at: 21.0, from: 0.0, to: 42.0 }]);
-    assert_eq!(
-        b.inside.tabs,
-        [WallItem { facing: Facing::Front, at: 84.0, from: 0.0, to: 42.0 }],
-        "the tab follows the back wall"
-    );
+    assert_eq!(b.inside.tabs, [WallItem::new(Facing::Front, 84.0, 0.0, 42.0)], "the tab follows the back wall");
     p.resize(id, 1, 2, 1);
     assert!(!p.bin(id).unwrap().has_room_inside(), "a 1u bin keeps its insides but can't build them");
 }
@@ -653,7 +649,7 @@ fn version_2_plans_load_with_their_insides_and_no_extensions() {
     let p = from_json(v2).expect("version 2 plans load");
     let b = &p.bins[0];
     assert_eq!(b.ext, [false; 4]);
-    assert_eq!(b.inside.tabs, [WallItem { facing: Facing::Front, at: 42.0, from: 0.0, to: 42.0 }], "on the back wall");
+    assert_eq!(b.inside.tabs, [WallItem::new(Facing::Front, 42.0, 0.0, 42.0)], "on the back wall");
     assert!(b.inside.scoops.is_empty() && b.inside.dividers.len() == 1);
     assert_eq!(p.inside_span(b), [42.0, 42.0]);
     assert!(p.issues().is_empty());
@@ -1299,7 +1295,7 @@ fn rotating_a_bin_turns_its_edges_with_it() {
 }
 
 fn item(facing: Facing, at: f64, from: f64, to: f64) -> WallItem {
-    WallItem { facing, at, from, to }
+    WallItem::new(facing, at, from, to)
 }
 
 #[test]
@@ -2020,4 +2016,52 @@ fn format_8_plans_links_and_saved_projects_still_load_and_pockets_travel_in_all_
     assert_eq!(lib.load(&store, &pid).unwrap().plan.bin(id).unwrap().inside, p9.bin(id).unwrap().inside);
     // An autosaved session too.
     assert_eq!(session_from_json(&session_to_json(&session)).unwrap().plan, session.plan);
+}
+
+#[test]
+fn a_tabs_text_stays_with_it() {
+    let mut p = plan();
+    let id = p.add(0, 0, 2, 2, 3, 0);
+    let text = LabelText::new("  Vis à bois\n3 × 20 ");
+    assert_eq!(&*text, "Vis à bois 3 × 20");
+    p.edit_inside(id, |i, fp| {
+        let k = i.add_item(fp, ItemKind::Tab, item(Facing::Front, 84.0, 0.0, 84.0)).unwrap();
+        i.tabs[k].text = text;
+    });
+    let says = |p: &Plan, id: u32| p.bin(id).unwrap().inside.tabs.iter().map(|t| t.text).collect::<Vec<_>>();
+    // Slid, resized, turned, trimmed by a smaller bin, copied.
+    p.edit_inside(id, |i, fp| {
+        let it = i.stretched(fp, ItemKind::Tab, 0, true, 60.0).unwrap();
+        i.set_item(fp, ItemKind::Tab, 0, it).unwrap();
+        let it = i.slid(fp, ItemKind::Tab, 0, 10.0).unwrap();
+        i.set_item(fp, ItemKind::Tab, 0, it).unwrap();
+    });
+    p.rotate(id);
+    p.resize(id, 1, 2, 3);
+    assert_eq!(says(&p, id), [text]);
+    // Files and links keep it; a plain tab writes nothing of it.
+    let json = to_json(&p);
+    assert!(json.contains("Vis à bois"), "{json}");
+    assert_eq!(from_json(&json).unwrap(), p);
+    assert_eq!(from_link(&share_link(WEB_URL, &p)).unwrap(), p);
+    p.edit_inside(id, |i, _| i.tabs[0].text = LabelText::default());
+    assert!(!to_json(&p).contains("\"text\""));
+}
+
+#[test]
+fn version_9_plans_load_with_plain_tabs() {
+    let v9 = r#"{"format":"gridplanner","version":9,"plan":{"drawer":{"width":220,"depth":178,"height":70,
+        "clearance":2,"printer":{"kind":"a1_mini"},"units":"mm"},"bins":[{"id":1,"x":0,"y":0,"w":2,"d":1,"h":3,"z":0,"color":1,
+        "inside":{"dividers":[],"tabs":[{"facing":"front","at":42,"from":0,"to":84}]}}],"next_id":2}}"#;
+    let p = from_json(v9).unwrap();
+    assert_eq!(p.bins[0].inside.tabs, [item(Facing::Front, 42.0, 0.0, 84.0)]);
+}
+
+#[test]
+fn a_labels_text_is_cut_to_what_it_holds() {
+    let long = "é".repeat(LABEL_MAX + 5);
+    assert_eq!(LabelText::new(&long).chars().count(), LABEL_MAX);
+    assert!(LabelText::new(" \t ").is_empty());
+    // Wider characters are cut whole.
+    assert!(LabelText::new(&"漢".repeat(LABEL_MAX)).chars().all(|c| c == '漢'));
 }

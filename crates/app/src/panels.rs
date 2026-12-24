@@ -8,8 +8,8 @@ use std::io::{Read, Write};
 #[cfg(not(target_arch = "wasm32"))]
 use gridplanner_core::from_json;
 use gridplanner_core::{
-    Bin, DividerGrid, EDGE_KINDS, EdgeProfile, ExportFormat, Issue, ItemKind, Material, PITCH, Pad, Plan, PlateLayout,
-    Print, Printer, Thumb, UNIT, Units, to_json,
+    Bin, DividerGrid, EDGE_KINDS, EdgeProfile, ExportFormat, Issue, ItemKind, LABEL_MAX, Material, PITCH, Pad, Plan,
+    PlateLayout, Print, Printer, Thumb, UNIT, Units, WallItem, to_json,
 };
 use gridplanner_geom::{PartKind, Plate, PrintSummary, filament_weight, fmt_minutes, footprint};
 use rune::tok::type_;
@@ -226,13 +226,22 @@ fn field(s: &State, u: UiTheme, f: Field, label: &str) -> El {
         .child(text(f.units(s.plan().drawer.units).suffix()).font(SMALL).color(u.muted).w(20.0))
 }
 
+/// What is wrong with the plan, bin by bin: where they sit, and labels that can't be engraved.
+fn problems(plan: &Plan) -> Vec<(u32, String)> {
+    let issues = plan.issues().into_iter().map(|i| (i.id(), i.message(plan)));
+    let labels = gridplanner_geom::label_problems(plan)
+        .into_iter()
+        .map(|(id, text, why)| (id, format!("Bin {id}: the label “{text}” is left off. {}", why.message())));
+    issues.chain(labels).collect()
+}
+
 /// What the status pill says, and whether all is well.
 fn checks_line(s: &State) -> (String, bool) {
     let plan = s.plan();
-    let issues = plan.issues();
+    let issues = problems(plan);
     if let Some(b) = s.editing.and_then(|id| plan.bin(id)) {
         let d = plan.drawer;
-        let mine = issues.iter().filter(|i| i.id() == b.id).count();
+        let mine = issues.iter().filter(|i| i.0 == b.id).count();
         let lip = format!(
             "lip {} / {} {}",
             fmt_len(plan.top_mm(b), d.units),
@@ -640,7 +649,7 @@ fn inside_summary(b: &Bin) -> String {
 /// "✓ On the baseplate · lip 39.4 of 98 mm", or the bin's problems.
 fn bin_status(u: UiTheme, plan: &Plan, b: &Bin) -> El {
     let d = plan.drawer;
-    let mine: Vec<Issue> = plan.issues().into_iter().filter(|i| i.id() == b.id).collect();
+    let mine: Vec<(u32, String)> = problems(plan).into_iter().filter(|i| i.0 == b.id).collect();
     if mine.is_empty() {
         let at = if b.z == 0 { "On the baseplate".to_string() } else { format!("Stacked at {}u", b.z) };
         let lip = format!(
@@ -652,7 +661,7 @@ fn bin_status(u: UiTheme, plan: &Plan, b: &Bin) -> El {
         return text(format!("✓ {at} · {lip}")).key("ok").font(SMALL).color(u.ok).wrap();
     }
     mine.iter().enumerate().fold(col().key("issues").gap(4.0), |c, (k, i)| {
-        c.child(text(format!("✕ {}", i.message(plan))).key(format!("issue-{k}")).font(SMALL).color(u.bad).wrap())
+        c.child(text(format!("✕ {}", i.1)).key(format!("issue-{k}")).font(SMALL).color(u.bad).wrap())
     })
 }
 
@@ -740,7 +749,11 @@ fn inspector(s: &State, u: UiTheme, b: &Bin, max_h: f32) -> El {
                 _ => "a divider".to_string(),
             };
             let name = if kind == ItemKind::Tab { "Label tab" } else { "Scoop" };
-            c = c.child(sep(u).my(8.0)).child(caps(u, name).mb(4.0)).child(rowv("item-wall", "On", wall)).child(rowv(
+            c = c.child(sep(u).my(8.0)).child(caps(u, name).mb(4.0));
+            if kind == ItemKind::Tab {
+                c = c.child(label_field(s, u, plan, b, it));
+            }
+            c = c.child(rowv("item-wall", "On", wall)).child(rowv(
                 "item-width",
                 "Width",
                 format!("{} {}", fmt_len(it.width(), plan.drawer.units), plan.drawer.units.suffix()),
@@ -781,6 +794,41 @@ fn inspector(s: &State, u: UiTheme, b: &Bin, max_h: f32) -> El {
             .child(text("Edit inside").font(type_::LABEL).color(u.text).a11y_hidden())
             .child(kbd(u, "↵")),
     )
+}
+
+/// What the picked label tab says, and under it how large that comes out or why it can't be
+/// engraved.
+fn label_field(s: &State, u: UiTheme, plan: &Plan, b: &Bin, it: &WallItem) -> El {
+    let size = gridplanner_geom::label_size(&plan.footprint(b), &b.inside, it);
+    let bad = matches!(size, Some(Err(_)));
+    let stale = (!s.label_fresh()).then(|| TextEdit::new(it.text.to_string()));
+    let input = text_input(stale.as_ref().unwrap_or(&s.label), type_::BODY)
+        .key("label-text")
+        .label("Label text")
+        .placeholder("Text on the tab", u.muted)
+        .color(u.text)
+        .single_line()
+        .max_len(LABEL_MAX)
+        .w_full()
+        .h(28.0)
+        .align_y(rune::Align::Center)
+        .px(8.0)
+        .radius(u.radius_small)
+        .fill(u.field)
+        .border(1.0, if bad { u.bad } else { u.chip_line })
+        .focus_border(if bad { u.bad } else { u.accent })
+        .on_edit(|s: &mut State| s.label_edit())
+        .on_input_change(|s: &mut State, _: &mut Tx| s.apply_label())
+        .on_submit(|_: &mut State, tx: &mut Tx| tx.blur());
+    let c = col().key("label-row").w_full().gap(4.0).mb(4.0).child(input);
+    match size {
+        Some(Ok(cap)) => {
+            let units = plan.drawer.units;
+            c.child(note(u, &format!("Engraved, capitals {} {} tall", fmt_len(cap, units), units.suffix())))
+        }
+        Some(Err(e)) => c.child(text(format!("✕ {}", e.message())).key("label-bad").font(SMALL).color(u.bad).wrap()),
+        None => c,
+    }
 }
 
 /// The bin editor's tool pockets: adding one from an SVG, and the picked one's depth, clearance,
@@ -1029,7 +1077,7 @@ fn tool_strip(s: &State, u: UiTheme, b: &Bin, window_w: f32) -> El {
             .child(el().w(1.0).h(22.0).fill(u.line))
             .child(
                 toggle(u, "label-tab", "▭  Label", s.tool == Tool::Tab)
-                    .help("Click any wall to add a Gridfinity-style label tab; click one to pick it, drag it to slide or resize it")
+                    .help("Click any wall to add a Gridfinity-style label tab; click one to pick it, double-click it to type what it says, drag it to slide or resize it")
                     .on_press(|s: &mut State| s.set_tool(Tool::Tab)),
             )
             .child(
@@ -1103,6 +1151,8 @@ fn pocket_reason(s: &State) -> Option<String> {
 fn hint(s: &State) -> &'static str {
     if s.editing.is_some() && s.tool == Tool::Paint {
         "Click or drag over cells to turn them off or on · drag beside the bin to orbit · esc returns"
+    } else if s.editing.is_some() && s.over.is_some_and(|o| o.0 == ItemKind::Tab) && s.tool != Tool::Scoop {
+        "Click to pick it · double-click or ↵ to type its label · drag to slide or resize it with the Label tool · ⌫ deletes"
     } else if s.editing.is_some() && s.over.is_some() {
         if s.tool.item().is_some() {
             "Click to pick it · drag to slide it, its end to resize · ⌫ deletes the picked one · esc returns"
@@ -1125,7 +1175,7 @@ fn title_block(s: &State, u: UiTheme) -> El {
     let plan = s.plan();
     let d = plan.drawer;
     let layout = PlateLayout::new(&d);
-    let issues = plan.issues();
+    let issues = problems(plan);
     let cell = |k: &str, label: &str, value: String, color: Color| {
         col()
             .key(k.to_string())
@@ -1823,6 +1873,7 @@ fn shortcuts(u: UiTheme, window: (f32, f32)) -> El {
         ("Reset view", "0 or Home"),
         ("Rotate", "R turns the selected bin a quarter"),
         ("Edit inside", "Double-click a bin, or ↵"),
+        ("Label text", "In the editor, double-click a label tab, or ↵ with one picked"),
         ("Bin menu", "Right-click a bin"),
         ("Delete", "⌫"),
         ("Nudge", "Arrows slide a picked tab or scoop 1 mm (⇧ 5 mm); ⌥-arrows resize it"),
@@ -2036,7 +2087,7 @@ fn projects_popover(s: &State, u: UiTheme, window_h: f32) -> El {
 /// The checks, opened from the status pill.
 fn checks(s: &State, u: UiTheme) -> El {
     let plan = s.plan();
-    let issues = plan.issues();
+    let issues = problems(plan);
     let mut c = popover(u, "checks-list")
         .pin(None, Some(BAR_H + 6.0), Some(120.0), None)
         .w(340.0)
@@ -2046,14 +2097,13 @@ fn checks(s: &State, u: UiTheme) -> El {
         let msg = if plan.bins.is_empty() { "No bins yet." } else { "Every bin is supported and fits under the lid." };
         c = c.child(text(msg).font(SMALL).color(u.ok).wrap());
     }
-    if issues.iter().any(|i| matches!(i, Issue::OutsideGrid { .. })) {
+    if plan.issues().iter().any(|i| matches!(i, Issue::OutsideGrid { .. })) {
         c = c.child(button(u, "fit", "Pull bins inside the drawer", true).w_full().on_press(|s: &mut State| {
             s.ed.edit(|p| p.fit_bins());
             s.bump();
         }));
     }
-    for (k, i) in issues.iter().enumerate() {
-        let id = i.id();
+    for (k, (id, message)) in issues.into_iter().enumerate() {
         c = c.child(
             row()
                 .key(format!("check-{k}"))
@@ -2068,7 +2118,7 @@ fn checks(s: &State, u: UiTheme) -> El {
                     s.overlay = Overlay::None;
                     s.bump();
                 })
-                .child(text(i.message(plan)).font(SMALL).color(u.text).wrap().grow(1.0)),
+                .child(text(message).font(SMALL).color(u.text).wrap().grow(1.0)),
         );
     }
     c

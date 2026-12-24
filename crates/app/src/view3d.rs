@@ -6,8 +6,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use gridplanner_core::{
-    Axis, BASEPLATE_H, Bin, DIVIDER_MARGIN, Divider, DividerGrid, Drawer, Edge, EdgeProfile, Inside, ItemKind, PITCH,
-    Plan, PlateLayout, WallItem,
+    Axis, BASEPLATE_H, Bin, DIVIDER_MARGIN, Divider, DividerGrid, Drawer, Edge, EdgeProfile, Inside, ItemKind,
+    LabelText, PITCH, Plan, PlateLayout, WallItem,
 };
 use gridplanner_render3d::{
     Camera, FlatMesh, Glow, Ground, Scene, SceneData, SceneStyle, Stroke, Vec2, Vec3, View, Viewport3d, feature_edges,
@@ -81,11 +81,11 @@ impl BinAnim {
 /// A bin's mesh cache key: its cells, height, extensions (0.01 mm), shape and, for bins with
 /// room, its tabs, scoops and dividers, the edge profiles of its extended sides, and the corner
 /// fillet (its bits); a divider being drawn or moved isn't in it but a box on top, with its
-/// fillets, so that stays live. Last, a hash of its tool pockets.
+/// fillets, so that stays live. Last, a hash of its tool pockets and what its tabs say.
 type MeshKey = (i32, i32, u32, [i64; 4], Vec<[i32; 2]>, Vec<[i64; 5]>, Vec<[i64; 4]>, [String; 4], u64, u64);
 
-/// A hash of a bin's pockets: everything that shapes their cut.
-fn pockets_key(pockets: &[gridplanner_core::Pocket]) -> u64 {
+/// A hash of a bin's pockets, everything that shapes their cut, and of the text cut in its tabs.
+fn cuts_key(pockets: &[gridplanner_core::Pocket], texts: &[LabelText]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for q in pockets {
         for v in q.rings.iter().flatten().flatten().chain(&q.pos).chain([&q.angle, &q.depth, &q.clearance]) {
@@ -95,6 +95,7 @@ fn pockets_key(pockets: &[gridplanner_core::Pocket]) -> u64 {
             (f.at.to_bits(), f.d.to_bits()).hash(&mut h);
         }
     }
+    texts.hash(&mut h);
     h.finish()
 }
 
@@ -207,7 +208,7 @@ fn item_hints(
         // Clear of the stacking lip's overhang on outer walls, which hides the wall's face from
         // above.
         let face = if r.outer { 3.6 } else { 1.0 };
-        let it = WallItem { facing: r.facing, at: r.at, from: r.from + 1.5, to: r.to - 1.5 };
+        let it = WallItem::new(r.facing, r.at, r.from + 1.5, r.to - 1.5);
         let [p, q] = [it.point(it.from, face), it.point(it.to, face)];
         let w = |p: [f64; 2]| Vec3::new((o[0] + p[0]) as f32, y, (o[1] + p[1]) as f32);
         sc.line(w(p), w(q), under);
@@ -238,6 +239,8 @@ fn chip(sc: &mut Scene, c: Vec2, text: &str, st: &SceneStyle, bad: bool) {
 #[derive(Default)]
 struct BinMesh {
     mesh: FlatMesh,
+    /// The floors of the letters cut in its tabs, drawn darker so they read from afar.
+    letters: FlatMesh,
     edges: Vec<gridplanner_render3d::Edge>,
     /// What of it is each of its tabs' and scoops', and each of its pockets', to light up.
     items: Vec<(ItemKind, WallItem, FlatMesh)>,
@@ -330,6 +333,32 @@ impl Meshes {
     }
 }
 
+/// Takes the floors of the letters in the tabs of a bin `units` tall out of its mesh.
+fn split_letters(m: gridplanner_geom::Mesh, units: u32) -> (gridplanner_geom::Mesh, gridplanner_geom::Mesh) {
+    let z = gridplanner_geom::inside_top(units) - gridplanner_geom::LABEL_DEPTH;
+    let (floors, rest) = m.tri.iter().partition(|t| t.iter().all(|&i| (m.pos[i][2] - z).abs() < 1e-6));
+    (gridplanner_geom::Mesh { pos: m.pos.clone(), tri: rest }, gridplanner_geom::Mesh { pos: m.pos, tri: floors })
+}
+
+/// How much darker than its bin the bottom of a letter is drawn.
+const LETTERS: f32 = 0.55;
+
+/// A bin's lines less those round its letters, given the letters' `floors`: small as they are,
+/// from afar they would fill with ink.
+fn unlettered(
+    mut lines: Vec<gridplanner_render3d::Edge>,
+    floors: &gridplanner_geom::Mesh,
+) -> Vec<gridplanner_render3d::Edge> {
+    let at = |x: f32, y: f32| [x, y].map(|v| (v * 1e3).round() as i64);
+    let corners: HashSet<[i64; 2]> =
+        floors.tri.iter().flatten().map(|&i| at(floors.pos[i][0] as f32, floors.pos[i][1] as f32)).collect();
+    let z = floors.tri.first().map_or(f32::MAX, |t| floors.pos[t[0]][2] as f32) - 0.01;
+    // (The lines are in drawer space, Y up.)
+    let on = |p: [f32; 3]| p[1] > z && corners.contains(&at(p[0], p[2]));
+    lines.retain(|e| !on(e.a) && !on(e.b));
+    lines
+}
+
 /// The lines drawn on a bin `units` tall: its creases, which are its lip's and its feet's, and its
 /// outline. Its insides' rounded edges get none, only their shading.
 fn bin_lines(m: &gridplanner_geom::Mesh, units: u32) -> Vec<gridplanner_render3d::Edge> {
@@ -393,8 +422,14 @@ pub struct View3d {
     fly: Fly,
     /// The ghost amount and its velocity.
     ghost: [f32; 2],
+    /// What the tabs of the bin being edited say, and how long since that last changed, in seconds.
+    typed: (Vec<LabelText>, f32),
     moving: bool,
 }
+
+/// Where there are no threads to build a bin on, one whose label is being typed waits until this
+/// long after the last letter, in seconds.
+const TYPED: f32 = 0.3;
 
 /// The spring the camera flies on (into and out of the bin editor, to presets) and the drawer
 /// fades on.
@@ -793,9 +828,16 @@ impl View3d {
             let divider_keys = shell.dividers.iter().map(|d| [d.axis as i64, mm(d.at), mm(d.from), mm(d.to)]).collect();
             let codes = std::array::from_fn(|k| if ext[k] > 0.0 { b.edges[k].code() } else { String::new() });
             let fillet = plan.print.fillet;
-            let pockets = pockets_key(&shell.pockets);
+            let texts: Vec<LabelText> = shell.tabs.iter().map(|t| t.text).collect();
+            let cuts = cuts_key(&shell.pockets, &texts);
+            if s.editing == Some(b.id) {
+                self.typed.1 += dt;
+                if self.typed.0 != texts {
+                    self.typed = (texts.clone(), 0.0);
+                }
+            }
             let key =
-                (b.w, b.d, b.h, ext.map(mm), b.off.clone(), item_keys, divider_keys, codes, fillet.to_bits(), pockets);
+                (b.w, b.d, b.h, ext.map(mm), b.off.clone(), item_keys, divider_keys, codes, fillet.to_bits(), cuts);
             let edges = std::array::from_fn(|k| if ext[k] > 0.0 { b.edges[k] } else { EdgeProfile::Straight });
             let (size, origin) = (hi - lo, mesh_origin(plan, b) - lo);
             let (w, d, h, off) = (b.w as u32, b.d as u32, b.h, b.off.clone());
@@ -807,10 +849,23 @@ impl View3d {
                 let items = items.map(|(k, it)| (k, it, FlatMesh::new(&of(k, &it)))).collect();
                 let pocket = |i| FlatMesh::new(&gridplanner_geom::pocket_surface(&m, &fp, ext, &shell, h, i));
                 let pockets = (0..shell.pockets.len()).map(pocket).collect();
-                BinMesh { mesh: FlatMesh::soft(&m), edges: bin_lines(&m, h), items, pockets, size, origin }
+                let lines = bin_lines(&m, h);
+                let (m, floors) = split_letters(m, h);
+                let edges = unlettered(lines, &floors);
+                BinMesh {
+                    mesh: FlatMesh::soft(&m),
+                    letters: FlatMesh::new(&floors),
+                    edges,
+                    items,
+                    pockets,
+                    size,
+                    origin,
+                }
             };
             let sizing = cfg!(target_arch = "wasm32") && resizing.is_some_and(|(id, _)| id == b.id);
-            let (mesh, ready) = self.bins.get(b.id, key, sizing, build);
+            // Nor is it built for every letter typed on a tab.
+            let typing = cfg!(target_arch = "wasm32") && s.editing == Some(b.id) && self.typed.1 < TYPED;
+            let (mesh, ready) = self.bins.get(b.id, key, sizing || typing, build);
             // The mesh fits the box it was built for; stretch it onto the box drawn this frame.
             let mut place = (alo, Vec3::ONE);
             if let Some(m) = mesh {
@@ -818,6 +873,7 @@ impl View3d {
                 place = (alo + m.origin * fit, fit);
                 let from = sc.mark();
                 sc.mesh_scaled(&m.mesh, place.0, fit, lit(base));
+                sc.mesh_scaled(&m.letters, place.0, fit, lit(mix(base, [0.0, 0.0, 0.0, 1.0], LETTERS)));
                 if editing.is_none() {
                     if selected {
                         if bad {

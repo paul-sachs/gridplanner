@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Axis, DIVIDER_T, Divider, Footprint, Inside};
+use crate::{Axis, DIVIDER_T, Divider, Footprint, Inside, LabelText};
 
 /// How far a label tab reaches out from the face of its wall.
 pub const TAB_DEPTH: f64 = 14.0;
@@ -113,9 +113,21 @@ pub struct WallItem {
     /// Its run along the wall, mm (`from` < `to`).
     pub from: f64,
     pub to: f64,
+    /// What a label tab says; empty for a plain one, and for a scoop (plan format 10).
+    #[serde(default, skip_serializing_if = "no_text")]
+    pub text: LabelText,
+}
+
+fn no_text(t: &LabelText) -> bool {
+    t.is_empty()
 }
 
 impl WallItem {
+    /// One with no text.
+    pub fn new(facing: Facing, at: f64, from: f64, to: f64) -> WallItem {
+        WallItem { facing, at, from, to, text: LabelText::default() }
+    }
+
     pub fn width(&self) -> f64 {
         self.to - self.from
     }
@@ -412,7 +424,7 @@ impl Inside {
         let r = self.wall_at(fp, kind, p)?;
         let (u, _) = WallItem::local(r.facing, r.at, p);
         let [from, to] = r.span_at(u);
-        Some(WallItem { facing: r.facing, at: r.at, from, to })
+        Some(WallItem::new(r.facing, r.at, from, to))
     }
 
     /// What a click at `p` with the Label or Scoop tool adds, forgivingly: the stretch of wall the
@@ -464,7 +476,7 @@ impl Inside {
     /// free part `u` is in or nearest; and whether there is any, else it is the whole stretch.
     fn default_item(&self, kind: ItemKind, r: &WallRun, u: f64) -> (WallItem, bool) {
         let [a, b] = r.span_at(u);
-        let full = WallItem { facing: r.facing, at: r.at, from: a, to: b };
+        let full = WallItem::new(r.facing, r.at, a, b);
         let (k0, k1) = if r.facing.axis() == Axis::X { (0, 2) } else { (1, 3) };
         let mut free = vec![[a, b]];
         for o in self.items(kind) {
@@ -626,7 +638,7 @@ impl Inside {
         });
         for r in runs.iter().filter(|r| Some(r.facing) == classic.map(|c| c.facing)).chain(runs.iter()) {
             for w in r.stops.windows(2) {
-                tries.push((r.outer, WallItem { facing: r.facing, at: r.at, from: w[0].at, to: w[1].at }));
+                tries.push((r.outer, WallItem::new(r.facing, r.at, w[0].at, w[1].at)));
             }
         }
         let meets = |k: ItemKind, it: &WallItem| {
@@ -738,7 +750,7 @@ impl Inside {
     pub fn classic(fp: &Footprint, kind: ItemKind) -> Option<WallItem> {
         let back = kind == ItemKind::Tab;
         let ([x0, x1, y], _) = fp.wall(back)?;
-        Some(WallItem { facing: if back { Facing::Front } else { Facing::Back }, at: y, from: x0, to: x1 })
+        Some(WallItem::new(if back { Facing::Front } else { Facing::Back }, y, x0, x1))
     }
 
     /// Adds the classic tab and scoop (see `classic`), as bins had them in older plans.

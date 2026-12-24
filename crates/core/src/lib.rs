@@ -7,6 +7,7 @@ mod edge;
 mod editor;
 mod file;
 mod inside;
+mod label;
 mod layout;
 mod library;
 mod plan;
@@ -29,6 +30,7 @@ pub use inside::{
     Axis, DIVIDER_MARGIN, DIVIDER_MIN_GAP, DIVIDER_T, Divider, DividerError, DividerGrid, INSIDE_DROP,
     INSIDE_MIN_UNITS, Inside,
 };
+pub use label::{LABEL_MAX, LabelText};
 pub use layout::{EXT_MIN, Edge, GridLayout, Piece, PlateLayout};
 pub use library::{
     DEFAULT_NAME, Deleted, INDEX_KEY, LIBRARY_VERSION, Library, LibraryError, MAX_NAME, MemStore, Opened, ProjectMeta,

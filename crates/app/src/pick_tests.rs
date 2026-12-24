@@ -13,7 +13,7 @@ const VIEW: (f32, f32) = (1280.0, 800.0);
 /// part of the right wall and on both faces of the middle wall; and, with `tabs`, label tabs over
 /// parts of two of them.
 fn bin(units: u32, tabs: bool) -> (Plan, u32) {
-    let it = |facing, at, from, to| WallItem { facing, at, from, to };
+    let it = |facing, at, from, to| WallItem::new(facing, at, from, to);
     let mut p = Plan::new(Drawer { width: 260.0, depth: 200.0, height: 80.0, ..Drawer::default() });
     let id = p.add(1, 1, 2, 2, units, 0);
     p.edit_inside(id, |i, fp| {
@@ -346,4 +346,81 @@ fn deleting_a_wall_takes_its_scoops_and_forgets_the_one_picked() {
     assert_eq!(i(&s).scoops.len(), 3);
     s.edit_inside(|i, _| i.clear_dividers());
     assert_eq!((i(&s).scoops.len(), i(&s).tabs.len()), (2, 1), "what stood on the outer walls stays");
+}
+
+fn press(rt: &mut Runtime<State>, key: Key) {
+    rt.key(KeyEvent { key, mods: Default::default() });
+    rt.frame(0.05);
+}
+
+fn typed(rt: &mut Runtime<State>, text: &str) {
+    for c in text.chars() {
+        press(rt, Key::Text(c.to_string()));
+    }
+}
+
+fn labels(rt: &Runtime<State>, id: u32) -> Vec<String> {
+    rt.state.plan().bin(id).unwrap().inside.tabs.iter().map(|t| t.text.to_string()).collect()
+}
+
+#[test]
+fn a_double_click_or_return_goes_to_typing_a_tabs_label() {
+    let (mut rt, _, id, seen) = editor(4, true, true, 24.0);
+    rt.hooks.on_key_capture = Some(on_key);
+    // The middle of where a tab shows.
+    let middle = |tab: usize| {
+        let on: Vec<[f32; 2]> = seen.iter().filter(|s| (s.1, s.2) == (ItemKind::Tab, tab)).map(|s| s.0).collect();
+        on[on.len() / 2]
+    };
+    let twice = |rt: &mut Runtime<State>, p: [f32; 2]| {
+        rt.pointer_move(p[0], p[1]);
+        for _ in 0..2 {
+            rt.pointer_down(p[0], p[1]);
+            rt.pointer_up(p[0], p[1]);
+            rt.frame(0.05);
+        }
+        rt.frame(0.05);
+    };
+    let before = rt.state.plan().clone();
+    twice(&mut rt, middle(0));
+    assert_eq!(rt.state.item, Some((ItemKind::Tab, 0)));
+    assert!(rt.state.label.focused);
+    typed(&mut rt, "Wd 4 ");
+    assert_eq!(labels(&rt, id), ["Wd 4", ""], "letters go to the field, not to the camera or the tab");
+    assert_eq!(rt.state.label.text, "Wd 4 ", "a space being typed stays");
+    press(&mut rt, Key::Escape);
+    assert_eq!((rt.state.label.focused, rt.state.editing), (false, Some(id)), "Esc stops typing, not editing");
+
+    // Another tab's text is a step of its own, and Return goes back to it with it all selected.
+    twice(&mut rt, middle(1));
+    typed(&mut rt, "Hex");
+    press(&mut rt, Key::Enter);
+    assert!(!rt.state.label.focused);
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.label.focused);
+    typed(&mut rt, "Nuts");
+    press(&mut rt, Key::Escape);
+    assert_eq!(labels(&rt, id), ["Wd 4", "Nuts"]);
+    rt.state.undo();
+    rt.frame(0.05);
+    assert_eq!(labels(&rt, id), ["Wd 4", ""]);
+    assert_eq!(rt.state.label_edit().text, "", "the field follows an undo");
+    rt.state.undo();
+    assert_eq!(rt.state.plan(), &before);
+    rt.state.redo();
+    assert_eq!(labels(&rt, id), ["Wd 4", ""]);
+}
+
+#[test]
+fn a_label_that_cannot_be_engraved_is_a_problem_until_it_fits() {
+    let (plan, id) = bin(4, true);
+    let mut s = State::new(plan);
+    s.edit_bin(id);
+    s.item = Some((ItemKind::Tab, 0));
+    let mut says = |text: &str| {
+        s.label_edit().replace_text(text);
+        s.apply_label();
+        gridplanner_geom::label_problems(s.plan()).len()
+    };
+    assert_eq!([says("Far too much for this tab"), says("Wд"), says("Wd"), says("")], [1, 1, 0, 0]);
 }
