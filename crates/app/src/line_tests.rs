@@ -9,6 +9,7 @@ use rune::tooling::HeadlessScopeGuard;
 use rune::tooling::headless::{HeadlessStepper, HeadlessStepperConfig};
 use rune::{App, AppSpec, Cx};
 
+use super::super::{scene_labels, scene_pocket};
 use super::tests::settled;
 use super::*;
 
@@ -167,9 +168,9 @@ fn low_plan() -> Plan {
 #[test]
 fn nothing_under_a_bins_floor_shows_through_it_at_any_distance() {
     let mut pocket = State::new(crate::sample_plan());
-    crate::scene_pocket(&mut pocket);
+    scene_pocket(&mut pocket);
     let mut labels = State::new(crate::sample_plan());
-    crate::scene_labels(&mut labels);
+    scene_labels(&mut labels);
     let plans = [
         ("sample", crate::sample_plan()),
         ("shaped", crate::shaped_plan()),

@@ -377,7 +377,7 @@ fn floor_first(m: &mut FlatMesh, units: u32) -> (usize, f32) {
     let (on, off): (Vec<_>, Vec<_>) = m.0.as_chunks::<3>().0.iter().copied().partition(is);
     let count = on.len() * 3;
     m.0 = on.into_iter().chain(off).flatten().collect();
-    (count, room.max(LIP as f32 / 2.0))
+    (count, room.max(LIP as f32 * 0.6))
 }
 
 /// The lines drawn on a bin `units` tall: its creases, which are its lip's and its feet's, and its
