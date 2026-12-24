@@ -40,6 +40,14 @@ pub struct Lit {
     pub hi: [f32; 3],
 }
 
+/// Triangles facing up that no line is on: a range of `SceneData::tris`. They hide every line under
+/// them, from any distance; `room` is how far over them, mm, there are no lines to hide by mistake.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cover {
+    pub tris: std::ops::Range<u32>,
+    pub room: f32,
+}
+
 /// One line of the line-work pass, drawn as a screen-space quad `w` points wide with square
 /// caps. World lines are in drawer space until `Scene::into_world`; screen lines are in the
 /// viewport's points (top-left origin).
@@ -84,13 +92,14 @@ pub struct Soft {
 }
 
 /// What one frame draws: lit and unlit triangles, soft quads, lines, and which triangles are
-/// highlighted.
+/// highlighted or cover lines.
 #[derive(Clone, Debug, Default)]
 pub struct SceneData {
     pub tris: Vec<Vertex>,
     pub soft: Vec<Soft>,
     pub lines: Vec<Line>,
     pub lit: Vec<Lit>,
+    pub covers: Vec<Cover>,
 }
 
 /// Camera presets.
@@ -142,8 +151,11 @@ impl Camera {
         if self.pitch > 1.5 { Vec3::new(-self.yaw.sin(), 0.0, -self.yaw.cos()) } else { Vec3::Y }
     }
 
+    /// World to clip space, with depth 1 at the near plane and 0 at the far one: that spreads a
+    /// float's precision evenly over distance, where the other way round leaves half a millimetre
+    /// of it at the farthest zoom.
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
-        Mat4::perspective_rh(FOV_Y, aspect.max(0.1), 5.0, 20_000.0)
+        Mat4::perspective_rh(FOV_Y, aspect.max(0.1), 20_000.0, 5.0)
             * Mat4::look_at_rh(self.eye(), self.target, self.up_hint())
     }
 
@@ -181,7 +193,7 @@ impl Camera {
             let v = inv * Vec4::new(nx, ny, z, 1.0);
             v.truncate() / v.w
         };
-        let (a, b) = (p(0.0), p(1.0));
+        let (a, b) = (p(1.0), p(0.0));
         (a, (b - a).normalize())
     }
 
@@ -291,6 +303,7 @@ pub struct Scene {
     pub soft: Vec<Soft>,
     pub lines: Vec<Line>,
     pub lit: Vec<Lit>,
+    pub covers: Vec<Cover>,
 }
 
 impl Scene {
@@ -311,6 +324,13 @@ impl Scene {
         let from = self.mark();
         self.mesh_scaled(m, at, scale, HIDDEN);
         self.highlight(from, glow, false);
+    }
+
+    /// The first `count` vertices added since `from` cover the lines under them (see [`Cover`]).
+    pub fn cover(&mut self, from: Mark, count: usize, room: f32) {
+        if count > 0 {
+            self.covers.push(Cover { tris: from.0 as u32..(from.0 + count) as u32, room });
+        }
     }
 
     pub fn mark(&self) -> Mark {
@@ -529,7 +549,7 @@ impl Scene {
         for l in &mut self.lit {
             (l.lo[2], l.hi[2]) = (-l.hi[2], -l.lo[2]);
         }
-        SceneData { tris: self.verts, soft: self.soft, lines: self.lines, lit: self.lit }
+        SceneData { tris: self.verts, soft: self.soft, lines: self.lines, lit: self.lit, covers: self.covers }
     }
 
     /// Marks everything added since `from` as fading with the viewport's ghost amount; with
