@@ -100,7 +100,7 @@ fn cuts_key(pockets: &[gridplanner_core::Pocket], tabs: &[WallItem], colours: &C
     for t in tabs {
         (t.text, (!t.text.is_empty()).then_some(t.turn)).hash(&mut h);
     }
-    (colours.rim.map(|r| r.height.to_bits()), colours.pocket.map(|l| l.walls)).hash(&mut h);
+    (colours.rim.map(|r| r.height.to_bits()), colours.pocket.map(|l| l.walls), colours.text.is_some()).hash(&mut h);
     h.finish()
 }
 
@@ -247,7 +247,8 @@ struct BinMesh {
     /// How many of its vertices, the first ones, are its floor's, and how far over that is clear of
     /// lines (see `floor_first`).
     floor: (usize, f32),
-    /// The floors of the letters cut in its tabs, drawn darker so they read from afar.
+    /// The floors of the letters cut in its tabs, drawn darker so they read from afar; or their tops
+    /// where another filament fills them.
     letters: FlatMesh,
     /// Its coloured top, and its pockets' coloured surface with its floors first, as `floor`.
     rim: FlatMesh,
@@ -948,7 +949,8 @@ impl View3d {
                 let (rim, mut lining) = split_colours(&mut mesh, rim, &lined);
                 let floor = floor_first(&mut mesh, h);
                 let lining_floor = floor_first(&mut lining, h);
-                let letters = FlatMesh::new(&floors);
+                let raise = if colours.text.is_some() { gridplanner_geom::LABEL_DEPTH } else { 0.0 };
+                let letters = FlatMesh::new(&floors.translate([0.0, 0.0, raise]));
                 BinMesh { mesh, floor, letters, rim, lining, lining_floor, edges, items, pockets, size, origin }
             };
             let sizing = cfg!(target_arch = "wasm32") && resizing.is_some_and(|(id, _)| id == b.id);
@@ -962,12 +964,13 @@ impl View3d {
                 place = (alo + m.origin * fit, fit);
                 let from = sc.mark();
                 sc.mesh_scaled(&m.mesh, place.0, fit, lit(base));
-                sc.mesh_scaled(&m.letters, place.0, fit, lit(mix(base, [0.0, 0.0, 0.0, 1.0], LETTERS)));
-                sc.cover(from, m.floor.0, m.floor.1);
                 let filament = |f: u8| {
                     let c = crate::filament_colour(f);
                     lit(if bad { mix(c, st.bad, st.bad_mix) } else { c })
                 };
+                let letters = colours.text.map_or(lit(mix(base, [0.0, 0.0, 0.0, 1.0], LETTERS)), filament);
+                sc.mesh_scaled(&m.letters, place.0, fit, letters);
+                sc.cover(from, m.floor.0, m.floor.1);
                 if let Some(l) = colours.pocket {
                     let from = sc.mark();
                     sc.mesh_scaled(&m.lining, place.0, fit, filament(l.filament));

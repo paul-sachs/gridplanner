@@ -138,8 +138,14 @@ impl Bin {
     /// Its colours as built: only those of what it has, and only where they aren't the body's.
     pub fn colours_built(&self) -> Colours {
         let pockets = self.has_room_inside() && !self.inside.pockets.is_empty();
-        let Colours { rim, pocket } = self.colours;
-        Colours { rim: rim.filter(|r| r.filament > 1), pocket: pocket.filter(|l| pockets && l.filament > 1) }
+        // (A bin filled round its pockets has no tabs.)
+        let texts = self.has_room_inside() && !pockets && self.inside.tabs.iter().any(|t| !t.text.is_empty());
+        let Colours { rim, pocket, text } = self.colours;
+        Colours {
+            rim: rim.filter(|r| r.filament > 1),
+            pocket: pocket.filter(|l| pockets && l.filament > 1),
+            text: text.filter(|f| texts && *f > 1),
+        }
     }
 
     /// Its corner on the extended grid as a drag sees it: a bin extended into the left (front)

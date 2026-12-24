@@ -1,12 +1,14 @@
 //! A bin's coloured areas as solids of their own. The bin is built whole first, as it is in one
-//! colour, then cut up: put back together, the bodies are that bin exactly, so what it's coloured
-//! never changes how it fits. A slicer gets them as parts of one object, each with its filament.
+//! colour, then cut up: put back together, the bodies are that bin exactly, but for its labels'
+//! text, filled up flush. So what it's coloured never changes how it fits. A slicer gets them as
+//! parts of one object, each with its filament.
 
 use boolmesh::prelude::{Manifold, OpType, compute_boolean};
-use gridplanner_core::{Colours, INSIDE_MIN_UNITS, Inside, LIP, Lining, Pocket, Rim, UNIT, fmt_mm};
+use gridplanner_core::{Colours, Footprint, INSIDE_MIN_UNITS, Inside, LIP, Lining, Pocket, Rim, UNIT, fmt_mm};
 
 use crate::Mesh;
-use crate::bin::{footprint, pocket_fillet};
+use crate::bin::{footprint, inside_top, pocket_fillet};
+use crate::label::{LABEL_DEPTH, lettering};
 use crate::region::Region;
 use crate::shape::{closed, cuboid, mesh};
 use crate::stack::stack;
@@ -36,6 +38,7 @@ pub fn colour_bodies(
     gy: u32,
     units: u32,
     ext: [f64; 4],
+    off: &[[i32; 2]],
     inside: &Inside,
     fillet: f64,
     colours: &Colours,
@@ -64,7 +67,18 @@ pub fn colour_bodies(
         out.insert(0, Body { name: "Bin".into(), filament: 1, mesh: sound(rest)? });
         Some(out)
     };
-    MISS.into_iter().find_map(cut)
+    let mut out = MISS.into_iter().find_map(cut)?;
+    // The letters fill what is cut for them, up to the tab's top.
+    if let Some(filament) = colours.text.filter(|_| room && inside.pockets.is_empty()) {
+        let fp = Footprint::new(gx.max(1) as i32, gy.max(1) as i32, ext.map(|e| e.max(0.0)), off);
+        let letters = lettering(&fp, inside, [f[0], f[1]]);
+        if !letters.is_empty() {
+            let top = inside_top(units);
+            let m = sound(closed(&stack(vec![(top - LABEL_DEPTH, letters.clone()), (top, letters)]))?)?;
+            out.push(Body { name: "Label text".into(), filament, mesh: m });
+        }
+    }
+    Some(out)
 }
 
 /// A solid as a mesh, if there is any of it and it is closed.

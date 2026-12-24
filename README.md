@@ -87,13 +87,15 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
   autosaved becomes the first project, "Drawer".
 - Undo / redo (⌘Z / ⇧⌘Z; per project, not across switches), plan files (versioned JSON; format 2 adds
   bin insides, 3 extensions into partial cells, 4 shaped bins, 5 print settings, 6 edge profiles, 7
-  the corner fillet, 8 tabs and scoops anywhere, 9 tool pockets, 10 label text, 11 text turned, 12 colours;
-  older plans still open).
+  the corner fillet, 8 tabs and scoops anywhere, 9 tool pockets, 10 label text, 11 text turned, 12 colours,
+  13 coloured text; older plans still open).
 - Colours: under **Filaments** in a bin's panel, its top edge (the last 0.6, 1, 2 or 4.4 mm) and its tool
   pockets (the floor, or floor and walls, 0.8 mm deep) can each print in filament 1–4; the rest is
   filament 1. **Use for every bin** copies them to the whole drawer. In the 3MF each coloured area is a
   part of its bin with that filament number, so in the slicer you click the part and pick any filament.
-  Put together the parts are the one-colour bin exactly, so fit doesn't change. The STLs are one colour.
+  Put together the parts are the one-colour bin exactly, so fit doesn't change. Label text can have its
+  own filament too: it fills the 0.6 mm engraving flush with the tab's top. The STLs are one colour, with
+  text engraved.
   A plate that changes filament keeps a square clear for the slicer's prime tower; coloured bins share
   plates so that few need one. A bin too big to leave that room is flagged: turn the tower off for it.
 - Export kit (⇧⌘E): pick **STL zip**, **3MF project** or **Both** in the Kit panel.
@@ -177,10 +179,10 @@ be smaller, or has characters the font lacks, is left off: the field, the checks
 say why. The ↻ button beside the field (or R with a tab picked, or Rotate Label Text in ⌘K and the
 Bin menu) turns the text a quarter clockwise. Sideways it runs across the tab's 14 mm, so only about
 4 characters fit on an outer wall and 5 on a divider. Turning the bin keeps the text as it is on its
-tab, and bins whose text is turned differently are separate parts. Letters keep crisp edges where every other edge is rounded. The preview draws them darker;
-the exported part is one colour. The kit adds the text to the name, e.g.
-`bin-2x1x3-tab-screws.stl`. The font is Barlow Semi Condensed Bold, cut down to Latin
-([crates/geom/font](crates/geom/font/README.md)).
+tab, and bins whose text is turned differently are separate parts. Letters keep crisp edges where every
+other edge is rounded. The preview draws them darker; the exported part is one colour unless the text has
+a filament of its own (see Colours). The kit adds the text to the name, e.g. `bin-2x1x3-tab-screws.stl`. The font
+is Barlow Semi Condensed Bold, cut down to Latin ([crates/geom/font](crates/geom/font/README.md)).
 
 Tool pockets: "Add pocket from SVG…" in the bin editor's inspector (also ⌘K, the Bin menu and the
 right-click menu), or an SVG dropped on the view, reads a traced tool outline: Tracefinity's

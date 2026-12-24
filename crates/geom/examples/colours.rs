@@ -1,7 +1,7 @@
 //! Writes a kit of bins in several filaments: its 3MF project, its plan and its parts list.
 //! `cargo run --release -p gridplanner-geom --example colours -- <dir>`
 
-use gridplanner_core::{Colours, Drawer, Lining, Plan, Pocket, Printer, Rim, to_json};
+use gridplanner_core::{Colours, Drawer, ItemKind, LabelText, Lining, Plan, Pocket, Printer, Rim, Turn, to_json};
 
 const PLIERS: &str = include_str!("../../../crates/core/tests/fixtures/tracefinity-pliers.svg");
 
@@ -22,11 +22,19 @@ fn main() {
     // A tool in a pocket lined all over, and one with just its floor lined.
     let walls = plan.add(0, 1, 3, 5, 4, 2);
     let floor = plan.add(3, 1, 3, 5, 4, 3);
+    let none = Colours::default();
+    // Text on tabs, turned on the small one.
+    for (id, text, turn) in [(low, "M3", Turn::ALL[1]), (tall, "Hex keys", Turn::ALL[0])] {
+        plan.edit_inside(id, |i, fp| {
+            i.add_anywhere(fp, ItemKind::Tab).expect("there is room for a tab");
+            (i.tabs[0].text, i.tabs[0].turn) = (LabelText::new(text), turn);
+        });
+    }
     for (id, colours) in [
-        (low, Colours { rim: rim(2, 1.0), pocket: None }),
-        (tall, Colours { rim: rim(4, 4.4), pocket: None }),
-        (walls, Colours { rim: rim(2, 2.0), pocket: Some(Lining { filament: 3, walls: true }) }),
-        (floor, Colours { rim: None, pocket: Some(Lining { filament: 3, walls: false }) }),
+        (low, Colours { rim: rim(2, 1.0), text: Some(3), ..none }),
+        (tall, Colours { rim: rim(4, 4.4), text: Some(2), ..none }),
+        (walls, Colours { rim: rim(2, 2.0), pocket: Some(Lining { filament: 3, walls: true }), ..none }),
+        (floor, Colours { pocket: Some(Lining { filament: 3, walls: false }), ..none }),
     ] {
         let bin = plan.bins.iter_mut().find(|b| b.id == id).expect("the bin was added");
         bin.colours = colours;

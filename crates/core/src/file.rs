@@ -14,11 +14,12 @@ use crate::Plan;
 /// replaces each bin's label and scoop switches with lists of tabs and scoops placed on its walls
 /// (`Inside::tabs`, `Inside::scoops`); 9 adds tool pockets cut into a solid fill (`Inside::pockets`); 10
 /// adds text to label tabs (`WallItem::text`); 11 lets that text be turned (`WallItem::turn`); 12
-/// adds a bin's colours (`Bin::colours`). Older plans load with plain, unextended, rectangular bins
+/// adds a bin's colours (`Bin::colours`); 13 adds
+/// their labels' text to those (`Colours::text`). Older plans load with plain, unextended, rectangular bins
 /// with straight edges and the default print settings (format 6 and older plans with the default
 /// fillet), and an old label (scoop) switch becomes a tab on the back wall (a scoop on the front
 /// wall).
-pub const PLAN_VERSION: u32 = 12;
+pub const PLAN_VERSION: u32 = 13;
 
 #[derive(Serialize, Deserialize)]
 struct PlanFile {
