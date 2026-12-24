@@ -2,6 +2,7 @@
 //! validation, baseplate layout, bin insides (dividers, label tabs, scoops, tool pockets), and undo/redo. No UI and
 //! no geometry.
 
+mod colour;
 mod drawer;
 mod edge;
 mod editor;
@@ -19,6 +20,7 @@ mod share;
 mod svg;
 mod wall;
 
+pub use colour::{Colours, FILAMENT_COLOURS, FILAMENTS, Lining, Rim};
 pub use drawer::{Drawer, Pad, Pins, Printer, Units};
 pub use edge::{
     CHAMFER_ANGLES, COVE_RADII, EDGE_BASE, EDGE_KINDS, EDGE_TOP_MARGIN, EdgeCheck, EdgeProfile, FLAT_OK,

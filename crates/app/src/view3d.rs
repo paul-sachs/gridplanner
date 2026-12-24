@@ -6,8 +6,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use gridplanner_core::{
-    Axis, BASEPLATE_H, Bin, DIVIDER_MARGIN, Divider, DividerGrid, Drawer, Edge, EdgeProfile, Inside, ItemKind, LIP,
-    LabelText, PITCH, Plan, PlateLayout, WallItem,
+    Axis, BASEPLATE_H, Bin, Colours, DIVIDER_MARGIN, Divider, DividerGrid, Drawer, Edge, EdgeProfile, Inside, ItemKind,
+    LIP, LabelText, PITCH, Plan, PlateLayout, UNIT, WallItem,
 };
 use gridplanner_render3d::{
     Camera, FlatMesh, Glow, Ground, Scene, SceneData, SceneStyle, Stroke, Vec2, Vec3, View, Viewport3d, feature_edges,
@@ -81,12 +81,13 @@ impl BinAnim {
 /// A bin's mesh cache key: its cells, height, extensions (0.01 mm), shape and, for bins with
 /// room, its tabs, scoops and dividers, the edge profiles of its extended sides, and the corner
 /// fillet (its bits); a divider being drawn or moved isn't in it but a box on top, with its
-/// fillets, so that stays live. Last, a hash of its tool pockets and what its tabs say.
+/// fillets, so that stays live. Last, a hash of its tool pockets, what its tabs say and where it is
+/// coloured (in which filament isn't in it).
 type MeshKey = (i32, i32, u32, [i64; 4], Vec<[i32; 2]>, Vec<[i64; 5]>, Vec<[i64; 4]>, [String; 4], u64, u64);
 
-/// A hash of a bin's pockets, everything that shapes their cut, and of the text cut in its tabs
-/// and how it is turned.
-fn cuts_key(pockets: &[gridplanner_core::Pocket], tabs: &[WallItem]) -> u64 {
+/// A hash of a bin's pockets, everything that shapes their cut, of the text cut in its tabs and how
+/// it is turned, and of where it is coloured.
+fn cuts_key(pockets: &[gridplanner_core::Pocket], tabs: &[WallItem], colours: &Colours) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for q in pockets {
         for v in q.rings.iter().flatten().flatten().chain(&q.pos).chain([&q.angle, &q.depth, &q.clearance]) {
@@ -99,6 +100,7 @@ fn cuts_key(pockets: &[gridplanner_core::Pocket], tabs: &[WallItem]) -> u64 {
     for t in tabs {
         (t.text, (!t.text.is_empty()).then_some(t.turn)).hash(&mut h);
     }
+    (colours.rim.map(|r| r.height.to_bits()), colours.pocket.map(|l| l.walls)).hash(&mut h);
     h.finish()
 }
 
@@ -247,6 +249,10 @@ struct BinMesh {
     floor: (usize, f32),
     /// The floors of the letters cut in its tabs, drawn darker so they read from afar.
     letters: FlatMesh,
+    /// Its coloured top, and its pockets' coloured surface with its floors first, as `floor`.
+    rim: FlatMesh,
+    lining: FlatMesh,
+    lining_floor: (usize, f32),
     edges: Vec<gridplanner_render3d::Edge>,
     /// What of it is each of its tabs' and scoops', and each of its pockets', to light up.
     items: Vec<(ItemKind, WallItem, FlatMesh)>,
@@ -363,6 +369,63 @@ fn unlettered(
     let on = |p: [f32; 3]| p[1] > z && corners.contains(&at(p[0], p[2]));
     lines.retain(|e| !on(e.a) && !on(e.b));
     lines
+}
+
+/// Splits a mesh at the height `y`: what is under it, and what is over it.
+fn split_at(m: &FlatMesh, y: f32) -> [FlatMesh; 2] {
+    let mut out = [FlatMesh::default(), FlatMesh::default()];
+    for t in m.0.as_chunks::<3>().0 {
+        for (k, side) in out.iter_mut().enumerate() {
+            let over = |v: &([f32; 3], [f32; 3])| if k == 0 { y - v.0[1] } else { v.0[1] - y };
+            // (What lies right in the plane is under it.)
+            if !t.iter().any(|v| over(v) > 0.0) && (k == 1 || t.iter().any(|v| over(v) < 0.0)) {
+                continue;
+            }
+            let mut left = Vec::with_capacity(4);
+            for (i, a) in t.iter().enumerate() {
+                let b = &t[(i + 1) % 3];
+                let (p, q) = (over(a), over(b));
+                if p >= 0.0 {
+                    left.push(*a);
+                }
+                if p * q < 0.0 {
+                    let mid = |a: [f32; 3], b: [f32; 3]| Vec3::from(a).lerp(b.into(), p / (p - q)).to_array();
+                    left.push((mid(a.0, b.0), mid(a.1, b.1)));
+                }
+            }
+            side.0.extend((2..left.len()).flat_map(|i| [left[0], left[i - 1], left[i]]));
+        }
+    }
+    out
+}
+
+/// Takes the coloured areas out of a bin's `mesh`: its top from the height `rim` up, and what is
+/// the surface of its `pockets`, each up to a height. (A slicer gets them as solids: see
+/// `gridplanner_geom::colour_bodies`.)
+fn split_colours(mesh: &mut FlatMesh, rim: Option<f32>, pockets: &[(&FlatMesh, f32)]) -> (FlatMesh, FlatMesh) {
+    let mut lining = FlatMesh::default();
+    if !pockets.is_empty() {
+        let at = |t: &[([f32; 3], [f32; 3]); 3]| t.map(|v| v.0.map(f32::to_bits));
+        let of: HashMap<_, f32> =
+            pockets.iter().flat_map(|(m, to)| m.0.as_chunks::<3>().0.iter().map(move |t| (at(t), *to))).collect();
+        let mut rest = Vec::with_capacity(mesh.0.len());
+        for t in mesh.0.as_chunks::<3>().0 {
+            match of.get(&at(t)) {
+                Some(to) => {
+                    let [under, over] = split_at(&FlatMesh(t.to_vec()), *to);
+                    lining.0.extend(under.0);
+                    rest.extend(over.0);
+                }
+                None => rest.extend(t),
+            }
+        }
+        mesh.0 = rest;
+    }
+    let mut top = FlatMesh::default();
+    if let Some(y) = rim {
+        [*mesh, top] = split_at(mesh, y);
+    }
+    (top, lining)
 }
 
 /// Puts the triangles first that make the floor inside a bin `units` tall: what faces up in the
@@ -853,7 +916,8 @@ impl View3d {
             let codes = std::array::from_fn(|k| if ext[k] > 0.0 { b.edges[k].code() } else { String::new() });
             let fillet = plan.print.fillet;
             let texts: Vec<LabelText> = shell.tabs.iter().map(|t| t.text).collect();
-            let cuts = cuts_key(&shell.pockets, &shell.tabs);
+            let colours = b.colours_built();
+            let cuts = cuts_key(&shell.pockets, &shell.tabs, &colours);
             if s.editing == Some(b.id) {
                 self.typed.1 += dt;
                 if self.typed.0 != texts {
@@ -872,13 +936,20 @@ impl View3d {
                 let items = ItemKind::ALL.into_iter().flat_map(|k| shell.items(k).iter().map(move |it| (k, *it)));
                 let items = items.map(|(k, it)| (k, it, FlatMesh::new(&of(k, &it)))).collect();
                 let pocket = |i| FlatMesh::new(&gridplanner_geom::pocket_surface(&m, &fp, ext, &shell, h, i));
-                let pockets = (0..shell.pockets.len()).map(pocket).collect();
+                let pockets: Vec<FlatMesh> = (0..shell.pockets.len()).map(pocket).collect();
                 let lines = bin_lines(&m, h);
                 let (m, floors) = split_letters(m, h);
                 let edges = unlettered(lines, &floors);
                 let mut mesh = FlatMesh::soft(&m);
+                let lined: Vec<(&FlatMesh, f32)> = (pockets.iter().zip(&shell.pockets))
+                    .filter_map(|(m, q)| Some((m, gridplanner_geom::lined_to(q, h, fillet, colours.pocket?) as f32)))
+                    .collect();
+                let rim = colours.rim.map(|r| (h as f64 * UNIT + LIP - r.height) as f32);
+                let (rim, mut lining) = split_colours(&mut mesh, rim, &lined);
                 let floor = floor_first(&mut mesh, h);
-                BinMesh { mesh, floor, letters: FlatMesh::new(&floors), edges, items, pockets, size, origin }
+                let lining_floor = floor_first(&mut lining, h);
+                let letters = FlatMesh::new(&floors);
+                BinMesh { mesh, floor, letters, rim, lining, lining_floor, edges, items, pockets, size, origin }
             };
             let sizing = cfg!(target_arch = "wasm32") && resizing.is_some_and(|(id, _)| id == b.id);
             // Nor is it built for every letter typed on a tab.
@@ -893,6 +964,18 @@ impl View3d {
                 sc.mesh_scaled(&m.mesh, place.0, fit, lit(base));
                 sc.mesh_scaled(&m.letters, place.0, fit, lit(mix(base, [0.0, 0.0, 0.0, 1.0], LETTERS)));
                 sc.cover(from, m.floor.0, m.floor.1);
+                let filament = |f: u8| {
+                    let c = crate::filament_colour(f);
+                    lit(if bad { mix(c, st.bad, st.bad_mix) } else { c })
+                };
+                if let Some(l) = colours.pocket {
+                    let from = sc.mark();
+                    sc.mesh_scaled(&m.lining, place.0, fit, filament(l.filament));
+                    sc.cover(from, m.lining_floor.0, m.lining_floor.1);
+                }
+                if let Some(r) = colours.rim {
+                    sc.mesh_scaled(&m.rim, place.0, fit, filament(r.filament));
+                }
                 if editing.is_none() {
                     if selected {
                         if bad {
@@ -1246,5 +1329,48 @@ mod tests {
         std::panic::set_hook(Box::new(|_| {}));
         meshes.get(id, key(3), false, || panic!("no such bin"));
         wait(&mut meshes, 3);
+    }
+}
+
+#[cfg(test)]
+mod colour_tests {
+    use gridplanner_core::Print;
+
+    use super::*;
+
+    fn area(m: &FlatMesh) -> f32 {
+        let of = |t: &[([f32; 3], [f32; 3]); 3]| {
+            let [a, b, c] = t.map(|v| Vec3::from(v.0));
+            (b - a).cross(c - a).length() / 2.0
+        };
+        m.0.as_chunks::<3>().0.iter().map(of).sum()
+    }
+
+    /// Splitting a bin's surface by colour loses none of it, and puts each part where it goes.
+    #[test]
+    fn colours_split_a_surface_whole() {
+        let mut s = State::default();
+        super::super::scene_editor_pliers(&mut s);
+        let plan = s.plan();
+        let b = &plan.bins[0];
+        let (fp, fillet) = (plan.footprint(b), Print::FILLET);
+        let straight = [EdgeProfile::Straight; 4];
+        let m =
+            gridplanner_geom::bin_filleted(b.w as u32, b.d as u32, b.h, [0.0; 4], &straight, &[], &b.inside, fillet);
+        let pocket = FlatMesh::new(&gridplanner_geom::pocket_surface(&m, &fp, [0.0; 4], &b.inside, b.h, 0));
+        let whole = FlatMesh::soft(&m);
+        let [top, floor, _] = b.inside.pockets[0].levels(b.h);
+        // Heights with corners right on them, and one with none.
+        for to in [top, floor, floor + fillet, floor + 3.3] {
+            for rim in [b.h as f64 * UNIT, b.h as f64 * UNIT + 1.7] {
+                let mut rest = whole.clone();
+                let (high, lining) = split_colours(&mut rest, Some(rim as f32), &[(&pocket, to as f32)]);
+                let sum = area(&rest) + area(&high) + area(&lining);
+                assert!((sum / area(&whole) - 1.0).abs() < 1e-4, "{to} {rim}: {sum} of {}", area(&whole));
+                assert!(!lining.0.is_empty() && lining.0.iter().all(|v| v.0[1] <= to as f32 + 1e-4));
+                assert!(!high.0.is_empty() && high.0.iter().all(|v| v.0[1] >= rim as f32 - 1e-4));
+                assert!(rest.0.iter().all(|v| v.0[1] <= rim as f32 + 1e-4));
+            }
+        }
     }
 }

@@ -87,13 +87,25 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
   autosaved becomes the first project, "Drawer".
 - Undo / redo (⌘Z / ⇧⌘Z; per project, not across switches), plan files (versioned JSON; format 2 adds
   bin insides, 3 extensions into partial cells, 4 shaped bins, 5 print settings, 6 edge profiles, 7
-  the corner fillet, 8 tabs and scoops anywhere, 9 tool pockets, 10 label text, 11 text turned; older plans still open).
+  the corner fillet, 8 tabs and scoops anywhere, 9 tool pockets, 10 label text, 11 text turned, 12 colours;
+  older plans still open).
+- Colours: under **Filaments** in a bin's panel, its top edge (the last 0.6, 1, 2 or 4.4 mm) and its tool
+  pockets (the floor, or floor and walls, 0.8 mm deep) can each print in filament 1–4; the rest is
+  filament 1. **Use for every bin** copies them to the whole drawer. In the 3MF each coloured area is a
+  part of its bin with that filament number, so in the slicer you click the part and pick any filament.
+  Put together the parts are the one-colour bin exactly, so fit doesn't change. The STLs are one colour.
+  A plate that changes filament keeps a square clear for the slicer's prime tower; coloured bins share
+  plates so that few need one. A bin too big to leave that room is flagged: turn the tower off for it.
 - Export kit (⇧⌘E): pick **STL zip**, **3MF project** or **Both** in the Kit panel.
   - The STL zip has one STL per baseplate piece and per bin size, a pin-fit test, and `parts-list.txt`.
   - The 3MF is a Bambu Studio / OrcaSlicer project with every part, in its quantity, packed onto named
     plates the size of your printer's bed (5 mm between parts, quarter turns allowed, fewest plates,
     tall parts grouped). Objects are named as in the parts list. On the A1/P1/X1 preset parts keep clear
     of the P1/X1 front-left exclusion zone when they can; a full 252 × 252 baseplate piece can't.
+  - For the Creator 5 Pro, A1 mini (PLA, PETG) and MK4 the 3MF names the slicer's own printer, 0.20 mm
+    process and filament profiles. OrcaSlicer and Flash Studio need that to keep the plates: without it
+    they pile every part round the first one. The A1/P1/X1 preset is several printers and a custom one
+    has no name, so for those pick the printer in the slicer and arrange.
   - "Both" is one zip holding the STLs, the parts list and `gridplanner-kit.3mf`.
 - Open in slicer (⌘P, desktop on macOS): **Open in <slicer> ▾** in the Kit panel writes the 3MF to
   `$TMPDIR/GridPlanner/<project>-kit.3mf` and opens it with `open -a`. Flash Studio, OrcaSlicer and
@@ -101,8 +113,7 @@ Status: early development (slice 4: 3MF plates, print totals, share links and th
   Slicers are found by bundle ID (Spotlight, then /Applications and ~/Applications). The default is
   the one picked last (kept in `settings.json` beside the project library), else the printer maker's
   own, else Flash Studio, OrcaSlicer, Bambu Studio, PrusaSlicer, Cura. With none installed it offers
-  Save 3MF Project… instead. Kits older than a day are cleared from that folder. The slicer uses its
-  own printer, filament and process presets, so pick the plan's printer there. The web build
+  Save 3MF Project… instead. Kits older than a day are cleared from that folder. The web build
   downloads the kit as before. `cargo run -p gridplanner --example open_in_slicer -- [plan.json]
   [flashstudio|orca|bambu|prusa|cura]` does the same without the UI.
 - Print totals: the Kit panel and `parts-list.txt` list each plate with its parts, filament and rough

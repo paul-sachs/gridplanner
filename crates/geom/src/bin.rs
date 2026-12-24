@@ -4,7 +4,7 @@
 
 use gridplanner_core::{
     Axis, DIVIDER_T, Divider, EDGE_BASE, EdgeProfile, Facing, Footprint, INSIDE_DROP, INSIDE_MIN_UNITS, Inside, LIP,
-    PITCH, Print, StopKind, UNIT, WallItem, WallRun,
+    PITCH, Pocket, Print, StopKind, UNIT, WallItem, WallRun,
 };
 
 use boolmesh::prelude::{OpType, compute_boolean};
@@ -748,7 +748,7 @@ fn filleted_divider(rect: [f64; 4], axis: Axis, rf: f64, z0: f64, z1: f64) -> Me
 
 /// The cells a bin covers, partial cells included, [x0, y0, x1, y1] mm about its whole cells'
 /// centre.
-fn footprint(gx: u32, gy: u32, ext: [f64; 4]) -> [f64; 4] {
+pub(crate) fn footprint(gx: u32, gy: u32, ext: [f64; 4]) -> [f64; 4] {
     let (hw, hd) = (gx.max(1) as f64 * PITCH / 2.0, gy.max(1) as f64 * PITCH / 2.0);
     let ext = ext.map(|e| e.max(0.0));
     [-hw - ext[0], -hd - ext[1], hw + ext[2], hd + ext[3]]
@@ -1176,8 +1176,13 @@ fn sunk(inside: &Inside, units: u32, o: [f64; 2], fillet: f64) -> Option<Vec<Sun
                 cut = cut.union(&r);
             }
             let fingers = p.finger_rings().iter().fold(Region::default(), |a, r| a.union(&Region::ring(&moved(r))));
-            Sunk { cut, floor, deeper: vec![(finger, fingers)], fillet: fillet.min((2.0 * p.clearance).max(0.5)) }
+            Sunk { cut, floor, deeper: vec![(finger, fingers)], fillet: pocket_fillet(p, fillet) }
         })
         .collect();
     Some(out)
+}
+
+/// The largest fillet round a pocket's floor (see [`sunk`]).
+pub(crate) fn pocket_fillet(p: &Pocket, fillet: f64) -> f64 {
+    fillet.min((2.0 * p.clearance).max(0.5))
 }
