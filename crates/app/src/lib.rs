@@ -15,9 +15,9 @@ mod view3d;
 mod web;
 
 use gridplanner_core::{
-    Axis, BIN_REST_Z, Bin, Divider, DividerGrid, Drawer, Editor, FINGER_DS, Footprint, ItemKind, LIP, LONG_LINK,
-    LabelText, PITCH, POCKET_CLEARANCES, POCKET_DEPTH_MIN, Pad, Placement, Plan, Pocket, Print, Printer, UNIT, Units,
-    WallItem, from_link, session_from_json, session_to_json, share_link,
+    Axis, BIN_REST_Z, Bin, Colours, Divider, DividerGrid, Drawer, Editor, FINGER_DS, Footprint, ItemKind, LIP,
+    LONG_LINK, LabelText, Lining, PITCH, POCKET_CLEARANCES, POCKET_DEPTH_MIN, Pad, Placement, Plan, Pocket, Print,
+    Printer, Rim, UNIT, Units, WallItem, from_link, session_from_json, session_to_json, share_link,
 };
 use gridplanner_render3d::{Camera, MAX_PITCH, MIN_PITCH, Preset, Vec3, ray_plane_y};
 use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, TextEdit, Tx, el};
@@ -59,6 +59,13 @@ pub const MAX_DIST: f32 = 6000.0;
 
 /// Bin colours (sRGB), indexed by `Bin::color`: the theme's palette.
 pub const COLORS: [[f32; 4]; 8] = gridplanner_render3d::SceneStyle::BLUEPRINT.bins;
+
+/// What filament `f` (from 1) is shown as, sRGB.
+pub fn filament_colour(f: u8) -> [f32; 4] {
+    let c = gridplanner_core::FILAMENT_COLOURS[(f.max(1) as usize - 1) % gridplanner_core::FILAMENT_COLOURS.len()];
+    let v = |shift: u32| (c >> shift & 0xFF) as f32 / 255.0;
+    [v(16), v(8), v(0), 1.0]
+}
 
 /// A length for a dimension line: at most one decimal, "83.5", "472".
 pub fn fmt_dim(v: f64) -> String {
@@ -858,6 +865,54 @@ impl State {
         } else {
             self.bump();
         }
+    }
+
+    /// Changes which filaments the selected bin prints in, as one undoable step.
+    pub fn set_colours(&mut self, f: impl FnOnce(&mut Colours)) {
+        let Some(id) = self.selected else { return };
+        self.ed.edit(|p| {
+            if let Some(b) = p.bins.iter_mut().find(|b| b.id == id) {
+                f(&mut b.colours);
+            }
+        });
+        self.bump();
+    }
+
+    /// Prints the selected bin's top in filament `f`; 1 is its body's, so none of its own.
+    pub fn set_rim(&mut self, f: u8) {
+        self.set_colours(|c| {
+            let height = c.rim.map_or(Rim::HEIGHT, |r| r.height);
+            c.rim = (f > 1).then_some(Rim { filament: f, height });
+        });
+    }
+
+    /// Steps the height of its coloured top through those there are.
+    pub fn step_rim(&mut self, up: bool) {
+        self.set_colours(|c| {
+            let Some(r) = &mut c.rim else { return };
+            let next = if up {
+                Rim::HEIGHTS.into_iter().find(|h| *h > r.height + 1e-6)
+            } else {
+                Rim::HEIGHTS.into_iter().rev().find(|h| *h < r.height - 1e-6)
+            };
+            r.height = next.unwrap_or(r.height);
+        });
+    }
+
+    /// Prints its pockets' surface in filament `f`, as `set_rim`.
+    pub fn set_lining(&mut self, f: u8) {
+        self.set_colours(|c| {
+            let walls = c.pocket.is_some_and(|l| l.walls);
+            c.pocket = (f > 1).then_some(Lining { filament: f, walls });
+        });
+    }
+
+    /// Gives every bin the selected one's filaments, as one undoable step.
+    pub fn colours_to_all(&mut self) {
+        let Some(c) = self.selected.and_then(|id| self.plan().bin(id)).map(|b| b.colours) else { return };
+        self.ed.edit(|p| p.bins.iter_mut().for_each(|b| b.colours = c));
+        self.status = Some(format!("Set the filaments of all {} bins", self.plan().bins.len()));
+        self.bump();
     }
 
     /// Whether the bin editor is looking straight down.
@@ -1849,6 +1904,40 @@ fn scene_editor_pliers(s: &mut State) {
     s.bin_view(false);
 }
 
+/// The pliers' bin, its top in one filament and its pocket in another.
+fn scene_editor_colours(s: &mut State) {
+    scene_editor_pliers(s);
+    s.set_rim(2);
+    s.set_lining(3);
+    s.pocket = None;
+    s.status = None;
+}
+
+/// A drawer of bins with coloured tops, one of them picked, and a pocket with its floor coloured.
+fn scene_colours(s: &mut State) {
+    scene_editor_pliers(s);
+    s.set_lining(3);
+    s.stop_editing();
+    let mut plan = s.plan().clone();
+    plan.drawer = Drawer { width: 472.0, depth: 300.0, height: 90.0, have_baseplate: true, ..Drawer::default() };
+    let rim = |filament, height| Some(Rim { filament, height });
+    for (x, y, w, d, h, color, top) in [
+        (5, 0, 2, 2, 6, 1, rim(4, 4.4)),
+        (7, 0, 2, 1, 4, 2, rim(2, 1.0)),
+        (9, 0, 2, 2, 3, 3, None),
+        (7, 1, 2, 2, 4, 4, rim(2, 2.0)),
+        (5, 2, 1, 3, 5, 6, rim(3, 2.0)),
+        (9, 3, 2, 2, 5, 0, rim(4, 1.0)),
+    ] {
+        let id = plan.add(x, y, w, d, h, color);
+        plan.bins.iter_mut().filter(|b| b.id == id).for_each(|b| b.colours.rim = top);
+    }
+    let last = plan.bins.last().map(|b| b.id);
+    *s = State::new(plan);
+    s.camera(Preset::Iso);
+    s.selected = last;
+}
+
 /// The wrench's bin in the drawer, from the usual angle.
 fn scene_pocket(s: &mut State) {
     scene_editor_pocket(s);
@@ -2374,6 +2463,12 @@ pub fn start() {
             ("editor-pocket-3d", scene_editor_pocket_3d),
             ("editor-pocket-bad", scene_editor_pocket_bad),
             ("editor-pliers", scene_editor_pliers),
+            ("editor-colours", scene_editor_colours),
+            ("colours", scene_colours),
+            ("export-colours", |s| {
+                scene_colours(s);
+                s.overlay = Overlay::Export;
+            }),
             ("editor-hover-bad", scene_editor_hover_bad),
             ("kit-mini", scene_kit_mini),
             ("kit-custom", scene_kit_custom),

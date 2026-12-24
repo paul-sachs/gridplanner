@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::edge::{self, EdgeProfile};
 use crate::shape::{self, Footprint, ShapeError};
 use crate::{
-    BIN_REST_Z, Drawer, FINGER_EXTRA, GridLayout, INSIDE_DROP, INSIDE_MIN_UNITS, Inside, LIP, PITCH, POCKET_DEPTH_MIN,
-    POCKET_FLOOR, POCKET_WALL, Pocket, Print, UNIT,
+    BIN_REST_Z, Colours, Drawer, FINGER_EXTRA, GridLayout, INSIDE_DROP, INSIDE_MIN_UNITS, Inside, LIP, PITCH,
+    POCKET_DEPTH_MIN, POCKET_FLOOR, POCKET_WALL, Pocket, Print, UNIT,
 };
 
 fn no_ext(e: &[bool; 4]) -> bool {
@@ -52,6 +52,10 @@ pub struct Bin {
     /// front-left corner of the bin's whole footprint, extensions included.
     #[serde(default)]
     pub inside: Inside,
+    /// What of it prints in another filament than its body (plan format 12; absent in older plans
+    /// and for bins of one colour).
+    #[serde(default, skip_serializing_if = "Colours::is_plain")]
+    pub colours: Colours,
 }
 
 impl Bin {
@@ -129,6 +133,13 @@ impl Bin {
     /// Whether the bin is tall enough for its dividers, tabs and scoops to be built.
     pub fn has_room_inside(&self) -> bool {
         self.h >= INSIDE_MIN_UNITS
+    }
+
+    /// Its colours as built: only those of what it has, and only where they aren't the body's.
+    pub fn colours_built(&self) -> Colours {
+        let pockets = self.has_room_inside() && !self.inside.pockets.is_empty();
+        let Colours { rim, pocket } = self.colours;
+        Colours { rim: rim.filter(|r| r.filament > 1), pocket: pocket.filter(|l| pockets && l.filament > 1) }
     }
 
     /// Its corner on the extended grid as a drag sees it: a bin extended into the left (front)
@@ -309,6 +320,7 @@ impl Plan {
         for i in 0..self.bins.len() {
             let fp = self.footprint(&self.bins[i]);
             self.bins[i].inside.migrate(&fp);
+            self.bins[i].colours.tidy();
         }
     }
 
@@ -500,6 +512,7 @@ impl Plan {
             edges: Default::default(),
             off: off.to_vec(),
             inside: Inside::default(),
+            colours: Colours::default(),
         };
         b.fit_off();
         b.z = self.rest_level_of(&b);
@@ -528,6 +541,7 @@ impl Plan {
             edges: Default::default(),
             off: off.to_vec(),
             inside: Inside::default(),
+            colours: Colours::default(),
         };
         (0..=g.rows - d).flat_map(|y| (0..=g.cols - w).map(move |x| (x, y))).find(|&(x, y)| {
             let b = probe(x, y);

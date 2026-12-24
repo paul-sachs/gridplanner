@@ -8,8 +8,8 @@ use std::io::{Read, Write};
 #[cfg(not(target_arch = "wasm32"))]
 use gridplanner_core::from_json;
 use gridplanner_core::{
-    Bin, DividerGrid, EDGE_KINDS, EdgeProfile, ExportFormat, Issue, ItemKind, LABEL_MAX, Material, PITCH, Pad, Plan,
-    PlateLayout, Print, Printer, Thumb, UNIT, Units, WallItem, to_json,
+    Bin, Colours, DividerGrid, EDGE_KINDS, EdgeProfile, ExportFormat, FILAMENTS, Issue, ItemKind, LABEL_MAX, Material,
+    PITCH, Pad, Plan, PlateLayout, Print, Printer, Thumb, UNIT, Units, WallItem, to_json,
 };
 use gridplanner_geom::{PartKind, Plate, PrintSummary, filament_weight, fmt_minutes, footprint};
 use rune::tok::type_;
@@ -765,6 +765,7 @@ fn inspector(s: &State, u: UiTheme, b: &Bin, max_h: f32) -> El {
             );
         }
         c = c.child(sep(u).my(8.0)).child(pockets_section(s, u, plan, b));
+        c = c.child(sep(u).my(8.0)).child(colours_section(u, plan, b));
         if !b.has_room_inside() {
             c = c.child(note(u, "Dividers, label tabs, scoops and pockets need a bin 2u or taller.").mt(6.0));
         }
@@ -774,7 +775,9 @@ fn inspector(s: &State, u: UiTheme, b: &Bin, max_h: f32) -> El {
     if !edges.is_empty() {
         c = c.child(note(u, &format!("Floating: {edges}")).mt(4.0));
     }
-    c.child(bin_status(u, plan, b)).child(note(u, &inside_summary(b)).mt(4.0)).child(
+    c = c.child(bin_status(u, plan, b)).child(note(u, &inside_summary(b)).mt(4.0));
+    c = c.child(sep(u).my(10.0)).child(colours_section(u, plan, b));
+    c.child(
         row()
             .key("edit-bin")
             .w_full()
@@ -946,6 +949,84 @@ fn pockets_section(s: &State, u: UiTheme, plan: &Plan, b: &Bin) -> El {
         c = c.child(
             text(format!("✕ Cut short: {}", e.message())).key("pocket-bad").font(SMALL).color(u.bad).mt(4.0).wrap(),
         );
+    }
+    c
+}
+
+/// What the bin prints in: its top's filament and height and, if it has pockets, theirs. Filament 1
+/// is the bin's own, shown in its colour.
+fn colours_section(u: UiTheme, plan: &Plan, b: &Bin) -> El {
+    let units = plan.drawer.units;
+    let pick = |key: &str, what: &str, now: u8, set: fn(&mut State, u8)| {
+        let mut r = row()
+            .key(key.to_string())
+            .w_full()
+            .h(30.0)
+            .gap(3.0)
+            .center_y()
+            .child(text(what.to_string()).font(type_::BODY).color(u.muted).grow(1.0));
+        for f in 1..=FILAMENTS {
+            let on = f == now;
+            let c = if f == 1 { COLORS[b.color as usize % COLORS.len()] } else { crate::filament_colour(f) };
+            let pale = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11 > 0.5;
+            let ink = if pale { [0.05, 0.08, 0.12, 1.0] } else { [1.0; 4] };
+            // A ring round the one it has, clear of it so it shows on a swatch of any colour.
+            r = r.child(
+                el().key(format!("{key}-{f}"))
+                    .size(26.0, 26.0)
+                    .center()
+                    .radius(7.0)
+                    .border(2.0, if on { u.text } else { Color::TRANSPARENT })
+                    .focusable(true)
+                    .label(if f == 1 { format!("{what}: same as the bin") } else { format!("{what}: filament {f}") })
+                    .help(if f == 1 { "Same as the bin".to_string() } else { format!("Filament {f}") })
+                    .checked(on)
+                    .on_press(move |s: &mut State| set(s, f))
+                    .child(
+                        el().key("fill")
+                            .size(18.0, 18.0)
+                            .center()
+                            .radius(4.0)
+                            .fill(crate::theme::from_srgb(c))
+                            .border(1.0, u.chip_line)
+                            .child(text(f.to_string()).font(SMALL).color(crate::theme::from_srgb(ink)).a11y_hidden()),
+                    ),
+            );
+        }
+        r
+    };
+    let Colours { rim, pocket } = b.colours_built();
+    let mut c = col().key("colours").w_full().gap(2.0).child(caps(u, "Filaments").mb(2.0));
+    c = c.child(pick("rim", "Top", rim.map_or(1, |r| r.filament), State::set_rim));
+    if let Some(r) = rim {
+        let height = format!("{} {}", fmt_len(r.height, units), units.suffix());
+        c = c.child(stepper(u, "rim-height", "Top height", height, |s| s.step_rim(false), |s| s.step_rim(true)));
+    }
+    if b.has_room_inside() && !b.inside.pockets.is_empty() {
+        c = c.child(pick("lining", "Pockets", pocket.map_or(1, |l| l.filament), State::set_lining));
+        if let Some(l) = pocket {
+            let part = |key: &str, label: &str, walls: bool| {
+                segment(u, key, label, l.walls == walls).on_press(move |s: &mut State| {
+                    s.set_colours(|c| {
+                        if let Some(l) = &mut c.pocket {
+                            l.walls = walls;
+                        }
+                    })
+                })
+            };
+            let parts = vec![part("lining-floor", "Floor", false), part("lining-walls", "Floor + walls", true)];
+            c = c.child(row().key("lining-part").w_full().center_y().justify_end().child(segmented(u, "part", parts)));
+        }
+    }
+    if rim.is_some() || pocket.is_some() {
+        c = c.child(note(u, "Each colour is its own part in the slicer. Pick any filament for it there.").mt(4.0));
+        if plan.bins.iter().any(|o| o.colours != b.colours) {
+            c = c.child(
+                button(u, "colours-all", "Use for every bin", true)
+                    .mt(4.0)
+                    .on_press(|s: &mut State| s.colours_to_all()),
+            );
+        }
     }
     c
 }
@@ -2187,9 +2268,15 @@ fn export_foot(s: &State, u: UiTheme) -> El {
     let printer = s.plan().drawer.printer.name();
     let default = s.default_slicer();
     let hint = match default {
+        Some(f)
+            if f.slicer().plates
+                && gridplanner_geom::names_printer(&s.plan().drawer.printer, s.plan().print.material) =>
+        {
+            format!("Opens the 3MF in {}, set to the {printer}. Pick your filaments there", f.slicer().name)
+        }
         Some(f) if f.slicer().plates => {
             format!(
-                "Opens the 3MF in {}. Pick the {printer} there: the plates are laid out for its bed",
+                "Opens the 3MF in {}. Pick the {printer} there, then Arrange: it may not keep the plates",
                 f.slicer().name
             )
         }
@@ -2561,6 +2648,15 @@ fn plate_row(u: UiTheme, sum: &PrintSummary, i: usize, plate: &Plate) -> El {
                 .fill(colour),
         );
     }
+    if let Some(t) = plate.tower {
+        thumb = thumb.child(
+            el().key("tower")
+                .absolute(t.min[0] as f32 * k, bh - (t.min[1] + t.size) as f32 * k)
+                .size(t.size as f32 * k, t.size as f32 * k)
+                .radius(1.0)
+                .border(1.0, u.muted),
+        );
+    }
     let (g, _) = filament_weight(plate.filament_mm3, &sum.print);
     let time = plate.minutes.map_or("time unknown".to_string(), |m| format!("~{}", fmt_minutes(m)));
     let mut info = col()
@@ -2570,6 +2666,14 @@ fn plate_row(u: UiTheme, sum: &PrintSummary, i: usize, plate: &Plate) -> El {
         .child(text(format!("{}. {}", i + 1, plate.name)).key("name").font(type_::LABEL).color(u.text).wrap())
         .child(note(u, &sum.plate_contents(plate)))
         .child(note(u, &format!("{g:.0} g · {time} · {} mm tall", gridplanner_core::fmt_mm(plate.height))));
+    if plate.filaments.len() > 1 {
+        let f: Vec<String> = plate.filaments.iter().map(|f| f.to_string()).collect();
+        info = info.child(note(u, &format!("Filaments {} · prime tower not counted", f.join(", "))));
+    }
+    if plate.lacks_tower() {
+        let what = "No room for a prime tower: turn it off in the slicer.";
+        info = info.child(text(what).key("no-tower").font(type_::LABEL).color(u.bad).wrap());
+    }
     if plate.oversize {
         info = info.child(text("A part is larger than the bed.").font(type_::LABEL).color(u.bad).wrap());
     } else if plate.in_exclusion {

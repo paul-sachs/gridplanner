@@ -6,7 +6,7 @@ use std::fmt::Write;
 use gridplanner_core::{EdgeProfile, PITCH, Plan, PlateLayout, fmt_mm};
 
 use crate::plates::{PartKind, PartStats, PrintSummary, part_specs, summary_of};
-use crate::{Mesh, pin_fit_test, pin_positions};
+use crate::{Body, Mesh, pin_fit_test, pin_positions};
 
 /// File name of the 3MF project inside a zip, and its suggested name on its own.
 pub const PROJECT_NAME: &str = "gridplanner-kit.3mf";
@@ -19,6 +19,8 @@ pub struct Kit {
     /// The parts on plates, with totals; meshes[k] is summary.parts[k].
     pub summary: PrintSummary,
     pub meshes: Vec<Mesh>,
+    /// bodies[k] is summary.parts[k] cut up by filament; empty for a part of one colour.
+    pub bodies: Vec<Vec<Body>>,
 }
 
 impl Kit {
@@ -36,7 +38,7 @@ impl Kit {
 
     /// The Bambu Studio / OrcaSlicer project, every part on its plate.
     pub fn three_mf(&self) -> Vec<u8> {
-        crate::three_mf(&self.summary, &self.meshes, "GridPlanner kit")
+        crate::three_mf(&self.summary, &self.meshes, &self.bodies, "GridPlanner kit")
     }
 
     pub fn parts_list(&self) -> &str {
@@ -48,6 +50,11 @@ impl Kit {
 pub fn kit(plan: &Plan) -> Kit {
     let (layout, parts) = part_specs(plan);
     let meshes: Vec<Mesh> = parts.iter().map(|p| p.mesh()).collect();
+    let bodies: Vec<Vec<Body>> = parts.iter().zip(&meshes).map(|(p, m)| p.bodies(m).unwrap_or_default()).collect();
+    let uncut: Vec<String> = (parts.iter().zip(&bodies))
+        .filter(|(p, b)| p.is_coloured() && b.is_empty())
+        .map(|(p, _)| p.name.clone())
+        .collect();
     let g = layout.grid;
     let d = &plan.drawer;
     let mut files = Vec::new();
@@ -90,6 +97,12 @@ pub fn kit(plan: &Plan) -> Kit {
         let _ = writeln!(list, "  {} × {name:<20} {}", p.count, p.detail);
         files.push((name, m.stl(&format!("bin {}", p.name))));
     }
+    if parts.iter().any(|p| p.is_coloured()) {
+        let _ = writeln!(
+            list,
+            "  Colours are in the 3MF project only: each coloured area is a part of its bin, set to the filament\n  listed (the rest is filament 1). Pick any filament for it in the slicer. The STLs are one colour."
+        );
+    }
     if plan.bins.iter().any(|b| !b.has_room_inside() && !b.inside.is_plain()) {
         let _ = writeln!(list, "  (Bins under 2u are too short for dividers, tabs or scoops and are built plain.)");
     }
@@ -106,7 +119,7 @@ pub fn kit(plan: &Plan) -> Kit {
         .flat_map(|b| plan.edge_notes(b).into_iter().map(move |n| format!("Bin {}: {n}", b.id)))
         .collect();
     let labels = crate::label_problems(plan);
-    if !issues.is_empty() || !edge_notes.is_empty() || !labels.is_empty() {
+    if !issues.is_empty() || !edge_notes.is_empty() || !labels.is_empty() || !uncut.is_empty() {
         let _ = writeln!(list, "\nWarnings:");
         for i in issues {
             let _ = writeln!(list, "  - {}", i.message(plan));
@@ -117,9 +130,12 @@ pub fn kit(plan: &Plan) -> Kit {
         for (id, text, why) in labels {
             let _ = writeln!(list, "  - Bin {id}: the label “{text}” is left off. {}", why.message());
         }
+        for name in uncut {
+            let _ = writeln!(list, "  - {name} couldn't be split by colour, so it is one colour.");
+        }
     }
     files.insert(0, ("parts-list.txt".to_string(), list.into_bytes()));
-    Kit { layout, files, summary, meshes }
+    Kit { layout, files, summary, meshes, bodies }
 }
 
 /// A bin's file name without extension: "bin-2x1x3", or "bin-2x1x3-r9-b26" when it extends

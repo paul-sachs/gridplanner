@@ -5,11 +5,11 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
 use gridplanner_core::{
-    EdgeProfile, Facing, Footprint, GridLayout, Inside, ItemKind, LIP, Piece, Pins, Plan, PlateLayout, Print, Printer,
-    Turn, UNIT, WallItem, fmt_mm, shape_kind,
+    Colours, EdgeProfile, Facing, Footprint, GridLayout, Inside, ItemKind, LIP, Piece, Pins, Plan, PlateLayout, Print,
+    Printer, Turn, UNIT, WallItem, fmt_mm, shape_kind,
 };
 
-use crate::{Mesh, bin_filleted, piece, pin_fit_test, pin_positions};
+use crate::{Body, Mesh, bin_filleted, colour_bodies, piece, pin_fit_test, pin_positions};
 
 /// Space kept between the bed's edge and any part, mm (as Printer::usable).
 pub const PLATE_EDGE: f64 = 2.0;
@@ -50,6 +50,7 @@ enum Source {
         off: Vec<[i32; 2]>,
         inside: Inside,
         fillet: f64,
+        colours: Colours,
     },
 }
 
@@ -88,9 +89,34 @@ impl PartSpec {
                 m.translate([-lo[0], -lo[1], -lo[2]])
             }
             Source::PinTest(pins) => pin_fit_test(pins).0,
-            Source::Bin { w, d, h, ext, edges, off, inside, fillet } => {
+            Source::Bin { w, d, h, ext, edges, off, inside, fillet, .. } => {
                 bin_filleted(*w, *d, *h, *ext, edges, off, inside, *fillet)
             }
+        }
+    }
+
+    /// Whether some of it prints in another filament than the rest.
+    pub fn is_coloured(&self) -> bool {
+        matches!(&self.source, Source::Bin { colours, .. } if !colours.is_plain())
+    }
+
+    /// The filaments it prints in, lowest first.
+    pub fn filaments(&self) -> Vec<u8> {
+        let mut f = vec![1];
+        if let Source::Bin { colours, .. } = &self.source {
+            f.extend(colours.filaments().into_iter().filter(|&n| n > 1));
+        }
+        f
+    }
+
+    /// `mesh`, this part's, cut up by filament (see [`colour_bodies`]). None for a part of one
+    /// colour, or if it can't be cut.
+    pub fn bodies(&self, mesh: &Mesh) -> Option<Vec<Body>> {
+        match &self.source {
+            Source::Bin { w, d, h, ext, inside, fillet, colours, .. } if !colours.is_plain() => {
+                colour_bodies(mesh, *w, *d, *h, *ext, inside, *fillet, colours)
+            }
+            _ => None,
         }
     }
 }
@@ -127,7 +153,7 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
     // built).
     // Edge profiles count only on extended sides; their codes ("c45") key them.
     type Key = (i32, i32, u32, [i64; 4], [String; 4], Vec<[i32; 2]>);
-    let mut bins: Vec<(Key, Inside, usize, [EdgeProfile; 4])> = Vec::new();
+    let mut bins: Vec<(Key, Inside, Colours, usize, [EdgeProfile; 4])> = Vec::new();
     for b in &plan.bins {
         let inside = if b.has_room_inside() { b.inside.clone() } else { Inside::default() };
         let mut inside = Inside { grid: Default::default(), ..inside };
@@ -137,14 +163,15 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
         let edges: [EdgeProfile; 4] =
             std::array::from_fn(|k| if ext[k] > 0 { b.edges[k] } else { EdgeProfile::Straight });
         let key = (b.w, b.d, b.h, ext, edges.map(|e| e.code()), b.off.clone());
-        match bins.iter_mut().find(|(k, i, _, _)| *k == key && *i == inside) {
-            Some(e) => e.2 += 1,
-            None => bins.push((key, inside, 1, edges)),
+        let colours = b.colours_built();
+        match bins.iter_mut().find(|(k, i, c, ..)| *k == key && *i == inside && *c == colours) {
+            Some(e) => e.3 += 1,
+            None => bins.push((key, inside, colours, 1, edges)),
         }
     }
     bins.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.dividers.len().cmp(&b.1.dividers.len())));
     let mut names: HashSet<String> = HashSet::new();
-    for ((w, dd, h, ext, _, off), inside, n, edges) in bins {
+    for ((w, dd, h, ext, _, off), inside, colours, n, edges) in bins {
         let ext = ext.map(|e| e as f64 / 100.0);
         let mut tags = Vec::new();
         let mut words = Vec::new();
@@ -225,6 +252,16 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
                 if fingers == 1 { "" } else { "s" }
             ));
         }
+        if let Some(r) = colours.rim {
+            words.push(format!("top {} mm in filament {}", fmt_mm(r.height), r.filament));
+        }
+        if let Some(l) = colours.pocket {
+            let of = if l.walls { "pocket" } else { "pocket floor" };
+            words.push(format!("{of} in filament {}", l.filament));
+        }
+        if !colours.is_plain() {
+            tags.push("colour".to_string());
+        }
         let mut stem = crate::bin_name_edges(w, dd, h, ext, &edges);
         if let Some(k) = kind {
             stem = format!("{stem}-{k}");
@@ -253,7 +290,17 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
             kind: PartKind::Bin,
             count: n,
             detail: format!("{w} × {dd} cells, {h} units ({:.0} mm + {LIP} mm lip){extra}", h as f64 * UNIT),
-            source: Source::Bin { w: w as u32, d: dd as u32, h, ext, edges, off, inside, fillet: plan.print.fillet },
+            source: Source::Bin {
+                w: w as u32,
+                d: dd as u32,
+                h,
+                ext,
+                edges,
+                off,
+                inside,
+                fillet: plan.print.fillet,
+                colours,
+            },
         });
     }
     (layout, out)
@@ -512,9 +559,52 @@ pub struct Plate {
     pub oversize: bool,
     /// A part reaches into the bed's exclusion zone (it can't fit beside it).
     pub in_exclusion: bool,
+    /// The filaments its parts print in, lowest first.
+    pub filaments: Vec<u8>,
+    /// Room kept for the slicer's prime tower, if it changes filament and there is any.
+    pub tower: Option<Tower>,
     pub filament_mm3: f64,
     /// Rough print time, when the printer's speed is known.
     pub minutes: Option<f64>,
+}
+
+impl Plate {
+    /// It changes filament, but its part leaves no room for a prime tower.
+    pub fn lacks_tower(&self) -> bool {
+        self.filaments.len() > 1 && self.tower.is_none()
+    }
+}
+
+/// The square of a plate kept clear for a prime tower: the block a slicer adds beside parts of
+/// several filaments, to clean and prime each nozzle on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tower {
+    /// Its front-left corner on the bed, mm.
+    pub min: [f64; 2],
+    pub size: f64,
+}
+
+impl Tower {
+    /// Its brim, at the least, mm.
+    const BRIM: f64 = 5.0;
+
+    /// The side of a square that takes the tower of a plate `height` mm tall in `filaments`
+    /// filaments, after OrcaSlicer's estimate for a ribbed tower (the largest kind), brim included. A
+    /// Creator 5 Pro primes with less than the others.
+    fn side(filaments: usize, height: f64, printer: &Printer) -> f64 {
+        let primed = match printer {
+            Printer::FlashForgeCreator5Pro => 30.0 * 1.65,
+            _ => 45.0 * 1.5,
+        };
+        let block = (primed * filaments.saturating_sub(1) as f64 / Print::LAYER).sqrt().max(0.2 * height);
+        let ribs = 10.0 + 8.0 / 2f64.sqrt();
+        block + ribs + 2.0 * (0.08 * height).clamp(Self::BRIM, 8.0)
+    }
+
+    /// Where a slicer is to put it (`wipe_tower_x`, `wipe_tower_y`): its corner within its brim.
+    pub fn position(&self) -> [f64; 2] {
+        self.min.map(|v| v + Self::BRIM)
+    }
 }
 
 /// The kit as plates, with filament and time totals.
@@ -540,6 +630,11 @@ impl PrintSummary {
     /// Printed parts, counting every copy.
     pub fn part_count(&self) -> usize {
         self.parts.iter().map(|p| p.count).sum()
+    }
+
+    /// Whether any of it prints in more than one filament.
+    pub fn is_coloured(&self) -> bool {
+        self.parts.iter().any(|p| p.is_coloured())
     }
 
     pub fn count_of(&self, kind: PartKind) -> usize {
@@ -621,6 +716,15 @@ impl PrintSummary {
                 plate.height,
                 if plate.oversize { " (WARNING: larger than the bed)" } else { "" }
             );
+            if plate.filaments.len() > 1 {
+                let f: Vec<String> = plate.filaments.iter().map(|f| f.to_string()).collect();
+                let tower = if plate.lacks_tower() {
+                    "WARNING: no room for a prime tower, so turn it off in the slicer"
+                } else {
+                    "with room kept for a prime tower"
+                };
+                let _ = writeln!(s, "     Filaments {}, {tower}.", f.join(", "));
+            }
             if plate.in_exclusion {
                 let _ = writeln!(
                     s,
@@ -655,6 +759,9 @@ impl PrintSummary {
             }
         );
         let _ = writeln!(s, "  Assumes {}.", self.assumptions());
+        if self.is_coloured() {
+            let _ = writeln!(s, "  Prime towers and filament changes aren't counted: they add to both.");
+        }
         let _ = writeln!(
             s,
             "  Filament comes from slicing each part's mesh into 0.2 mm layers (walls, skin, infill); times from\n  a model fitted to OrcaSlicer's 0.20 mm Standard estimates (often within 10%). Your slicer has the real numbers."
@@ -689,16 +796,34 @@ pub(crate) fn summary_of(
     let mut items = Vec::new();
     for (k, p) in parts.iter().enumerate() {
         for c in 0..p.count {
-            items.push(Item { part: k, copy: c, size: [stats[k].size[0], stats[k].size[1]], height: stats[k].size[2] });
+            let [w, d, height] = stats[k].size;
+            items.push(Item { part: k, copy: c, size: [w, d], height, coloured: p.is_coloured() });
         }
     }
-    let mut plates: Vec<Plate> = pack(&items, bed, exclusion(&printer))
+    let filaments_of = |of: &mut dyn Iterator<Item = usize>| {
+        let all: std::collections::BTreeSet<u8> = of.flat_map(|k| parts[k].filaments()).collect();
+        all.into_iter().collect::<Vec<u8>>()
+    };
+    let height = items.iter().map(|i| i.height).fold(0.0, f64::max);
+    let tower = Tower::side(filaments_of(&mut (0..parts.len())).len(), height, &printer);
+    let mut plates: Vec<Plate> = pack(&items, bed, exclusion(&printer), tower)
         .into_iter()
-        .map(|(items, oversize, in_exclusion)| {
+        .map(|Packed { items, oversize, in_exclusion, tower }| {
+            let filaments = filaments_of(&mut items.iter().map(|i| i.part));
             let height = items.iter().map(|i| stats[i.part].size[2]).fold(0.0, f64::max);
             let filament_mm3 = items.iter().map(|i| stats[i.part].filament(&print)).sum();
             let minutes = plate_minutes(&items, &stats, &print, &printer);
-            Plate { name: String::new(), items, height, oversize, in_exclusion, filament_mm3, minutes }
+            Plate {
+                name: String::new(),
+                items,
+                height,
+                oversize,
+                in_exclusion,
+                filaments,
+                tower,
+                filament_mm3,
+                minutes,
+            }
         })
         .collect();
     // The pin-fit test's plate first (it is printed before the baseplate), then baseplate pieces
@@ -796,6 +921,18 @@ struct Item {
     copy: usize,
     size: [f64; 2],
     height: f64,
+    /// It changes filament, so its plate needs a prime tower.
+    coloured: bool,
+}
+
+/// A plate as [`pack`] lays it out.
+struct Packed {
+    items: Vec<Placement>,
+    /// It holds a part too big for the bed (alone, centred).
+    oversize: bool,
+    /// It had to give up the bed's exclusion zone.
+    in_exclusion: bool,
+    tower: Option<Tower>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -829,6 +966,8 @@ enum Rule {
 }
 
 type Spot = ((f64, f64), Rect, bool);
+/// How good a packing is, lower better: plates, prime towers, the sum of heights, the last plate's fill.
+type Score = (usize, usize, i64, i64);
 
 /// A MaxRects sheet: the free space is kept as maximal (overlapping) rectangles.
 #[derive(Clone, Debug)]
@@ -837,8 +976,9 @@ struct Sheet {
     placed: Vec<(usize, Rect, bool)>,
 }
 
-/// Marks an obstacle among a sheet's placements.
+/// Marks an obstacle among a sheet's placements, and a prime tower.
 const OBSTACLE: usize = usize::MAX;
+const TOWER: usize = usize::MAX - 1;
 
 impl Sheet {
     fn new(w: f64, h: f64, obstacle: Option<Rect>) -> Sheet {
@@ -850,7 +990,21 @@ impl Sheet {
     }
 
     fn parts(&self) -> impl Iterator<Item = &(usize, Rect, bool)> {
-        self.placed.iter().filter(|p| p.0 != OBSTACLE)
+        self.placed.iter().filter(|p| p.0 != OBSTACLE && p.0 != TOWER)
+    }
+
+    fn tower(&self) -> Option<Rect> {
+        self.placed.iter().find(|p| p.0 == TOWER).map(|p| p.1)
+    }
+
+    /// This sheet with a prime tower of this side on it, its own or a new one, if there's room.
+    fn with_tower(&self, side: f64, rule: Rule) -> Option<Sheet> {
+        let mut s = self.clone();
+        if s.tower().is_none() {
+            let (_, rect, _) = s.find(side, side, rule)?;
+            s.place(TOWER, rect, false);
+        }
+        Some(s)
     }
 
     /// The best spot for a w × h rectangle, as is or turned, with its score (lower is better).
@@ -912,10 +1066,9 @@ impl Sheet {
 
 /// Packs items onto as few plates as it can: MaxRects with quarter turns, tried with several
 /// orderings and rules, keeping the fewest plates, then the lowest sum of plate heights (so tall
-/// parts share plates and the other plates print quickly). Returns each plate's placements and
-/// whether it holds a part too big for the bed (alone, centred), and whether it had to give up
-/// the bed's exclusion zone.
-fn pack(items: &[Item], bed: [f64; 2], exclusion: Option<[f64; 4]>) -> Vec<(Vec<Placement>, bool, bool)> {
+/// parts share plates and the other plates print quickly). A plate with a coloured part on it keeps
+/// a square of side `tower` clear, unless the part needs the whole bed; as few plates as can be have one.
+fn pack(items: &[Item], bed: [f64; 2], exclusion: Option<[f64; 4]>, tower: f64) -> Vec<Packed> {
     // Every part carries the gap on its right and back; the sheet gets one gap more to match.
     let area = [bed[0] - 2.0 * PLATE_EDGE + PART_GAP, bed[1] - 2.0 * PLATE_EDGE + PART_GAP];
     // The exclusion zone in sheet coordinates, 1 mm larger.
@@ -937,13 +1090,20 @@ fn pack(items: &[Item], bed: [f64; 2], exclusion: Option<[f64; 4]>) -> Vec<(Vec<
         v.sort_by_key(|&i| (std::cmp::Reverse(key(&items[i])), items[i].part, items[i].copy));
         v
     };
-    let orders = [
+    let tower = tower + PART_GAP;
+    let mut orders = vec![
         by(&|i| (r(i.size[0] * i.size[1]), 0)),
         by(&|i| (r(i.size[0].max(i.size[1])), r(i.size[0].min(i.size[1])))),
         by(&|i| (r(i.height), r(i.size[0] * i.size[1]))),
         by(&|i| (r(i.size[0] + i.size[1]), r(i.height))),
     ];
-    let mut best: Option<((usize, i64, i64), Vec<Sheet>)> = None;
+    if ok.iter().any(|&i| items[i].coloured) {
+        // Coloured parts first, too, so that they share plates.
+        let mut first = orders.clone();
+        first.iter_mut().for_each(|o| o.sort_by_key(|&i| !items[i].coloured));
+        orders.extend(first);
+    }
+    let mut best: Option<(Score, Vec<Sheet>)> = None;
     for order in &orders {
         for rule in [Rule::ShortSide, Rule::Area, Rule::BottomLeft] {
             for across in [false, true] {
@@ -951,9 +1111,14 @@ fn pack(items: &[Item], bed: [f64; 2], exclusion: Option<[f64; 4]>) -> Vec<(Vec<
                 for &i in order {
                     let (w, h) = dims(&items[i]);
                     // The first plate it fits on, or (across) the best spot on any plate.
+                    let coloured = items[i].coloured;
                     let mut pick: Option<(usize, Spot)> = None;
                     for (k, s) in sheets.iter().enumerate() {
-                        if let Some(f) = s.find(w, h, rule) {
+                        let spot = match coloured && s.tower().is_none() {
+                            true => s.with_tower(tower, rule).and_then(|s| s.find(w, h, rule)),
+                            false => s.find(w, h, rule),
+                        };
+                        if let Some(f) = spot {
                             if pick.as_ref().is_none_or(|p| f.0 < p.1.0) {
                                 pick = Some((k, f));
                             }
@@ -963,13 +1128,21 @@ fn pack(items: &[Item], bed: [f64; 2], exclusion: Option<[f64; 4]>) -> Vec<(Vec<
                         }
                     }
                     match pick {
-                        Some((k, (_, rect, rot))) => sheets[k].place(i, rect, rot),
-                        None => {
-                            let mut s = Sheet::new(area[0], area[1], obstacle);
-                            if s.find(w, h, rule).is_none() {
-                                s = Sheet::new(area[0], area[1], None);
+                        Some((k, (_, rect, rot))) => {
+                            if coloured && let Some(s) = sheets[k].with_tower(tower, rule) {
+                                sheets[k] = s;
                             }
-                            let (_, rect, rot) = s.find(w, h, rule).expect("fits an empty plate");
+                            sheets[k].place(i, rect, rot);
+                        }
+                        None => {
+                            // Clear of the exclusion zone and with a tower if it can be, else of
+                            // whichever it can.
+                            let empty = [obstacle, None].map(|o| Sheet::new(area[0], area[1], o));
+                            let towered = empty.iter().filter_map(|s| s.with_tower(tower, rule));
+                            let mut s = (towered.filter(|_| coloured).chain(empty.iter().cloned()))
+                                .find(|s| s.find(w, h, rule).is_some())
+                                .expect("fits an empty plate");
+                            let (_, rect, rot) = s.find(w, h, rule).expect("it was found");
                             s.place(i, rect, rot);
                             sheets.push(s);
                         }
@@ -979,7 +1152,8 @@ fn pack(items: &[Item], bed: [f64; 2], exclusion: Option<[f64; 4]>) -> Vec<(Vec<
                     sheets.iter().map(|s| s.parts().map(|p| r(items[p.0].height)).max().unwrap_or(0)).sum();
                 // Then the emptiest last plate.
                 let last = sheets.last().map_or(0, |s| s.parts().map(|p| r(p.1.w * p.1.h / 100.0)).sum());
-                let score = (sheets.len(), heights, last);
+                let towers = sheets.iter().filter(|s| s.tower().is_some()).count();
+                let score = (sheets.len(), towers, heights, last);
                 if best.as_ref().is_none_or(|b| score < b.0) {
                     best = Some((score, sheets));
                 }
@@ -1002,25 +1176,33 @@ fn pack(items: &[Item], bed: [f64; 2], exclusion: Option<[f64; 4]>) -> Vec<(Vec<
                 }
             })
             .collect();
+        let mut tower = s.tower().map(|r| Tower { min: [PLATE_EDGE + r.x, PLATE_EDGE + r.y], size: r.w - PART_GAP });
         let in_exclusion = exclusion.is_some() && !blocked;
         if !in_exclusion {
-            centre_on_bed(&mut placed, items, bed, exclusion);
+            centre_on_bed(&mut placed, &mut tower, items, bed, exclusion);
         }
         placed.sort_by_key(|p| (p.part, p.copy));
-        out.push((placed, false, in_exclusion));
+        out.push(Packed { items: placed, oversize: false, in_exclusion, tower });
     }
     for i in big {
         let it = &items[i];
         let rotated = it.size[0] > bed[0] && it.size[1] <= bed[0];
         let centre = [bed[0] / 2.0, bed[1] / 2.0];
-        out.push((vec![Placement { part: it.part, copy: it.copy, centre, rotated }], true, exclusion.is_some()));
+        let items = vec![Placement { part: it.part, copy: it.copy, centre, rotated }];
+        out.push(Packed { items, oversize: true, in_exclusion: exclusion.is_some(), tower: None });
     }
     out
 }
 
-/// Moves a plate's parts together so their bounding box is centred on the bed, unless that
+/// Moves a plate's parts (and prime tower) together so their bounding box is centred on the bed, unless that
 /// would push one into the exclusion zone (then it slides only as far as it can go clear).
-fn centre_on_bed(placed: &mut [Placement], items: &[Item], bed: [f64; 2], exclusion: Option<[f64; 4]>) {
+fn centre_on_bed(
+    placed: &mut [Placement],
+    tower: &mut Option<Tower>,
+    items: &[Item],
+    bed: [f64; 2],
+    exclusion: Option<[f64; 4]>,
+) {
     let boxes: Vec<[f64; 4]> = placed
         .iter()
         .map(|p| {
@@ -1029,6 +1211,7 @@ fn centre_on_bed(placed: &mut [Placement], items: &[Item], bed: [f64; 2], exclus
                 if p.rotated { [it.size[1] / 2.0, it.size[0] / 2.0] } else { [it.size[0] / 2.0, it.size[1] / 2.0] };
             [p.centre[0] - half[0], p.centre[1] - half[1], p.centre[0] + half[0], p.centre[1] + half[1]]
         })
+        .chain(tower.map(|t| [t.min[0], t.min[1], t.min[0] + t.size, t.min[1] + t.size]))
         .collect();
     let lo = [boxes.iter().map(|b| b[0]).fold(f64::MAX, f64::min), boxes.iter().map(|b| b[1]).fold(f64::MAX, f64::min)];
     let hi = [boxes.iter().map(|b| b[2]).fold(f64::MIN, f64::max), boxes.iter().map(|b| b[3]).fold(f64::MIN, f64::max)];
@@ -1049,6 +1232,9 @@ fn centre_on_bed(placed: &mut [Placement], items: &[Item], bed: [f64; 2], exclus
     let t = (0..=20).rev().map(|k| k as f64 / 20.0).find(|&t| clear(t)).unwrap_or(0.0);
     for p in placed.iter_mut() {
         p.centre = [p.centre[0] + full[0] * t, p.centre[1] + full[1] * t];
+    }
+    if let Some(w) = tower {
+        w.min = [w.min[0] + full[0] * t, w.min[1] + full[1] * t];
     }
 }
 
