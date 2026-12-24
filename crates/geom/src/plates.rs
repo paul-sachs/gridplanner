@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 
 use gridplanner_core::{
     EdgeProfile, Facing, Footprint, GridLayout, Inside, ItemKind, LIP, Piece, Pins, Plan, PlateLayout, Print, Printer,
-    UNIT, fmt_mm, shape_kind,
+    Turn, UNIT, WallItem, fmt_mm, shape_kind,
 };
 
 use crate::{Mesh, bin_filleted, piece, pin_fit_test, pin_positions};
@@ -130,7 +130,9 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
     let mut bins: Vec<(Key, Inside, usize, [EdgeProfile; 4])> = Vec::new();
     for b in &plan.bins {
         let inside = if b.has_room_inside() { b.inside.clone() } else { Inside::default() };
-        let inside = Inside { grid: Default::default(), ..inside };
+        let mut inside = Inside { grid: Default::default(), ..inside };
+        // A turn shows only in text.
+        inside.tabs.iter_mut().filter(|t| t.text.is_empty()).for_each(|t| t.turn = Turn::default());
         let ext = plan.ext_mm(b).map(|e| (e * 100.0).round() as i64);
         let edges: [EdgeProfile; 4] =
             std::array::from_fn(|k| if ext[k] > 0 { b.edges[k] } else { EdgeProfile::Straight });
@@ -196,9 +198,16 @@ pub fn part_specs(plan: &Plan) -> (PlateLayout, Vec<PartSpec>) {
                 }
             }
             // What they say: "tab-screws", "label tab “Screws”".
-            let texts: Vec<&str> = items.iter().map(|it| &*it.text).filter(|t| !t.is_empty()).collect();
+            let said: Vec<&WallItem> = items.iter().filter(|it| !it.text.is_empty()).collect();
+            let texts: Vec<&str> = said.iter().map(|it| &*it.text).collect();
             if let (false, Some(w)) = (texts.is_empty(), words.last_mut()) {
-                let quoted: Vec<String> = texts.iter().map(|t| format!("“{t}”")).collect();
+                let quoted: Vec<String> = said
+                    .iter()
+                    .map(|it| match it.turn.degrees() {
+                        0 => format!("“{}”", it.text),
+                        d => format!("“{}” (turned {d}°)", it.text),
+                    })
+                    .collect();
                 w.push_str(&format!(" {}", quoted.join(", ")));
                 let slug: String = slug(&texts.join(" ")).chars().take(NAME_TEXT).collect();
                 tags.extend(Some(slug.trim_end_matches('-').to_string()).filter(|s| !s.is_empty()));

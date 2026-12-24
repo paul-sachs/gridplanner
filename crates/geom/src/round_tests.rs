@@ -2,8 +2,8 @@
 //! hold and lists the hard edges left outside the stacking lip and the feet.
 
 use gridplanner_core::{
-    Axis, Divider, EdgeProfile, Facing, FingerHole, Footprint, Inside, ItemKind, LABEL_MAX, LabelText, Pocket, UNIT,
-    WallItem,
+    Axis, Divider, EdgeProfile, Facing, FingerHole, Footprint, Inside, ItemKind, LABEL_MAX, LabelText, Pocket, Turn,
+    UNIT, WallItem,
 };
 
 use crate::region::{Region, snap};
@@ -197,6 +197,12 @@ fn matrix() -> Vec<Case> {
     // Text on tabs: on each side, in a corner, on a divider's faces, over a scoop.
     for (f, at) in [(Front, 84.0), (Back, 0.0), (Left, 84.0), (Right, 0.0)] {
         out.push(says(tab(Case::new(&format!("label {f:?}"), [2, 2, 3]), f, at, 20.0, 64.0), "Æg & 80%"));
+    }
+    // The same turned.
+    for (f, at, turn) in [(Front, 84.0, 1), (Back, 0.0, 2), (Left, 84.0, 3), (Right, 0.0, 1)] {
+        let mut c = says(tab(Case::new(&format!("label {f:?} turned"), [2, 2, 3]), f, at, 20.0, 64.0), "Å8g");
+        c.inside.tabs[0].turn = Turn::ALL[turn];
+        out.push(c);
     }
     out.push(says(tab(Case::new("label in a corner", [2, 1, 2]), Front, 42.0, 0.0, 42.0), "Bits"));
     let c = Case::new("labels on a divider", [2, 2, 4]).wall(X, 42.0, 0.0, 84.0);
@@ -425,7 +431,14 @@ fn random_bins_are_closed_solids() {
         y ^= y << 17;
         (y >> 11) as usize % n
     };
-    let (mut on_dividers, mut labels) = (0, 0);
+    let mut z = 0xD1B5_4A32_D192_ED03_u64;
+    let mut spin = |n: usize| {
+        z ^= z << 13;
+        z ^= z >> 7;
+        z ^= z << 17;
+        (z >> 11) as usize % n
+    };
+    let (mut on_dividers, mut labels, mut turned) = (0, 0, [0; 4]);
     for i in 0..300 {
         let size = [1 + any(3) as u32, 1 + any(3) as u32, 2 + any(6) as u32];
         let mut c = Case::new(&format!("random {i}"), size);
@@ -476,15 +489,37 @@ fn random_bins_are_closed_solids() {
         let sizes = c.inside.tabs.iter().filter_map(|t| label_size(&fp, &c.inside, t));
         labels += sizes.filter(|s| s.is_ok()).count();
         on_dividers += c.inside.scoops.iter().filter(|s| c.inside.dividers.iter().any(|d| s.is_on(d))).count();
-        let k = check(&c.build([0.0, 1.0, 1.5, 2.5][any(4) as usize]));
-        let (size, ext, edges, inside) = (c.size, c.ext, c.edges, &c.inside);
-        assert!(
-            k.watertight() && k.degenerate == 0 && k.euler % 2 == 0,
-            "{}: {k:?}\n{size:?} {ext:?} {edges:?} {:?}\n{inside:?}",
-            c.name,
-            c.off
-        );
+        let fillet = [0.0, 1.0, 1.5, 2.5][any(4) as usize];
+        let sound = |c: &Case| {
+            let k = check(&c.build(fillet));
+            let (size, ext, edges, inside) = (c.size, c.ext, c.edges, &c.inside);
+            assert!(
+                k.watertight() && k.degenerate == 0 && k.euler % 2 == 0,
+                "{}: {k:?}\n{size:?} {ext:?} {edges:?} {:?}\n{inside:?}",
+                c.name,
+                c.off
+            );
+        };
+        sound(&c);
+        // Again with its text turned, and cut to about what fits sideways.
+        for t in &mut c.inside.tabs {
+            t.turn = Turn::ALL[spin(4)];
+            if t.turn.is_sideways() {
+                t.text = LabelText::new(&t.text.chars().take(1 + spin(4)).collect::<String>());
+            }
+        }
+        for t in &c.inside.tabs {
+            if label_size(&fp, &c.inside, t).is_some_and(|s| s.is_ok()) {
+                turned[t.turn.degrees() as usize / 90] += 1;
+            }
+        }
+        if !c.inside.tabs.is_empty() {
+            c.name += " turned";
+            sound(&c);
+        }
     }
     assert!(on_dividers > 30, "scoops on dividers: {on_dividers}");
     assert!(labels > 60, "engraved labels: {labels}");
+    assert!(turned.iter().all(|n| *n > 15), "engraved at each turn: {turned:?}");
+    println!("{labels} labels engraved, then {turned:?} at each turn");
 }

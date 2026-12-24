@@ -156,3 +156,155 @@ fn bins_that_say_different_things_are_different_parts() {
     assert!(names.iter().all(|n| n.len() < 60));
     assert!(kit(&plan).parts_list().contains("label tab “Hex M3/M4”"));
 }
+
+type Place = (Facing, f64, bool, [f64; 2], [f64; 2]);
+
+/// Every side of a bin and both faces of dividers each way: the way a tab there faces, its wall's
+/// line, whether it stands on a divider, and which ways the reader's right and up point.
+const PLACES: [Place; 8] = [
+    (Facing::Front, 84.0, false, [1.0, 0.0], [0.0, 1.0]),
+    (Facing::Back, 0.0, false, [-1.0, 0.0], [0.0, -1.0]),
+    (Facing::Left, 84.0, false, [0.0, -1.0], [1.0, 0.0]),
+    (Facing::Right, 0.0, false, [0.0, 1.0], [-1.0, 0.0]),
+    (Facing::Front, 42.0, true, [1.0, 0.0], [0.0, 1.0]),
+    (Facing::Back, 42.0, true, [-1.0, 0.0], [0.0, -1.0]),
+    (Facing::Left, 42.0, true, [0.0, -1.0], [1.0, 0.0]),
+    (Facing::Right, 42.0, true, [0.0, 1.0], [-1.0, 0.0]),
+];
+
+/// A 2 × 2 bin with one tab 40 mm wide at one of `PLACES`.
+fn placed(place: usize, turn: Turn, text: &str) -> (Footprint, Inside) {
+    let (facing, at, divider, ..) = PLACES[place];
+    let fp = rect(2, 2);
+    let mut i = Inside::default();
+    if divider {
+        i.add(&fp, Divider { axis: facing.axis(), at, from: 0.0, to: 84.0 }).unwrap();
+    }
+    i.add_item(&fp, ItemKind::Tab, WallItem { turn, ..tab(facing, at, 20.0, 60.0, text) }).unwrap();
+    (fp, i)
+}
+
+#[test]
+fn text_turns_a_quarter_clockwise_at_a_time_wherever_its_tab_is() {
+    for (k, (facing, at, _, right, up)) in PLACES.into_iter().enumerate() {
+        let (mut right, mut up) = (right, up);
+        for turn in Turn::ALL {
+            // An L, cut everywhere but its far corner.
+            let (fp, i) = placed(k, turn, "L");
+            let b = bounds(&lettering(&fp, &i, [0.0; 2]));
+            let c = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+            let half = [(b[2] - b[0]) / 2.0, (b[3] - b[1]) / 2.0];
+            let place = |x: f64, y: f64| [0, 1].map(|k| c[k] + (half[k] - 0.4) * (x * right[k] + y * up[k]));
+            let m = bin_with(2, 2, 4, &i);
+            let z = inside_top(4) - LABEL_DEPTH / 2.0;
+            let cut = [(-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (1.0, 1.0)].map(|(x, y)| !solid(&m, z, place(x, y)));
+            assert_eq!(cut, [true, true, true, false], "{facing:?} at {at}, {turn:?}: {b:?}");
+            assert!(check(&m).watertight(), "{facing:?} at {at}, {turn:?}");
+            // What was up is to the right.
+            (right, up) = (up.map(|v| -v), right);
+        }
+    }
+}
+
+#[test]
+fn turned_text_is_centred_on_the_flat_that_shows_and_stays_on_it() {
+    for (k, (facing, at, divider, ..)) in PLACES.into_iter().enumerate() {
+        for turn in Turn::ALL {
+            let (fp, i) = placed(k, turn, "HOH");
+            let b = bounds(&lettering(&fp, &i, [0.0; 2]));
+            // The flat from the wall's face, or from under the lip's support, to the tab's front edge.
+            let [back, front] = if divider { [0.6, 0.6 + TAB_DEPTH] } else { [1.45 + 1.9, 1.45 + TAB_DEPTH] };
+            let mid = i.tabs[0].point(40.0, (back + front) / 2.0);
+            let c = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+            assert!((c[0] - mid[0]).hypot(c[1] - mid[1]) < 0.05, "{facing:?} at {at}, {turn:?}: {c:?}, not {mid:?}");
+            // Longer along the wall, or turned sideways out from it.
+            let across = (b[2] - b[0] > b[3] - b[1]) == (facing.axis() == Axis::X);
+            assert_eq!(across, !turn.is_sideways(), "{facing:?} at {at}, {turn:?}: {b:?}");
+            // Tails and accents too stay clear of its edges.
+            for text in ["Åg", "ÅÅ", "jp", "Ñ¿"] {
+                let (fp, i) = placed(k, turn, text);
+                let r = lettering(&fp, &i, [0.0; 2]);
+                for p in r.0.iter().flatten().map(|p| unsnap(*p)) {
+                    let (u, v) = WallItem::local(facing, at, p);
+                    let on = u > 21.0 - 1e-3 && u < 59.0 + 1e-3 && v > back && v < front - 1.0 + 1e-3;
+                    assert!(on, "{text} {facing:?} at {at}, {turn:?}: {u:.2} along, {v:.2} out");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn text_is_fitted_afresh_at_each_turn() {
+    for (k, (facing, at, divider, ..)) in PLACES.into_iter().enumerate() {
+        let sizes = |text: &str| {
+            Turn::ALL.map(|turn| {
+                let (fp, i) = placed(k, turn, text);
+                label_size(&fp, &i, &i.tabs[0]).unwrap()
+            })
+        };
+        let place = format!("{facing:?} at {at}");
+        assert_eq!(sizes("M3"), Turn::ALL.map(|_| Ok(LABEL_CAP[1])), "{place}");
+        // Upside down is as roomy as not; sideways takes smaller letters, larger on a divider,
+        // where no lip hangs over the tab.
+        let [a, b, c, d] = sizes("Nuts").map(Result::unwrap);
+        assert_eq!((a, c, b), (LABEL_CAP[1], LABEL_CAP[1], d), "{place}");
+        assert!((LABEL_CAP[0]..LABEL_CAP[1]).contains(&b) && (b > 4.2) == divider, "{place}: {b}");
+        // More than fits sideways, and more than fits at all.
+        let side = |along| Err(LabelProblem::Sideways { along });
+        let [a, b, c, d] = sizes("Washers");
+        assert!(a.is_ok() && c.is_ok(), "{place}");
+        assert_eq!((b, d), (side(true), side(true)), "{place}");
+        let [a, b, c, d] = sizes("Far too long for a tab like this");
+        assert_eq!([a, c], [Err(LabelProblem::TooLong), Err(LabelProblem::TooLong)], "{place}");
+        assert_eq!([b, d], [side(false), side(false)], "{place}");
+    }
+    let says = |p: LabelProblem| p.message();
+    let long = says(LabelProblem::Sideways { along: true });
+    assert!(long.starts_with("Too long to print legibly sideways") && long.ends_with("or turn it back."), "{long}");
+    assert!(!says(LabelProblem::Sideways { along: false }).contains("turn it back"));
+}
+
+#[test]
+fn a_tab_too_narrow_for_sideways_letters_says_so() {
+    let fp = rect(1, 1);
+    let mut i = Inside::default();
+    i.add(&fp, Divider { axis: Axis::Y, at: 12.0, from: 0.0, to: 42.0 }).unwrap();
+    let it = WallItem { turn: Turn::ALL[1], ..tab(Facing::Front, 42.0, 0.0, 12.0, "ÅÅ") };
+    i.add_item(&fp, ItemKind::Tab, it).unwrap();
+    assert_eq!(label_size(&fp, &i, &i.tabs[0]), Some(Err(LabelProblem::Narrow)));
+    assert!(lettering(&fp, &i, [0.0; 2]).is_empty());
+    i.tabs[0].text = LabelText::new("AA");
+    assert!(label_size(&fp, &i, &i.tabs[0]).unwrap().is_ok());
+}
+
+#[test]
+fn bins_whose_text_is_turned_differently_are_different_parts() {
+    let mut plan = Plan::new(Drawer { width: 472.0, depth: 363.0, height: 80.0, ..Drawer::default() });
+    let tabs = [("M3", 0), ("M3", 1), ("M3", 1), ("M3", 2), ("M3", 3), ("", 0), ("", 1)];
+    for (k, (text, turn)) in tabs.into_iter().enumerate() {
+        let id = plan.add(k as i32, 0, 1, 1, 3, 0);
+        plan.edit_inside(id, |i, fp| {
+            *i = with(fp, &[WallItem { turn: Turn::ALL[turn], ..tab(Facing::Front, 42.0, 0.0, 42.0, text) }]);
+        });
+    }
+    let (_, parts) = part_specs(&plan);
+    let bins: Vec<(&str, usize)> =
+        parts.iter().filter(|p| p.kind == PartKind::Bin).map(|p| (p.name.as_str(), p.count)).collect();
+    // A plain tab has no text to turn.
+    assert_eq!(
+        bins,
+        [
+            ("bin-1x1x3-tab-m3", 1),
+            ("bin-1x1x3-tab-m3-b", 2),
+            ("bin-1x1x3-tab-m3-c", 1),
+            ("bin-1x1x3-tab-m3-d", 1),
+            ("bin-1x1x3-tab", 2)
+        ]
+    );
+    let list = kit(&plan).parts_list().to_string();
+    assert!(
+        ["“M3”", "“M3” (turned 90°)", "“M3” (turned 180°)", "“M3” (turned 270°)"].iter().all(|t| list.contains(t)),
+        "{list}"
+    );
+}

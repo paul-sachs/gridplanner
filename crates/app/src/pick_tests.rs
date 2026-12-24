@@ -412,6 +412,61 @@ fn a_double_click_or_return_goes_to_typing_a_tabs_label() {
 }
 
 #[test]
+fn r_or_the_button_beside_its_text_turns_a_picked_tabs_label() {
+    let (mut rt, _, id, _) = editor(4, true, true, 24.0);
+    rt.hooks.on_key_capture = Some(on_key);
+    let turns = |s: &State| s.plan().bin(id).unwrap().inside.tabs.iter().map(|t| t.turn.degrees()).collect::<Vec<_>>();
+    let r = || Key::Text("r".into());
+    let start = rt.state.plan().clone();
+    let offered = |s: &State| {
+        commands::palette_items(s, "rotate").into_iter().map(|i| (i.title, i.keys)).collect::<Vec<(String, &str)>>()
+    };
+    // With no tab picked R does nothing in the editor, and there is nothing to turn.
+    press(&mut rt, r());
+    rt.state.item = Some((ItemKind::Scoop, 0));
+    press(&mut rt, r());
+    assert_eq!((rt.state.plan(), offered(&rt.state)), (&start, vec![]));
+
+    rt.state.item = Some((ItemKind::Tab, 0));
+    rt.state.label_edit().replace_text("M3");
+    rt.state.apply_label();
+    let plain = rt.state.plan().clone();
+    assert_eq!(offered(&rt.state), [("Rotate Label Text".to_string(), "R")]);
+    for want in [90, 180, 270, 0, 90] {
+        press(&mut rt, r());
+        assert_eq!(turns(&rt.state), [want, 0]);
+    }
+    let bin = |s: &State| s.plan().bin(id).unwrap().clone();
+    assert_eq!(bin(&rt.state).inside.dividers, start.bin(id).unwrap().inside.dividers, "the bin itself stays");
+
+    // The button says how it is turned and turns it on.
+    rt.frame(0.05);
+    rt.click("label-turn");
+    rt.frame(0.05);
+    assert_eq!(turns(&rt.state), [180, 0]);
+
+    // A turn is one step to undo.
+    for want in [90, 0, 270, 180, 90] {
+        rt.state.undo();
+        assert_eq!(turns(&rt.state), [want, 0]);
+    }
+    rt.state.undo();
+    assert_eq!(rt.state.plan(), &plain);
+    rt.state.redo();
+    assert_eq!(turns(&rt.state), [90, 0]);
+
+    // While its text is typed, R is a letter.
+    press(&mut rt, Key::Enter);
+    typed(&mut rt, "R r");
+    assert_eq!((labels(&rt, id)[0].as_str(), turns(&rt.state)), ("R r", vec![90, 0]));
+
+    // A copy of the bin has it too.
+    rt.state.duplicate_selected();
+    let copy = rt.state.plan().bins.last().unwrap();
+    assert!(copy.id != id && copy.inside == bin(&rt.state).inside);
+}
+
+#[test]
 fn a_label_that_cannot_be_engraved_is_a_problem_until_it_fits() {
     let (plan, id) = bin(4, true);
     let mut s = State::new(plan);

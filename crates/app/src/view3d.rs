@@ -84,8 +84,9 @@ impl BinAnim {
 /// fillets, so that stays live. Last, a hash of its tool pockets and what its tabs say.
 type MeshKey = (i32, i32, u32, [i64; 4], Vec<[i32; 2]>, Vec<[i64; 5]>, Vec<[i64; 4]>, [String; 4], u64, u64);
 
-/// A hash of a bin's pockets, everything that shapes their cut, and of the text cut in its tabs.
-fn cuts_key(pockets: &[gridplanner_core::Pocket], texts: &[LabelText]) -> u64 {
+/// A hash of a bin's pockets, everything that shapes their cut, and of the text cut in its tabs
+/// and how it is turned.
+fn cuts_key(pockets: &[gridplanner_core::Pocket], tabs: &[WallItem]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for q in pockets {
         for v in q.rings.iter().flatten().flatten().chain(&q.pos).chain([&q.angle, &q.depth, &q.clearance]) {
@@ -95,7 +96,9 @@ fn cuts_key(pockets: &[gridplanner_core::Pocket], texts: &[LabelText]) -> u64 {
             (f.at.to_bits(), f.d.to_bits()).hash(&mut h);
         }
     }
-    texts.hash(&mut h);
+    for t in tabs {
+        (t.text, (!t.text.is_empty()).then_some(t.turn)).hash(&mut h);
+    }
     h.finish()
 }
 
@@ -850,7 +853,7 @@ impl View3d {
             let codes = std::array::from_fn(|k| if ext[k] > 0.0 { b.edges[k].code() } else { String::new() });
             let fillet = plan.print.fillet;
             let texts: Vec<LabelText> = shell.tabs.iter().map(|t| t.text).collect();
-            let cuts = cuts_key(&shell.pockets, &texts);
+            let cuts = cuts_key(&shell.pockets, &shell.tabs);
             if s.editing == Some(b.id) {
                 self.typed.1 += dt;
                 if self.typed.0 != texts {

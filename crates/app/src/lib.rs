@@ -951,6 +951,15 @@ impl State {
         self.bump();
     }
 
+    /// Turns the picked tab's text a quarter clockwise.
+    pub fn turn_label(&mut self) {
+        let Some((id, i)) = self.picked_tab().map(|(b, i, _)| (b.id, i)) else { return };
+        self.ed.edit(|p| {
+            p.edit_inside(id, |inside, _| inside.tabs[i].turn = inside.tabs[i].turn.next());
+        });
+        self.bump();
+    }
+
     /// Goes to typing the picked tab's text, all of it selected.
     pub fn type_label(&mut self, tx: &mut Tx) {
         let edit = self.label_edit();
@@ -1715,6 +1724,31 @@ fn scene_editor_label_long(s: &mut State) {
     s.apply_label();
 }
 
+/// The tabs' text turned: not at all, and one, two and three quarters clockwise.
+fn scene_editor_turned(s: &mut State) {
+    use gridplanner_core::Turn;
+    s.ed.plan.edit_inside(6, |i, _| {
+        for ((t, text), turn) in i.tabs.iter_mut().zip(["Nuts", "Bits", "Hex", "M3"]).zip(Turn::ALL) {
+            (t.text, t.turn) = (LabelText::new(text), turn);
+        }
+    });
+    s.edit_bin(6);
+    s.item = Some((ItemKind::Tab, 1));
+    s.label_edit();
+}
+
+fn scene_editor_turned_3d(s: &mut State) {
+    scene_editor_turned(s);
+    s.bin_view(false);
+}
+
+/// The same with more on the picked tab than fits it sideways.
+fn scene_editor_turned_long(s: &mut State) {
+    scene_editor_turned(s);
+    s.label = TextEdit::new("Hex keys".to_string());
+    s.apply_label();
+}
+
 /// Close up on the lettering of the picked tab.
 fn scene_editor_label_close(s: &mut State) {
     scene_editor_labels(s);
@@ -2138,6 +2172,10 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.rotate_selected();
         return true;
     }
+    if plain && text == "r" && s.picked_tab().is_some() {
+        s.turn_label();
+        return true;
+    }
     if plain && text == "?" {
         s.toggle(Overlay::Shortcuts);
         return true;
@@ -2314,6 +2352,9 @@ pub fn start() {
             ("editor-labels", scene_editor_labels),
             ("editor-labels-3d", scene_editor_labels_3d),
             ("editor-label-close", scene_editor_label_close),
+            ("editor-turned", scene_editor_turned),
+            ("editor-turned-3d", scene_editor_turned_3d),
+            ("editor-turned-long", scene_editor_turned_long),
             ("editor-label-long", scene_editor_label_long),
             ("labels", scene_labels),
             ("labels-top", scene_labels_top),
