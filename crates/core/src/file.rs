@@ -18,7 +18,8 @@ use crate::Plan;
 /// their labels' text to those (`Colours::text`). Older plans load with plain, unextended, rectangular bins
 /// with straight edges and the default print settings (format 6 and older plans with the default
 /// fillet), and an old label (scoop) switch becomes a tab on the back wall (a scoop on the front
-/// wall).
+/// wall). Until the fillet lost its Off choice, plans could hold a fillet of 0; whatever their
+/// version, they load with the default one.
 pub const PLAN_VERSION: u32 = 13;
 
 #[derive(Serialize, Deserialize)]

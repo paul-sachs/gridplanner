@@ -82,7 +82,7 @@ pub struct Print {
     pub walls: u32,
     pub export: ExportFormat,
     /// Radius in mm of the fillets in a bin's inside corners, where walls and dividers meet each
-    /// other and the floor; 0 leaves them square.
+    /// other and the floor; one of [`Print::FILLETS`].
     pub fillet: f64,
 }
 
@@ -98,7 +98,8 @@ impl Print {
     pub const WALLS: [u32; 3] = [2, 3, 4];
     /// The default corner fillet, mm: enough that a nozzle never turns a sharp inside corner.
     pub const FILLET: f64 = 1.5;
-    pub const FILLETS: [f64; 4] = [0.0, 1.0, 1.5, 2.5];
+    /// The fillets on offer, smallest first. None is 0: a bin's edges below its lip are always round.
+    pub const FILLETS: [f64; 3] = [1.0, 1.5, 2.5];
     /// Assumed nozzle line width and layer height, mm.
     pub const LINE_WIDTH: f64 = 0.42;
     pub const LAYER: f64 = 0.2;

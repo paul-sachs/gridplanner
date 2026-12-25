@@ -1057,10 +1057,10 @@ fn print_settings_round_trip_and_version_1_to_4_plans_get_defaults() {
 #[test]
 fn the_corner_fillet_round_trips_and_version_5_and_6_plans_get_the_default() {
     let mut p = plan();
-    p.print.fillet = 0.0;
+    p.print.fillet = 1.0;
     let json = to_json(&p);
-    assert!(json.contains("\"fillet\": 0.0"), "{json}");
-    assert_eq!(from_json(&json).unwrap().print.fillet, 0.0);
+    assert!(json.contains("\"fillet\": 1.0"), "{json}");
+    assert_eq!(from_json(&json).unwrap().print.fillet, 1.0);
     // A version 5 or 6 plan (print block without a fillet; a v6 bin with an edge profile), from a
     // file and from an autosave; share links go through the same loader.
     let mut edged = plan();
@@ -1086,7 +1086,42 @@ fn the_corner_fillet_round_trips_and_version_5_and_6_plans_get_the_default() {
             Print::FILLET
         );
     }
-    assert_eq!(from_link(&share_link(WEB_URL, &p)).unwrap().print.fillet, 0.0);
+    assert_eq!(from_link(&share_link(WEB_URL, &p)).unwrap().print.fillet, 1.0);
+}
+
+#[test]
+fn plans_saved_with_the_fillet_off_load_with_the_default_from_files_links_autosaves_and_projects() {
+    let mut off = plan();
+    off.add(0, 0, 2, 1, 4, 0);
+    off.print = Print { material: Material::Petg, walls: 3, fillet: 0.0, ..Print::default() };
+    let mut want = off.clone();
+    want.print.fillet = 1.5;
+
+    // Format 7 brought the fillet; 13 was the last to offer Off.
+    for version in 7..=13 {
+        let file = to_json(&off).replace(&format!("\"version\": {PLAN_VERSION}"), &format!("\"version\": {version}"));
+        assert!(file.contains(&format!("\"version\": {version},")) && file.contains("\"fillet\": 0.0"), "{file}");
+        assert_eq!(from_json(&file).unwrap(), want, "a format {version} file");
+        assert_eq!(from_link(&raw_link(1, &file)).unwrap(), want, "a format {version} link");
+    }
+
+    let session = Session { plan: off, view: None };
+    let saved = session_to_json(&session);
+    assert!(saved.contains("\"fillet\": 0.0"), "{saved}");
+    assert_eq!(session_from_json(&saved).unwrap().plan, want, "an autosave");
+
+    let mut store = MemStore::default();
+    let (mut lib, _) = Library::open(&mut store, None, plan, 1000);
+    let id = lib.create(&mut store, "Square", &session, 2000);
+    assert!(store.get(&project_key(&id)).unwrap().contains("\"fillet\": 0.0"));
+    assert_eq!(lib.load(&store, &id).unwrap().plan, want, "a saved project");
+
+    // The sizes on offer load as they are.
+    assert_eq!(Print::FILLETS, [1.0, 1.5, 2.5]);
+    for f in Print::FILLETS {
+        want.print.fillet = f;
+        assert_eq!(from_json(&to_json(&want)).unwrap(), want);
+    }
 }
 
 /// A busy drawer: shaped, extended and stacked bins with dividers, tabs and scoops.

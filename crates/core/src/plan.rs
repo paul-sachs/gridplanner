@@ -321,8 +321,11 @@ impl Plan {
     }
 
     /// Turns old plans' label and scoop switches into tabs and scoops on the walls they stood on
-    /// (see `Inside::migrate`).
+    /// (see `Inside::migrate`), and a fillet that was turned off (0) into the default one.
     pub(crate) fn migrate(&mut self) {
+        if self.print.fillet < Print::FILLETS[0] {
+            self.print.fillet = Print::FILLET;
+        }
         for i in 0..self.bins.len() {
             let fp = self.footprint(&self.bins[i]);
             self.bins[i].inside.migrate(&fp);
