@@ -84,12 +84,8 @@ pub fn kit(plan: &Plan) -> Kit {
     let distinct = bins.len();
     let _ = writeln!(list, "\nBins: {} total, {distinct} distinct", plan.bins.len());
     if distinct > 0 {
-        let f = plan.print.fillet;
-        let _ = if f > 0.0 {
-            writeln!(list, "  Inside corners filleted {} mm (smaller in narrow compartments).", fmt_mm(f))
-        } else {
-            writeln!(list, "  Inside corners left square.")
-        };
+        let f = fmt_mm(plan.print.fillet);
+        let _ = writeln!(list, "  Inside corners filleted {f} mm (smaller in narrow compartments).");
     }
     for k in bins {
         let (p, m) = (&parts[k], &meshes[k]);

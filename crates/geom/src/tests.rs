@@ -1299,7 +1299,7 @@ fn junctions() -> Inside {
 fn filleted_bins_are_watertight_at_every_radius() {
     let narrow =
         Inside { dividers: vec![line(Axis::Y, 19.0, 0.0, 42.0), line(Axis::Y, 23.0, 0.0, 42.0)], ..Inside::default() };
-    for f in Print::FILLETS.into_iter().chain([3.0]) {
+    for f in [0.0].into_iter().chain(Print::FILLETS).chain([3.0]) {
         for (name, [gx, gy, u], inside) in inside_cases()
             .into_iter()
             .chain([("2x2x4 junctions", [2, 2, 4], junctions()), ("1x1x3 narrow", [1, 1, 3], narrow.clone())])
@@ -1445,13 +1445,13 @@ fn kits_build_bins_with_the_plans_fillet() {
     );
     assert!(k.parts_list().contains("Inside corners filleted 1.5 mm"), "{}", k.parts_list());
     assert!(k.parts_list().contains("1 × bin-2x2x4-3div.stl"), "{}", k.parts_list());
-    plan.print.fillet = 0.0;
+    plan.print.fillet = 2.5;
     let k = kit(&plan);
     assert_eq!(
         stl(&k),
-        bin_filleted(2, 2, 4, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, 0.0).stl("bin bin-2x2x4-3div")
+        bin_filleted(2, 2, 4, [0.0; 4], &[EdgeProfile::Straight; 4], &[], &inside, 2.5).stl("bin bin-2x2x4-3div")
     );
-    assert!(k.parts_list().contains("Inside corners left square"));
+    assert!(k.parts_list().contains("Inside corners filleted 2.5 mm"), "{}", k.parts_list());
 }
 
 #[test]

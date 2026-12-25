@@ -2143,9 +2143,8 @@ fn scene_editor_paint(s: &mut State) {
     }
 }
 
-/// A 2 × 2 bin with a crossing, a T and walls meeting the outer walls, open in the bin editor in 3D,
-/// its inside corners filleted `fillet` mm.
-fn scene_fillets(s: &mut State, fillet: f64) {
+/// A 2 × 2 bin with a crossing, a T and walls meeting the outer walls, open in the bin editor in 3D.
+fn scene_fillets(s: &mut State) {
     let mut p = Plan::new(Drawer { width: 260.0, depth: 200.0, height: 80.0, ..Drawer::default() });
     let id = p.add(1, 1, 2, 2, 5, 2);
     let line = |axis, at, from, to| Divider { axis, at, from, to };
@@ -2158,15 +2157,14 @@ fn scene_fillets(s: &mut State, fillet: f64) {
     p.edit_inside(l, |i, fp| {
         let _ = i.add(fp, line(Axis::Y, 21.0, 0.0, fp[1]));
     });
-    p.print.fillet = fillet;
     *s = State::new(p);
     s.edit_bin(id);
     s.bin_view(false);
 }
 
 /// A 2 × 2 × 5 bin with walls meeting in an L (front-left compartment), a T and a wall standing
-/// free, its inside corners filleted `fillet` mm: the L's outside and the free wall's ends rounded.
-fn scene_rounded_walls(s: &mut State, fillet: f64) {
+/// free: the L's outside and the free wall's ends rounded.
+fn scene_rounded_walls(s: &mut State) {
     let mut p = Plan::new(Drawer { width: 260.0, depth: 200.0, height: 80.0, ..Drawer::default() });
     let id = p.add(1, 1, 2, 2, 5, 2);
     let line = |axis, at, from, to| Divider { axis, at, from, to };
@@ -2176,7 +2174,6 @@ fn scene_rounded_walls(s: &mut State, fillet: f64) {
         let _ = i.add(fp, line(Axis::Y, 21.0, 42.0, fp[1]));
         let _ = i.add(fp, line(Axis::X, 21.0, 52.0, 74.0));
     });
-    p.print.fillet = fillet;
     *s = State::new(p);
     s.edit_bin(id);
     s.bin_view(false);
@@ -2427,8 +2424,7 @@ pub fn start() {
             ("editor-shaped", scene_editor_shaped),
             ("editor-shaped-3d", scene_editor_shaped_3d),
             ("editor-paint", scene_editor_paint),
-            ("fillets", |s| scene_fillets(s, gridplanner_core::Print::FILLET)),
-            ("fillets-square", |s| scene_fillets(s, 0.0)),
+            ("fillets", scene_fillets),
             ("fillets-floating", |s| {
                 scene_edges(s);
                 let id = s.ed.plan.bins.last().map(|b| b.id).unwrap_or(0);
@@ -2439,11 +2435,10 @@ pub fn start() {
                 scene_editor_extended(s);
                 s.bin_view(false);
             }),
-            ("rounded-walls", |s| scene_rounded_walls(s, gridplanner_core::Print::FILLET)),
-            ("rounded-walls-square", |s| scene_rounded_walls(s, 0.0)),
+            ("rounded-walls", scene_rounded_walls),
             ("rounded-floating", scene_rounded_floating),
             ("fillets-shaped", |s| {
-                scene_fillets(s, gridplanner_core::Print::FILLET);
+                scene_fillets(s);
                 s.edit_bin(2);
                 s.bin_view(false);
             }),

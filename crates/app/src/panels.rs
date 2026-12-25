@@ -2551,17 +2551,12 @@ fn kit_section(s: &State, u: UiTheme) -> El {
     }
     let mut fillets = row().key("fillet").gap(4.0);
     for f in Print::FILLETS {
-        let label = if f == 0.0 { "Off".to_string() } else { format!("{} mm", gridplanner_core::fmt_mm(f)) };
+        let label = format!("{} mm", gridplanner_core::fmt_mm(f));
         fillets = fillets.child(
             pick(&format!("fillet-{}", (f * 10.0).round()), &label, (print.fillet - f).abs() < 1e-6)
-                .help(if f == 0.0 {
-                    "Square inside corners".to_string()
-                } else {
-                    format!(
-                        "Round the bins' inside corners, where walls and dividers meet each other and the floor, {} mm",
-                        gridplanner_core::fmt_mm(f)
-                    )
-                })
+                .help(format!(
+                    "Round the bins' inside corners, where walls and dividers meet each other and the floor, {label}"
+                ))
                 .on_press(move |s: &mut State| s.set_print(|p| p.fillet = f)),
         );
     }
