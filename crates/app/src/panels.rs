@@ -14,8 +14,8 @@ use gridplanner_core::{
 use gridplanner_geom::{PartKind, Plate, PrintSummary, filament_weight, fmt_minutes, footprint};
 use rune::tok::type_;
 use rune::{
-    Color, Drag, El, FileDialogOptions, FileHandleResult, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text,
-    text_input,
+    Color, Drag, El, FileDialogOptions, FileHandleResult, LineCap, ScrollSpec, Shape, TextEdit, TextStyle, Tx, col, el,
+    row, text, text_input,
 };
 
 use crate::commands::{Cmd, palette_items, run_item};
@@ -72,6 +72,19 @@ pub fn mark(size: f32) -> El {
         );
     }
     tile.a11y_hidden()
+}
+
+/// A magnifying glass filling a box `size` points square, handle to the lower right. Drawn, since
+/// the bundled fonts have no ⌕ and each system's fallback draws its own.
+fn search_icon(size: f32, color: Color) -> El {
+    const LINE: f32 = 1.5;
+    let lens = (size * 0.75).round();
+    let rim = lens / 2.0 + (lens - LINE) / 2.0 * std::f32::consts::FRAC_1_SQRT_2;
+    let end = size - LINE / 2.0;
+    el().size(size, size)
+        .shape(Shape::new().line([rim, rim], [end, end], LINE, LineCap::Round, color))
+        .child(el().absolute(0.0, 0.0).size(lens, lens).radius(lens / 2.0).border(LINE, color))
+        .a11y_hidden()
 }
 
 /// A floating frosted-graphite card.
@@ -474,7 +487,7 @@ pub fn titlebar(s: &State, inset: f32) -> El {
                 .label("Command palette")
                 .help("Commands and quick add (⌘K)")
                 .on_press(|s: &mut State, tx: &mut Tx| Cmd::Palette.run(s, tx))
-                .child(text("⌕").font(type_::BODY).color(u.muted).a11y_hidden())
+                .child(search_icon(12.0, u.muted))
                 .child(kbd(u, "⌘K")),
         )
         .child(pill)
@@ -1962,7 +1975,7 @@ fn palette(s: &State, u: UiTheme, window: (f32, f32)) -> El {
                 .gap(10.0)
                 .center_y()
                 .border_sides([0.0, 0.0, 1.0, 0.0], u.line)
-                .child(text("⌕").font(TextStyle::new(16.0, 400.0)).color(u.muted))
+                .child(search_icon(14.0, u.muted))
                 .child(input),
         )
         .child(list)
