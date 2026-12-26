@@ -14,8 +14,8 @@ use gridplanner_core::{
 use gridplanner_geom::{PartKind, Plate, PrintSummary, filament_weight, fmt_minutes, footprint};
 use rune::tok::type_;
 use rune::{
-    Color, Drag, El, FileDialogOptions, FileHandleResult, LineCap, ScrollSpec, Shape, TextEdit, TextStyle, Tx, col, el,
-    row, text, text_input,
+    Color, Drag, El, FileDialogOptions, FileHandleResult, LineCap, Path, ScrollSpec, Shape, TextEdit, TextStyle, Tx,
+    col, el, row, text, text_input,
 };
 
 use crate::commands::{Cmd, palette_items, run_item};
@@ -85,6 +85,36 @@ fn search_icon(size: f32, color: Color) -> El {
         .shape(Shape::new().line([rim, rim], [end, end], LINE, LineCap::Round, color))
         .child(el().absolute(0.0, 0.0).size(lens, lens).radius(lens / 2.0).border(LINE, color))
         .a11y_hidden()
+}
+
+/// The bin editor's tool icons, 14 points square: a wall meeting another, a paintbrush, a tag and
+/// a shovel. Drawn for the same reason as [`search_icon`].
+fn tool_icon(tool: Tool, color: Color) -> El {
+    const LINE: f32 = 1.4;
+    let shape = Shape::new();
+    let shape = match tool {
+        Tool::Walls => shape.stroke_svg("M2.2 1.2 V12.8 M2.2 7 H12.4", LINE, LineCap::Round, color),
+        Tool::Paint => shape.line([12.6, 1.4], [7.4, 7.4], 2.0, LineCap::Round, color).fill_svg(
+            "M5.6 7.2 C7.2 7.4 8 8.6 7.8 10 C7.5 12.4 4.8 13.6 .8 13 C2.2 12.2 2 11 2.4 9.6 C2.8 8 4 7 5.6 7.2 Z",
+            color,
+        ),
+        Tool::Tab => shape
+            .stroke_svg(
+                "M1.7 .7 H6.5 L12.9 7.1 A1.1 1.1 0 0 1 12.9 8.6 L8.6 12.9 A1.1 1.1 0 0 1 7.1 12.9 L.7 6.5 V1.7 A1 1 0 0 1 1.7 .7 Z",
+                LINE,
+                LineCap::Round,
+                color,
+            )
+            .rounded_rect([3.0, 3.0, 2.0, 2.0], 1.0, color),
+        Tool::Scoop => {
+            // Drawn upright, then leant so the blade is at the lower right, away from the brush's.
+            let lean = |d: &str| Path::from_svg(d).rotated(-std::f32::consts::FRAC_PI_4, [7.0, 7.0]);
+            shape
+                .fill_path(&lean("M3.4 8 H10.6 V11.4 C10.6 13.6 9 15 7 16 C5 15 3.4 13.6 3.4 11.4 Z"), color)
+                .stroke_path(&lean("M7 8.5 V1.6 M7 1.6 L4.9 -1.3 H9.1 Z"), 1.3, LineCap::Round, color)
+        }
+    };
+    el().size(14.0, 14.0).shape(shape).a11y_hidden()
 }
 
 /// A floating frosted-graphite card.
@@ -170,11 +200,13 @@ fn segmented(u: UiTheme, key: &str, segments: Vec<El>) -> El {
 }
 
 /// A tool that toggles: neutral grey when on, keeping the accent for the active segment.
-fn toggle(u: UiTheme, key: &str, label: &str, on: bool) -> El {
-    row()
+fn toggle(u: UiTheme, key: &str, icon: Option<Tool>, label: &str, on: bool) -> El {
+    let color = if on { u.text } else { u.muted };
+    let b = row()
         .key(key.to_string())
         .h(28.0)
         .px(10.0)
+        .gap(6.0)
         .center()
         .radius(u.radius_small)
         .fill(if on { u.toggled } else { Color::TRANSPARENT })
@@ -182,8 +214,12 @@ fn toggle(u: UiTheme, key: &str, label: &str, on: bool) -> El {
         .press(u.press)
         .focusable(true)
         .label(label)
-        .checked(on)
-        .child(text(label).font(type_::LABEL).color(if on { u.text } else { u.muted }).a11y_hidden())
+        .checked(on);
+    let b = match icon {
+        Some(tool) => b.child(tool_icon(tool, color)),
+        None => b,
+    };
+    b.child(text(label).font(type_::LABEL).color(color).a11y_hidden())
 }
 
 fn caps(u: UiTheme, s: &str) -> El {
@@ -1167,12 +1203,12 @@ fn tool_strip(s: &State, u: UiTheme, b: &Bin, window_w: f32) -> El {
         .shadow(12.0, 32.0, u.shadow)
         .backdrop_blur(u.blur)
         .child(
-            toggle(u, "mode-walls", "⊢  Wall", s.tool == Tool::Walls)
+            toggle(u, "mode-walls", Some(Tool::Walls), "Wall", s.tool == Tool::Walls)
                 .help("Drag across the bin to draw a wall")
                 .on_press(|s: &mut State| s.set_tool(Tool::Walls)),
         )
         .child(
-            toggle(u, "mode-cells", "▦  Paint cells", s.tool == Tool::Paint)
+            toggle(u, "mode-cells", Some(Tool::Paint), "Paint cells", s.tool == Tool::Paint)
                 .help("Turn cells off or on to make an L, U or any shape")
                 .on_press(|s: &mut State| s.set_tool(Tool::Paint)),
         )
@@ -1191,18 +1227,18 @@ fn tool_strip(s: &State, u: UiTheme, b: &Bin, window_w: f32) -> El {
             .child(segmented(u, "divider-grid", segs))
             .child(el().w(1.0).h(22.0).fill(u.line))
             .child(
-                toggle(u, "label-tab", "▭  Label", s.tool == Tool::Tab)
+                toggle(u, "label-tab", Some(Tool::Tab), "Label", s.tool == Tool::Tab)
                     .help("Click any wall to add a Gridfinity-style label tab; click one to pick it, double-click it to type what it says, drag it to slide or resize it")
                     .on_press(|s: &mut State| s.set_tool(Tool::Tab)),
             )
             .child(
-                toggle(u, "scoop", "◟  Scoop", s.tool == Tool::Scoop)
+                toggle(u, "scoop", Some(Tool::Scoop), "Scoop", s.tool == Tool::Scoop)
                     .help("Click any wall to add a finger scoop; click one to pick it, drag it to slide or resize it")
                     .on_press(|s: &mut State| s.set_tool(Tool::Scoop)),
             )
             .child(el().w(1.0).h(22.0).fill(u.line))
             .child({
-                let t = toggle(u, "dividers-clear", "Clear", false).help("Remove every divider");
+                let t = toggle(u, "dividers-clear", None, "Clear", false).help("Remove every divider");
                 if n > 0 {
                     t.on_press(|s: &mut State| {
                         s.item = None;
